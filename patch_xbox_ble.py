@@ -1,3 +1,4 @@
+import argparse
 import ctypes
 import hashlib
 import os
@@ -14,6 +15,27 @@ RMAP_FILE_OFF = 0x3322C
 RMAP_VA = FLASH_BASE + RMAP_FILE_OFF
 
 ZERO, RA, SP, GP, TP, T0, T1, T2, S0, S1, A0, A1, A2, A3, A4, A5, A6, A7 = range(18)
+
+PROFILES = {
+    "0b13": {
+        "name": "Xbox Series X|S",
+        "vid_pid": "045E:0B13",
+        "pnp_id": bytes([0x02, 0x5E, 0x04, 0x13, 0x0B, 0x09, 0x05]),
+        "payload_len": 16,
+        "dedup_len": 17,
+        "suffix": "_XboxBLE",
+        "desc": "Native XInput (Win) + iOS/macOS • 16-bit Sticks • 4-Ch Rumble",
+    },
+    "0b22": {
+        "name": "Xbox Elite Series 2",
+        "vid_pid": "045E:0B22",
+        "pnp_id": bytes([0x02, 0x5E, 0x04, 0x22, 0x0B, 0x13, 0x05]),
+        "payload_len": 19,
+        "dedup_len": 20,
+        "suffix": "_XboxElite2",
+        "desc": "Native XInput + P1-P4 Paddles (Steam Input) • 16-bit Sticks • 4-Ch Rumble",
+    },
+}
 
 
 class UI:
@@ -40,9 +62,9 @@ class UI:
 
     @classmethod
     def banner(cls):
-        title = "8BitDo Ultimate 3C+ (r79) ── Xbox Series X|S BLE Patcher"
-        sub = "CH585 RV32IMAC • 045E:0B13 • 16-bit TMR Sticks • 4-Ch Impulse Rumble"
-        w = max(68, len(title) + 2, len(sub) + 2)
+        title = "8BitDo Ultimate 3C+ (r79) ── Xbox BLE Firmware Patcher"
+        sub = "CH585 RV32IMAC • 045E:0B13 / 045E:0B22 • 16-bit TMR Sticks • 4-Ch Rumble"
+        w = max(72, len(title) + 2, len(sub) + 2)
         line = "─" * w
         print(f"\n{cls.CYAN}╭{line}╮{cls.RESET}")
         print(f"{cls.CYAN}│{cls.RESET} {cls.BOLD}{cls.WHITE}{title:<{w-2}}{cls.RESET} {cls.CYAN}│{cls.RESET}")
@@ -70,16 +92,22 @@ class UI:
     def kv_box(cls, title, rows):
         kw = max(len(k) for k, _ in rows)
         vw = max(len(v) for _, v in rows)
-        w = max(68, kw + vw + 4, len(title) + 5)
+        w = max(72, kw + vw + 4, len(title) + 5)
         pad_v = w - kw - 3
         print(f"\n{cls.GREEN}╭─ {cls.BOLD}{title}{cls.RESET}{cls.GREEN} {'─' * (w - len(title) - 3)}╮{cls.RESET}")
         for k, v in rows:
-            print(f"{cls.GREEN}│{cls.RESET} {cls.DIM}{k:<{kw}}{cls.RESET} {cls.WHITE}{v:<{pad_v}}{cls.RESET}{cls.GREEN}│{cls.RESET}")
+            print(f"{cls.GREEN}│{cls.RESET} {cls.DIM}{k:<{kw}}{cls.RESET} {cls.WHITE}{v:<{pad_v}}{cls.RESET} {cls.GREEN}│{cls.RESET}")
         print(f"{cls.GREEN}╰{'─' * w}╯{cls.RESET}\n")
 
 
 def u16(v): return struct.pack("<H", v & 0xFFFF)
 def u32(v): return struct.pack("<I", v & 0xFFFFFFFF)
+
+
+def encode_c_li_hw(rd: int, imm: int) -> int:
+    if rd == 0 or not (-32 <= imm <= 31):
+        raise ValueError(f"c.li out of range: rd={rd}, imm={imm}")
+    return 0x4001 | (((imm >> 5) & 1) << 12) | (rd << 7) | ((imm & 0x1F) << 2)
 
 
 def enc_i(op, rd, f3, rs1, imm):
@@ -163,9 +191,7 @@ class Asm:
     def and_r(self, rd, r1, r2):  self.raw(enc_r(0, r2, r1, 7, rd))
 
     def c_li(self, rd, imm):
-        if rd == 0 or not (-32 <= imm <= 31):
-            raise ValueError(f"c.li out of range: rd={rd}, imm={imm}")
-        self.raw(u16(0x4001 | (((imm >> 5) & 1) << 12) | (rd << 7) | ((imm & 0x1F) << 2)))
+        self.raw(u16(encode_c_li_hw(rd, imm)))
 
     def c_slli(self, rd, sh):
         if rd == 0 or not (1 <= sh <= 31):
@@ -209,7 +235,30 @@ class Asm:
         return bytes(self.buf)
 
 
-def build_hid_report_map():
+def build_hid_report_map(profile: str) -> bytes:
+    if profile == "0b22":
+        return bytes([
+            0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xA1, 0x00,
+            0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00, 0x95,
+            0x02, 0x75, 0x10, 0x81, 0x02, 0xC0, 0x09, 0x01, 0xA1, 0x00, 0x09, 0x32,
+            0x09, 0x35, 0x81, 0x02, 0xC0, 0x05, 0x02, 0x09, 0xC5, 0x26, 0xFF, 0x03,
+            0x95, 0x01, 0x75, 0x0A, 0x81, 0x02, 0x25, 0x00, 0x75, 0x06, 0x81, 0x03,
+            0x09, 0xC4, 0x26, 0xFF, 0x03, 0x75, 0x0A, 0x81, 0x02, 0x25, 0x00, 0x75,
+            0x06, 0x81, 0x03, 0x05, 0x01, 0x09, 0x39, 0x15, 0x01, 0x25, 0x08, 0x35,
+            0x00, 0x46, 0x3B, 0x01, 0x66, 0x14, 0x00, 0x75, 0x04, 0x81, 0x42, 0x15,
+            0x00, 0x25, 0x00, 0x45, 0x00, 0x65, 0x00, 0x81, 0x03, 0x05, 0x09, 0x19,
+            0x01, 0x29, 0x0F, 0x25, 0x01, 0x75, 0x01, 0x95, 0x0F, 0x81, 0x02, 0x95,
+            0x01, 0x81, 0x03, 0x05, 0x0C, 0x0A, 0xB2, 0x00, 0x81, 0x02, 0x75, 0x07,
+            0x81, 0x03, 0x09, 0x01, 0xA1, 0x01, 0x0A, 0x85, 0x00, 0x26, 0xFF, 0x00,
+            0x75, 0x08, 0x81, 0x02, 0x0A, 0x99, 0x00, 0x75, 0x04, 0x81, 0x02, 0x81,
+            0x03, 0x0A, 0x81, 0x00, 0x81, 0x02, 0x81, 0x03, 0xC0, 0x05, 0x0F, 0x09,
+            0x21, 0x85, 0x03, 0xA1, 0x02, 0x09, 0x97, 0x25, 0x01, 0x91, 0x02, 0x91,
+            0x03, 0x09, 0x70, 0x25, 0x64, 0x75, 0x08, 0x95, 0x04, 0x91, 0x02, 0x09,
+            0x50, 0x66, 0x01, 0x10, 0x55, 0x0E, 0x26, 0xFF, 0x00, 0x95, 0x01, 0x91,
+            0x02, 0x09, 0xA7, 0x91, 0x02, 0x65, 0x00, 0x55, 0x00, 0x09, 0x7C, 0x91,
+            0x02, 0xC0, 0xC0,
+        ])
+
     b = bytearray()
     def put(*xs): b.extend(xs)
     put(0x05, 0x01, 0x09, 0x05, 0xA1, 0x01)
@@ -352,7 +401,7 @@ def build_trigger_pwm_hook(base_va: int) -> bytes:
     return a.build()
 
 
-def build_input_patch() -> bytes:
+def build_input_patch(profile: str) -> bytes:
     a = Asm(0x200037FE)
     a.auipc_addr(T0, 0x2000DC2C)
 
@@ -435,6 +484,29 @@ def build_input_patch() -> bytes:
     a.srli(A6, A3, 8)
     a.sb(A6, T0, 15)
     a.sb(ZERO, T0, 16)
+
+    if profile == "0b22":
+        a.c_li(A4, 0)
+        paddle_map = [
+            (30, -4,  0x01),
+            (25, -16, 0x02),
+            (21, -8,  0x04),
+            (26, -12, 0x08),
+        ]
+        for idx, (src_bit, remap_off, pmask) in enumerate(paddle_map):
+            lbl = f"pad_{idx}_skip"
+            a.srli(A6, A0, src_bit)
+            a.andi(A6, A6, 1)
+            a.beq(A6, ZERO, lbl)
+            a.lw(A6, T0, remap_off)
+            a.bne(A6, ZERO, lbl)
+            a.ori(A4, A4, pmask)
+            a.label(lbl)
+
+        a.sb(ZERO, T0, 17)
+        a.sb(ZERO, T0, 18)
+        a.sb(A4, T0, 19)
+
     a.c_ret()
 
     a.label("hat_lut")
@@ -447,12 +519,13 @@ def build_input_patch() -> bytes:
 def select_dat_file(work_dir: Path, script_dir: Path) -> Path:
     seen = set()
     candidates = []
+    skip_suffixes = tuple(f"{p['suffix']}.dat" for p in PROFILES.values())
     for search_dir in (script_dir / "firmware", work_dir, script_dir):
         if not search_dir.is_dir():
             continue
         for p in search_dir.glob("*.dat"):
             rp = p.resolve()
-            if rp in seen or p.name.endswith("_XboxBLE.dat"):
+            if rp in seen or p.name.endswith(skip_suffixes):
                 continue
             seen.add(rp)
             candidates.append(p)
@@ -493,6 +566,23 @@ def select_dat_file(work_dir: Path, script_dir: Path) -> Path:
     return chosen
 
 
+def select_profile() -> str:
+    keys = ["0b13", "0b22"]
+    UI.section("Select Target BLE Profile")
+    for i, key in enumerate(keys, 1):
+        cfg = PROFILES[key]
+        mark = f" {UI.GREEN}[default]{UI.RESET}" if i == 1 else ""
+        print(f"  {UI.CYAN}{i}.{UI.RESET} {UI.BOLD}{cfg['name']}{UI.RESET} ({cfg['vid_pid']}){mark}")
+        print(f"     {UI.DIM}{cfg['desc']}{UI.RESET}")
+
+    raw_in = input(f"\n  {UI.BOLD}Enter{UI.RESET} -> {UI.GREEN}1 (045E:0B13){UI.RESET}, or 1 / 2: ").strip().lower()
+    if not raw_in or raw_in in ("1", "0b13", "series"):
+        return "0b13"
+    if raw_in in ("2", "0b22", "elite"):
+        return "0b22"
+    raise ValueError(f"Unknown profile selection: {raw_in}")
+
+
 def calc_checksums(bin_data: bytes):
     img_end = struct.unpack_from("<I", bin_data, 0x14)[0]
     cs1_stored = struct.unpack_from("<I", bin_data, img_end)[0]
@@ -523,7 +613,62 @@ def verify_stock_layout(buf: bytearray, tail_needed: int):
     return len(checks)
 
 
-def patch_firmware(dat_path: Path, seed_path: Path):
+def apply_patches(orig_bin: bytes, profile: str):
+    cfg = PROFILES[profile]
+    rmap = build_hid_report_map(profile)
+    rumble_handler_off = (RMAP_FILE_OFF + len(rmap) + 3) & ~3
+    rumble_handler_va = FLASH_BASE + rumble_handler_off
+    rumble_handler = build_ble_rumble_4ch_handler(rumble_handler_va)
+
+    pwm_hook_off = (rumble_handler_off + len(rumble_handler) + 3) & ~3
+    pwm_hook_va = FLASH_BASE + pwm_hook_off
+    pwm_hook = build_trigger_pwm_hook(pwm_hook_va)
+
+    tail_end = pwm_hook_off + len(pwm_hook)
+    tail_used = tail_end - RMAP_FILE_OFF
+    assert tail_end <= len(orig_bin) - 4, f"Tail overflow: 0x{tail_end:05x}"
+
+    rumble_entry = build_ble_rumble_entry(rumble_handler_va)
+    pwm_trampoline = enc_j(ZERO, pwm_hook_va - 0x000151D2)
+    assert dec_jal_target(0x000151D2, pwm_trampoline) == pwm_hook_va
+    input_code = build_input_patch(profile)
+
+    buf = bytearray(orig_bin)
+    n_sig = verify_stock_layout(buf, tail_used)
+
+    buf[0x33080:0x33087] = cfg["pnp_id"]
+    buf[0x330AC] = 0x03
+    buf[RMAP_FILE_OFF:RMAP_FILE_OFF + len(rmap)] = rmap
+    struct.pack_into("<I", buf, 0x32E90, RMAP_VA)
+    struct.pack_into("<H", buf, 0x330BC, len(rmap))
+
+    dedup_hw = encode_c_li_hw(A2, cfg["dedup_len"])
+    notify_hw = encode_c_li_hw(A2, cfg["payload_len"])
+    for foff, new_hw in [(0x0024AE, dedup_hw), (0x0024CE, dedup_hw), (0x00251E, notify_hw)]:
+        struct.pack_into("<H", buf, foff, new_hw)
+
+    buf[0x003802:0x003802 + len(input_code)] = input_code
+    buf[0x0C6FC:0x0C6FC + len(rumble_entry)] = rumble_entry
+    buf[rumble_handler_off:rumble_handler_off + len(rumble_handler)] = rumble_handler
+    buf[0x0F1D2:0x0F1D6] = pwm_trampoline
+    buf[pwm_hook_off:pwm_hook_off + len(pwm_hook)] = pwm_hook
+
+    patched_bin = fix_checksums(bytes(buf))
+    meta = {
+        "n_sig": n_sig,
+        "rmap_len": len(rmap),
+        "input_len": len(input_code),
+        "rumble_va": rumble_handler_va,
+        "rumble_len": len(rumble_handler),
+        "pwm_va": pwm_hook_va,
+        "pwm_len": len(pwm_hook),
+        "tail_used": tail_used,
+    }
+    return patched_bin, meta
+
+
+def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13"):
+    cfg = PROFILES[profile]
     UI.section("1. Load & Decrypt Stock Firmware")
     raw_orig = dat_path.read_bytes()
     orig_sha = hashlib.sha256(raw_orig).hexdigest()[:16]
@@ -548,57 +693,24 @@ def patch_firmware(dat_path: Path, seed_path: Path):
     UI.log("OK", f"Pre-patch CS1 (0x00000..0x{img_end:05X}): 0x{cs1_s:08X} == 0x{cs1_c:08X}")
     UI.log("OK", f"Pre-patch CS2 (full image - 4B):  0x{cs2_s:08X} == 0x{cs2_c:08X}")
 
-    rmap = build_hid_report_map()
-    rumble_handler_off = (RMAP_FILE_OFF + len(rmap) + 3) & ~3
-    rumble_handler_va = FLASH_BASE + rumble_handler_off
-    rumble_handler = build_ble_rumble_4ch_handler(rumble_handler_va)
+    patched_bin, meta = apply_patches(orig_bin, profile)
+    UI.log("OK", f"Verified all {meta['n_sig']} stock v1.02 binary signatures", f"(tail {meta['tail_used']}/464B)")
 
-    pwm_hook_off = (rumble_handler_off + len(rumble_handler) + 3) & ~3
-    pwm_hook_va = FLASH_BASE + pwm_hook_off
-    pwm_hook = build_trigger_pwm_hook(pwm_hook_va)
-
-    tail_end = pwm_hook_off + len(pwm_hook)
-    tail_used = tail_end - RMAP_FILE_OFF
-    assert tail_end <= len(orig_bin) - 4, f"Tail overflow: 0x{tail_end:05x}"
-
-    rumble_entry = build_ble_rumble_entry(rumble_handler_va)
-    pwm_trampoline = enc_j(ZERO, pwm_hook_va - 0x000151D2)
-    assert dec_jal_target(0x000151D2, pwm_trampoline) == pwm_hook_va
-    input_code = build_input_patch()
-
-    buf = bytearray(orig_bin)
-    n_sig = verify_stock_layout(buf, tail_used)
-    UI.log("OK", f"Verified all {n_sig} stock v1.02 binary signatures", f"(tail {tail_used}/464B)")
-
-    UI.section("3. Apply Xbox Series X|S BLE + 4-Ch Rumble Patches")
-    buf[0x33080:0x33087] = bytes([0x02, 0x5E, 0x04, 0x13, 0x0B, 0x05, 0x05])
-    UI.log("STEP", "BLE PnP ID -> 045E:0B13 (Xbox Series X|S, v5.05)", "@ 0x33080 (7B)")
-
-    buf[0x330AC] = 0x03
+    UI.section(f"3. Apply {cfg['name']} ({cfg['vid_pid']}) + 4-Ch Rumble Patches")
+    UI.log("STEP", f"BLE PnP ID -> {cfg['vid_pid']} ({cfg['name']})", "@ 0x33080 (7B)")
     UI.log("STEP", "GATT Output Report Ref ID: 0x05 -> 0x03", "@ 0x330AC (1B)")
-
-    buf[RMAP_FILE_OFF:RMAP_FILE_OFF + len(rmap)] = rmap
-    struct.pack_into("<I", buf, 0x32E90, RMAP_VA)
-    struct.pack_into("<H", buf, 0x330BC, len(rmap))
-    UI.log("STEP", f"HID Report Map -> VA 0x{RMAP_VA:08X}", f"({len(rmap)}B + ptr/len)")
-
-    for foff, new_hw in [(0x0024AE, 0x4645), (0x0024CE, 0x4645), (0x00251E, 0x4641)]:
-        struct.pack_into("<H", buf, foff, new_hw)
-    UI.log("STEP", "BLE Input Report length: 31B -> 16B (dedup 27B -> 17B)", "@ 0x24AE/24CE/251E")
-
-    buf[0x003802:0x003802 + len(input_code)] = input_code
-    UI.log("STEP", "Input Report builder (16-bit TMR sticks, 10-bit triggers)", f"@ 0x003802 ({len(input_code)}B)")
-
-    buf[0x0C6FC:0x0C6FC + len(rumble_entry)] = rumble_entry
-    buf[rumble_handler_off:rumble_handler_off + len(rumble_handler)] = rumble_handler
-    UI.log("STEP", f"4-Ch BLE Rumble + loop/delay -> VA 0x{rumble_handler_va:08X}", f"({len(rumble_handler)}B)")
-
-    buf[0x0F1D2:0x0F1D6] = pwm_trampoline
-    buf[pwm_hook_off:pwm_hook_off + len(pwm_hook)] = pwm_hook
-    UI.log("STEP", f"Independent LT/RT PWM hook -> VA 0x{pwm_hook_va:08X}", f"({len(pwm_hook)}B, USB/2.4G untouched)")
+    UI.log("STEP", f"HID Report Map -> VA 0x{RMAP_VA:08X}", f"({meta['rmap_len']}B + ptr/len)")
+    UI.log(
+        "STEP",
+        f"BLE Input Report length: 31B -> {cfg['payload_len']}B (dedup 27B -> {cfg['dedup_len']}B)",
+        "@ 0x24AE/24CE/251E",
+    )
+    extra_note = " + P1-P4 paddles" if profile == "0b22" else ""
+    UI.log("STEP", f"Input Report builder (16-bit TMR sticks, 10-bit triggers{extra_note})", f"@ 0x003802 ({meta['input_len']}B)")
+    UI.log("STEP", f"4-Ch BLE Rumble + loop/delay -> VA 0x{meta['rumble_va']:08X}", f"({meta['rumble_len']}B)")
+    UI.log("STEP", f"Independent LT/RT PWM hook -> VA 0x{meta['pwm_va']:08X}", f"({meta['pwm_len']}B, USB/2.4G untouched)")
 
     UI.section("4. Post-Patch Checksum Recalculation & Verification")
-    patched_bin = fix_checksums(bytes(buf))
     _, pcs1_s, pcs1_c, pcs2_s, pcs2_c = calc_checksums(patched_bin)
     if pcs1_s != pcs1_c or pcs2_s != pcs2_c:
         raise RuntimeError("Post-patch checksum verification failed")
@@ -609,8 +721,8 @@ def patch_firmware(dat_path: Path, seed_path: Path):
     UI.log("INFO", f"Modified bytes: {changed_bytes} / {len(patched_bin)}")
 
     UI.section("5. Re-Encrypt & Disk Round-Trip Verification")
-    out_dat = dat_path.with_name(f"{dat_path.stem}_XboxBLE.dat")
-    out_bin = dat_path.with_name(f"{dat_path.stem}_XboxBLE.bin")
+    out_dat = dat_path.with_name(f"{dat_path.stem}{cfg['suffix']}.dat")
+    out_bin = dat_path.with_name(f"{dat_path.stem}{cfg['suffix']}.bin")
 
     encrypted = encrypt_dat(hdr, patched_bin, seed)
     out_dat.write_bytes(encrypted)
@@ -633,12 +745,18 @@ def patch_firmware(dat_path: Path, seed_path: Path):
         ("Patched .dat:",    f"{out_dat.name} (sha:{out_sha})"),
         ("CS1 before->now:", f"0x{cs1_s:08X} -> 0x{pcs1_s:08X} [OK]"),
         ("CS2 before->now:", f"0x{cs2_s:08X} -> 0x{pcs2_s:08X} [OK]"),
-        ("Flash tail:",      f"{tail_used}/464 B used ({464 - tail_used} B free)"),
-        ("BLE Profile:",     "Xbox Series X|S (045E:0B13) • 16-bit Sticks • 4-Ch Rumble"),
+        ("Flash tail:",      f"{meta['tail_used']}/464 B used ({464 - meta['tail_used']} B free)"),
+        ("BLE Profile:",     f"{cfg['name']} ({cfg['vid_pid']}) • {cfg['payload_len']}B Input • 4-Ch Rumble"),
     ])
+    return out_dat
 
 
 def main():
+    parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ (r79) Xbox BLE Patcher")
+    parser.add_argument("-i", "--input", help="Path to stock .dat firmware")
+    parser.add_argument("-p", "--profile", choices=list(PROFILES.keys()), help="Target BLE profile (0b13 or 0b22)")
+    args = parser.parse_args()
+
     UI.init()
     UI.banner()
     script_dir = Path(__file__).resolve().parent
@@ -647,8 +765,16 @@ def main():
     try:
         if not seed_path.is_file():
             raise FileNotFoundError(f"Missing r79 key table: {seed_path}")
-        dat_path = select_dat_file(Path.cwd(), script_dir)
-        patch_firmware(dat_path, seed_path)
+        if args.input:
+            dat_path = Path(args.input)
+            if not dat_path.is_absolute():
+                dat_path = Path.cwd() / dat_path
+            if not dat_path.is_file():
+                raise FileNotFoundError(f"Firmware file not found: {dat_path}")
+        else:
+            dat_path = select_dat_file(Path.cwd(), script_dir)
+        profile = args.profile or select_profile()
+        patch_firmware(dat_path, seed_path, profile)
     except KeyboardInterrupt:
         print()
         UI.log("WARN", "Cancelled by user")

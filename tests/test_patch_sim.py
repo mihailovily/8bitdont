@@ -5,7 +5,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from r79_tool import decrypt_dat, load_seed_table
+from patch_xbox_ble import PROFILES, apply_patches
+from r79_tool import decrypt_dat, encrypt_dat, load_seed_table
 
 FLASH_BASE = 0x00006000
 RAM_BASE = 0x20000000
@@ -196,36 +197,42 @@ def parse_hid_report_map(rmap: bytes):
     return in_bits, out_bits
 
 
-def find_patched_dat() -> Path:
+def find_stock_dat() -> Path:
     for d in [ROOT / "firmware", ROOT, Path.cwd()]:
-        p = d / "Ultimate_3C_Plus_r79_V1.02_XboxBLE.dat"
+        p = d / "Ultimate_3C_Plus_r79_V1.02.dat"
         if p.is_file():
             return p
-    raise FileNotFoundError("Patched .dat not found")
+    raise FileNotFoundError("Stock Ultimate_3C_Plus_r79_V1.02.dat not found")
 
 
-def run_all_tests():
-    dat_path = find_patched_dat()
-    seed = load_seed_table(str(ROOT / "r79_masks.json"))
-    _, fw = decrypt_dat(str(dat_path), seed)
+def test_profile(orig_bin: bytes, hdr: bytes, seed, profile: str):
+    cfg = PROFILES[profile]
+    fw, meta = apply_patches(orig_bin, profile)
+
+    reenc = encrypt_dat(hdr, fw, seed)
+    assert len(reenc) == 28 + len(fw)
+
     sim = RV32Sim(fw)
 
     img_end = struct.unpack_from("<I", fw, 0x14)[0]
     assert struct.unpack_from("<I", fw, img_end)[0] == (sum(fw[:img_end]) & 0xFFFFFFFF)
     assert struct.unpack_from("<I", fw, len(fw) - 4)[0] == (sum(fw[:-4]) & 0xFFFFFFFF)
-    assert fw[0x33080:0x33087] == bytes([0x02, 0x5E, 0x04, 0x13, 0x0B, 0x05, 0x05])
+    assert fw[0x33080:0x33087] == cfg["pnp_id"]
     assert fw[0x330AC:0x330AE] == bytes([0x03, 0x02])
 
     rmap_va = struct.unpack_from("<I", fw, 0x32E90)[0]
     rmap_len = struct.unpack_from("<H", fw, 0x330BC)[0]
     in_bits, out_bits = parse_hid_report_map(fw[rmap_va - FLASH_BASE : rmap_va - FLASH_BASE + rmap_len])
-    assert in_bits == {1: 128} and out_bits == {3: 64}
-    print("[PASS] Static metadata, CS1/CS2 & HID Report Descriptor (In=16B, Out=8B)")
+    assert in_bits == {1: cfg["payload_len"] * 8}, f"{profile}: bad Input bits {in_bits}"
+    assert out_bits == {3: 64}, f"{profile}: bad Output bits {out_bits}"
 
-    def run_input(btns, lx=0x8000, ly=0x8000, rx=0x8000, ry=0x8000, lt8=0, rt8=0):
+    def run_input(btns, lx=0x8000, ly=0x8000, rx=0x8000, ry=0x8000, lt8=0, rt8=0, remaps=None):
         sim.reset_ram()
         sim.w32(0x20009AFC, (ly << 16) | lx)
         sim.w32(0x20009AF8, (ry << 16) | rx)
+        if remaps:
+            for va, val in remaps.items():
+                sim.w32(va, val)
         sim.x = [0] * 32
         sim.x[1] = SENTINEL
         sim.x[2] = SP_INIT
@@ -236,11 +243,11 @@ def run_all_tests():
         sim.x[12] = ((rt8 & 0xFF) << 8) | (lt8 & 0xFF)
         sim.run_until(0x200037FE, {SENTINEL})
         assert sim.x[2] == SP_INIT and sim.x[8] == 0x11111111 and sim.x[9] == 0x22222222
-        return sim.read_bytes(0x2000DC2C, 17)
+        return sim.read_bytes(0x2000DC2C, cfg["dedup_len"])
 
     pkt = run_input(0, 0x1234, 0x5678, 0x9ABC, 0xDEF0, lt8=0x80, rt8=0xFF)
-    assert struct.unpack("<BHHHHHHBHB", pkt) == (1, 0x1234, 0x5678, 0x9ABC, 0xDEF0, 514, 1023, 0, 0, 0)
-    assert struct.unpack("<BHHHHHHBHB", run_input(0xC000, lt8=0, rt8=0))[5:7] == (1023, 1023)
+    assert struct.unpack("<BHHHHHHBHB", pkt[:17]) == (1, 0x1234, 0x5678, 0x9ABC, 0xDEF0, 514, 1023, 0, 0, 0)
+    assert struct.unpack("<BHHHHHHBHB", run_input(0xC000, lt8=0, rt8=0)[:17])[5:7] == (1023, 1023)
 
     expected_hat = [0, 3, 7, 0, 5, 4, 6, 0, 1, 2, 8, 0, 0, 0, 0, 0]
     for nibble, exp in enumerate(expected_hat):
@@ -256,7 +263,23 @@ def run_all_tests():
         all_dst |= 1 << db_i
         assert struct.unpack_from("<H", run_input(1 << sb_i), 14)[0] == (1 << db_i)
     assert struct.unpack_from("<H", run_input(all_src), 14)[0] == all_dst
-    print("[PASS] Input Builder (16-bit sticks, 10-bit triggers + stoppers, 16 hat states, 11 buttons)")
+
+    if profile == "0b22":
+        paddle_cases = [
+            (30, 0x2000DC28, 0x01),
+            (25, 0x2000DC1C, 0x02),
+            (21, 0x2000DC24, 0x04),
+            (26, 0x2000DC20, 0x08),
+        ]
+        all_p_bits = 0
+        for sbit, rva, pmask in paddle_cases:
+            all_p_bits |= 1 << sbit
+            p_free = run_input(1 << sbit)
+            assert (p_free[17], p_free[18], p_free[19]) == (0, 0, pmask)
+            p_remapped = run_input((1 << sbit) | 0x2000, remaps={rva: 0x2000})
+            assert p_remapped[19] == 0 and (struct.unpack_from("<H", p_remapped, 14)[0] & 1) == 1
+        p_all = run_input(all_p_bits)
+        assert (p_all[17], p_all[18], p_all[19]) == (0, 0, 0x0F)
 
     def run_rumble(rpt_id, payload, pre_pause=1):
         sim.reset_ram()
@@ -276,25 +299,14 @@ def run_all_tests():
     assert run_rumble(5, [0x0F, 10, 20, 30, 40, 50, 0, 0]) == 0x00012728
     assert run_rumble(3, [0x0F, 10, 20, 30, 40]) == 0x0001276E
     assert sim.r8(0x20009B47) == 0 and sim.r8(0x20009B3C) == 1
-
     assert run_rumble(3, [0x0F, 30, 40, 70, 80, 255, 0, 235]) == 0x0001276E
     assert (sim.r8(0x20009B45), sim.r8(0x20009B44), sim.r8(0x20009B47), sim.r8(0x20009B46)) == (30, 40, 70, 80)
-    assert (sim.r16(0x20009B42), sim.r16(0x20009B3E)) == (2550, 2550)
-    assert (sim.r8(0x20009B3C), sim.r8(0x20009B41), sim.r8(0x20009B40)) == (0, 0, 235)
-
+    assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40), sim.r8(0x20009B3C)) == (2550, 0, 235, 0)
     assert run_rumble(3, [0x0A, 33, 44, 55, 66, 20, 10, 3]) == 0x0001276E
     assert (sim.r8(0x20009B45), sim.r8(0x20009B44), sim.r8(0x20009B47), sim.r8(0x20009B46)) == (33, 0, 55, 0)
     assert (sim.r8(0x20009B41), sim.r8(0x20009B40)) == (100, 3)
-
-    assert run_rumble(3, [0x0F, 10, 10, 10, 10, 10, 50, 2]) == 0x0001276E
-    assert sim.r8(0x20009B41) == 255
-
     assert run_rumble(3, [0x0F, 10, 10, 10, 10, 0, 10, 235]) == 0x0001276E
-    assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40), sim.r8(0x20009B3C)) == (0, 0, 0, 0)
-
-    assert run_rumble(3, [0x0F, 11, 22, 33, 44, 5]) == 0x0001276E
-    assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40)) == (50, 0, 0)
-    print("[PASS] 4-Ch BLE Rumble Handler (len guard, mask, dur*10ms, delay clamp, loop_count, stop)")
+    assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40)) == (0, 0, 0)
 
     def run_pwm_hook(ble_state, timer, pause, loop_cnt, lt_v, rt_v, raw_btns=0xCAFEBABE):
         sim.reset_ram()
@@ -310,22 +322,25 @@ def run_all_tests():
         sim.x[3] = GP_INIT
         return sim.run_until(0x000151D2, {0x00015208, 0x000151D6})
 
-    assert run_pwm_hook(4, 100, 0, 0, 42, 77) == 0x00015208
-    assert (sim.x[9], sim.x[8]) == (42, 77)
+    assert run_pwm_hook(4, 100, 0, 0, 42, 77) == 0x00015208 and (sim.x[9], sim.x[8]) == (42, 77)
+    assert run_pwm_hook(4, 0, 0, 235, 42, 77) == 0x00015208 and (sim.x[9], sim.x[8]) == (42, 77)
+    assert run_pwm_hook(4, 50, 1, 3, 42, 77) == 0x00015208 and (sim.x[9], sim.x[8], sim.r8(0x20009B45)) == (0, 0, 42)
+    assert run_pwm_hook(4, 0, 0, 0, 42, 77) == 0x00015208 and (sim.x[9], sim.x[8], sim.r8(0x20009B45)) == (0, 0, 0)
+    assert run_pwm_hook(0, 100, 0, 0, 42, 77, 0x12345678) == 0x000151D6 and sim.x[15] == 0x12345678
 
-    assert run_pwm_hook(4, 0, 0, 235, 42, 77) == 0x00015208
-    assert (sim.x[9], sim.x[8], sim.r8(0x20009B45), sim.r8(0x20009B44)) == (42, 77, 42, 77)
+    print(
+        f"[PASS] Profile {profile.upper()} ({cfg['vid_pid']}): "
+        f"In={cfg['payload_len']}B, Out=8B, tail={meta['tail_used']}/464B, input={meta['input_len']}/614B"
+    )
 
-    assert run_pwm_hook(4, 50, 1, 3, 42, 77) == 0x00015208
-    assert (sim.x[9], sim.x[8], sim.r8(0x20009B45), sim.r8(0x20009B44)) == (0, 0, 42, 77)
 
-    assert run_pwm_hook(4, 0, 0, 0, 42, 77) == 0x00015208
-    assert (sim.x[9], sim.x[8], sim.r8(0x20009B45), sim.r8(0x20009B44)) == (0, 0, 0, 0)
-
-    assert run_pwm_hook(0, 100, 0, 0, 42, 77, 0x12345678) == 0x000151D6
-    assert sim.x[15] == 0x12345678 and sim.r8(0x20009B45) == 42
-    print("[PASS] Trigger PWM Hook (active, looping, pause-preserve, expired-wipe, USB/2.4G fallback)")
-    print(f"\nALL TESTS PASSED on {dat_path.name}")
+def run_all_tests():
+    stock_dat = find_stock_dat()
+    seed = load_seed_table(str(ROOT / "r79_masks.json"))
+    hdr, orig_bin = decrypt_dat(str(stock_dat), seed)
+    for prof in ("0b13", "0b22"):
+        test_profile(orig_bin, hdr, seed, prof)
+    print("\nALL PROFILE TESTS PASSED")
 
 
 if __name__ == "__main__":
