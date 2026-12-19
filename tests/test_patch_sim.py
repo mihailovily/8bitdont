@@ -113,6 +113,8 @@ class RV32Sim:
             a = self.x[rs1]
             if f3 == 0: self.x[rd] = (a + imm) & 0xFFFFFFFF
             elif f3 == 1: self.x[rd] = (a << (rs2 & 31)) & 0xFFFFFFFF
+            elif f3 == 2: self.x[rd] = 1 if sext(a, 32) < imm else 0
+            elif f3 == 3: self.x[rd] = 1 if a < (imm & 0xFFFFFFFF) else 0
             elif f3 == 4: self.x[rd] = (a ^ (imm & 0xFFFFFFFF)) & 0xFFFFFFFF
             elif f3 == 5:
                 sh = rs2 & 31
@@ -124,6 +126,9 @@ class RV32Sim:
             a, b = self.x[rs1], self.x[rs2]
             if f3 == 0 and f7 == 0: self.x[rd] = (a + b) & 0xFFFFFFFF
             elif f3 == 0 and f7 == 0x20: self.x[rd] = (a - b) & 0xFFFFFFFF
+            elif f3 == 4 and f7 == 0: self.x[rd] = a ^ b
+            elif f3 == 4 and f7 == 0x04 and rs2 == 0: self.x[rd] = a & 0xFFFF
+            elif f3 == 5 and f7 == 0x01: self.x[rd] = (a // b) if b else 0xFFFFFFFF
             elif f3 == 6 and f7 == 0: self.x[rd] = a | b
             elif f3 == 7 and f7 == 0: self.x[rd] = a & b
             else: raise NotImplementedError(f"op f3={f3} f7={f7}")
@@ -135,18 +140,59 @@ class RV32Sim:
         q, f3 = hw & 3, (hw >> 13) & 7
         rd, rs2 = (hw >> 7) & 31, (hw >> 2) & 31
         r1p = ((hw >> 7) & 7) + 8
+        r2p = ((hw >> 2) & 7) + 8
         npc = (self.pc + 2) & 0xFFFFFFFF
 
-        if q == 1 and f3 == 0:
+        if q == 0 and f3 == 0:
+            imm = (((hw>>11)&3)<<4)|(((hw>>7)&15)<<6)|(((hw>>6)&1)<<2)|(((hw>>5)&1)<<3)
+            self.x[r2p] = (self.x[2] + imm) & 0xFFFFFFFF
+        elif q == 0 and f3 == 1:
+            imm = (((hw>>5)&1)<<3)|(((hw>>6)&1)<<2)|(((hw>>10)&3)<<0)|(((hw>>12)&1)<<4)
+            self.x[r2p] = self.r8((self.x[r1p] + imm) & 0xFFFFFFFF)
+        elif q == 0 and f3 == 2:
+            imm = (((hw>>10)&7)<<3)|(((hw>>6)&1)<<2)|(((hw>>5)&1)<<6)
+            self.x[r2p] = self.r32((self.x[r1p] + imm) & 0xFFFFFFFF)
+        elif q == 0 and f3 == 5:
+            imm = (((hw>>5)&1)<<3)|(((hw>>6)&1)<<2)|(((hw>>10)&3)<<0)|(((hw>>12)&1)<<4)
+            self.w8((self.x[r1p] + imm) & 0xFFFFFFFF, self.x[r2p])
+        elif q == 0 and f3 == 6:
+            imm = (((hw>>10)&7)<<3)|(((hw>>6)&1)<<2)|(((hw>>5)&1)<<6)
+            self.w32((self.x[r1p] + imm) & 0xFFFFFFFF, self.x[r2p])
+        elif q == 1 and f3 == 0:
             imm = sext((((hw >> 12) & 1) << 5) | rs2, 6)
             if rd != 0:
                 self.x[rd] = (self.x[rd] + imm) & 0xFFFFFFFF
-        elif q == 1 and f3 == 2:
-            self.x[rd] = sext((((hw >> 12) & 1) << 5) | rs2, 6) & 0xFFFFFFFF
-        elif q == 1 and f3 == 5:
+        elif q == 1 and f3 in (1, 5):
             imm = sext((((hw>>12)&1)<<11)|(((hw>>8)&1)<<10)|(((hw>>9)&3)<<8)|(((hw>>6)&1)<<7)|
                        (((hw>>7)&1)<<6)|(((hw>>2)&1)<<5)|(((hw>>11)&1)<<4)|(((hw>>3)&7)<<1), 12)
+            if f3 == 1:
+                self.x[1] = npc
             npc = (self.pc + imm) & 0xFFFFFFFF
+        elif q == 1 and f3 == 2:
+            self.x[rd] = sext((((hw >> 12) & 1) << 5) | rs2, 6) & 0xFFFFFFFF
+        elif q == 1 and f3 == 3:
+            if rd == 2:
+                imm = sext((((hw>>12)&1)<<9)|(((hw>>6)&1)<<4)|(((hw>>5)&1)<<6)|(((hw>>3)&3)<<7)|(((hw>>2)&1)<<5), 10)
+                self.x[2] = (self.x[2] + imm) & 0xFFFFFFFF
+            elif rd != 0:
+                self.x[rd] = sext((((hw>>12)&1)<<17)|(rs2<<12), 18) & 0xFFFFFFFF
+        elif q == 1 and f3 == 4:
+            sub = (hw >> 10) & 3
+            sh = (((hw >> 12) & 1) << 5) | rs2
+            if sub == 0:
+                self.x[r1p] = self.x[r1p] >> sh
+            elif sub == 1:
+                self.x[r1p] = (sext(self.x[r1p], 32) >> sh) & 0xFFFFFFFF
+            elif sub == 2:
+                self.x[r1p] = self.x[r1p] & (sext(sh, 6) & 0xFFFFFFFF)
+            else:
+                op2 = (((hw >> 12) & 1) << 2) | ((hw >> 5) & 3)
+                a, b = self.x[r1p], self.x[r2p]
+                if op2 == 0: self.x[r1p] = (a - b) & 0xFFFFFFFF
+                elif op2 == 1: self.x[r1p] = a ^ b
+                elif op2 == 2: self.x[r1p] = a | b
+                elif op2 == 3: self.x[r1p] = a & b
+                else: raise NotImplementedError(f"16-bit alu op2={op2} @ 0x{self.pc:08x}")
         elif q == 1 and f3 in (6, 7):
             imm = sext((((hw>>12)&1)<<8)|(((hw>>10)&3)<<3)|(((hw>>5)&3)<<6)|(((hw>>3)&3)<<1)|(((hw>>2)&1)<<5), 9)
             if (self.x[r1p] == 0) if f3 == 6 else (self.x[r1p] != 0):
@@ -154,14 +200,29 @@ class RV32Sim:
         elif q == 2 and f3 == 0:
             sh = (((hw >> 12) & 1) << 5) | rs2
             self.x[rd] = (self.x[rd] << sh) & 0xFFFFFFFF
+        elif q == 2 and f3 == 1:
+            imm = (((hw>>5)&1)<<1)|(((hw>>6)&1)<<2)|(((hw>>10)&7)<<3)
+            self.x[r2p] = self.r16((self.x[r1p] + imm) & 0xFFFFFFFF)
+        elif q == 2 and f3 == 2:
+            imm = (((hw>>12)&1)<<5)|(((hw>>4)&7)<<2)|(((hw>>2)&3)<<6)
+            self.x[rd] = self.r32((self.x[2] + imm) & 0xFFFFFFFF)
         elif q == 2 and f3 == 4:
             b12 = (hw >> 12) & 1
             if not b12 and rs2 == 0:
                 npc = self.x[rd] & 0xFFFFFFFE
             elif not b12:
                 self.x[rd] = self.x[rs2]
+            elif rs2 == 0:
+                self.x[1] = npc
+                npc = self.x[rd] & 0xFFFFFFFE
             else:
                 self.x[rd] = (self.x[rd] + self.x[rs2]) & 0xFFFFFFFF
+        elif q == 2 and f3 == 5:
+            imm = (((hw>>5)&1)<<1)|(((hw>>6)&1)<<2)|(((hw>>10)&7)<<3)
+            self.w16((self.x[r1p] + imm) & 0xFFFFFFFF, self.x[r2p])
+        elif q == 2 and f3 == 6:
+            imm = (((hw>>9)&15)<<2)|(((hw>>7)&3)<<6)
+            self.w32((self.x[2] + imm) & 0xFFFFFFFF, self.x[rs2])
         else:
             raise NotImplementedError(f"16-bit ins 0x{hw:04x} @ 0x{self.pc:08x}")
         self.pc = npc
@@ -261,8 +322,15 @@ def test_profile(orig_bin: bytes, hdr: bytes, seed, profile: str):
     for sb_i, db_i in btn_pairs:
         all_src |= 1 << sb_i
         all_dst |= 1 << db_i
-        assert struct.unpack_from("<H", run_input(1 << sb_i), 14)[0] == (1 << db_i)
-    assert struct.unpack_from("<H", run_input(all_src), 14)[0] == all_dst
+        p = run_input(1 << sb_i)
+        assert struct.unpack_from("<H", p, 14)[0] == (1 << db_i) and p[16] == 0
+
+    p_share = run_input((1 << 3) | (1 << 0))
+    assert struct.unpack_from("<H", p_share, 14)[0] == 0 and p_share[16] == 1
+    p_share_a = run_input((1 << 3) | (1 << 0) | (1 << 13))
+    assert struct.unpack_from("<H", p_share_a, 14)[0] == 1 and p_share_a[16] == 1
+    p_all = run_input(all_src)
+    assert struct.unpack_from("<H", p_all, 14)[0] == (all_dst ^ 0x0C00) and p_all[16] == 1
 
     if profile == "0b22":
         paddle_cases = [
@@ -278,55 +346,81 @@ def test_profile(orig_bin: bytes, hdr: bytes, seed, profile: str):
             assert (p_free[17], p_free[18], p_free[19]) == (0, 0, pmask)
             p_remapped = run_input((1 << sbit) | 0x2000, remaps={rva: 0x2000})
             assert p_remapped[19] == 0 and (struct.unpack_from("<H", p_remapped, 14)[0] & 1) == 1
-        p_all = run_input(all_p_bits)
-        assert (p_all[17], p_all[18], p_all[19]) == (0, 0, 0x0F)
+        p_all_p = run_input(all_p_bits)
+        assert (p_all_p[17], p_all_p[18], p_all_p[19]) == (0, 0, 0x0F)
 
-    def run_rumble(rpt_id, payload, pre_pause=1):
-        sim.reset_ram()
-        sim.w8(0x20009B3C, pre_pause)
+    def run_rumble(rpt_id, payload, pre_pause=1, reset=True):
+        if reset:
+            sim.reset_ram()
+            sim.w8(0x20009B3C, pre_pause)
+            sim.w8(0x20009B2D, 1)
+            sim.write_bytes(0x200097D0, b"\x00\x00\x00\x00")
         pdata_va = 0x2000E000
         plen_va = 0x2000E040
         sim.write_bytes(pdata_va, bytes(payload))
         sim.w16(plen_va, len(payload))
+        sim.w32(SP_INIT + 44, SENTINEL)
         sim.x = [0] * 32
         sim.x[2] = SP_INIT
         sim.x[3] = GP_INIT
         sim.x[8] = pdata_va
         sim.x[10] = rpt_id
         sim.x[14] = plen_va
-        return sim.run_until(0x000126FC, {0x00012728, 0x0001276E})
+        hit = sim.run_until(0x000126FC, {0x00012728, SENTINEL})
+        if hit == SENTINEL:
+            assert sim.x[10] == 0 and sim.x[2] == SP_INIT + 48
+        return hit
 
-    assert run_rumble(5, [0x0F, 10, 20, 30, 40, 50, 0, 0]) == 0x00012728
-    assert run_rumble(3, [0x0F, 10, 20, 30, 40]) == 0x0001276E
-    assert sim.r8(0x20009B47) == 0 and sim.r8(0x20009B3C) == 1
-    assert run_rumble(3, [0x0F, 30, 40, 70, 80, 255, 0, 235]) == 0x0001276E
-    assert (sim.r8(0x20009B45), sim.r8(0x20009B44), sim.r8(0x20009B47), sim.r8(0x20009B46)) == (30, 40, 70, 80)
-    assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40), sim.r8(0x20009B3C)) == (2550, 0, 235, 0)
-    assert run_rumble(3, [0x0A, 33, 44, 55, 66, 20, 10, 3]) == 0x0001276E
-    assert (sim.r8(0x20009B45), sim.r8(0x20009B44), sim.r8(0x20009B47), sim.r8(0x20009B46)) == (33, 0, 55, 0)
-    assert (sim.r8(0x20009B41), sim.r8(0x20009B40)) == (100, 3)
-    assert run_rumble(3, [0x0F, 10, 10, 10, 10, 0, 10, 235]) == 0x0001276E
-    assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40)) == (0, 0, 0)
+    pwm_ch = [0, 0, 0, 0]
 
-    def run_pwm_hook(ble_state, timer, pause, loop_cnt, lt_v, rt_v, raw_btns=0xCAFEBABE):
-        sim.reset_ram()
-        sim.w32(0x20009A18, ble_state)
-        sim.w16(0x20009B42, timer)
-        sim.w8(0x20009B3C, pause)
-        sim.w8(0x20009B40, loop_cnt)
-        sim.w8(0x20009B45, lt_v)
-        sim.w8(0x20009B44, rt_v)
-        sim.w32(0x20009B04, raw_btns)
+    def run_tick():
         sim.x = [0] * 32
+        sim.x[1] = SENTINEL
         sim.x[2] = SP_INIT
         sim.x[3] = GP_INIT
-        return sim.run_until(0x000151D2, {0x00015208, 0x000151D6})
+        pc = 0x000151A4
+        for _ in range(32):
+            hit = sim.run_until(pc, {SENTINEL, 0x200051A8})
+            if hit == SENTINEL:
+                return tuple(pwm_ch)
+            pwm_ch[sim.x[10]] = sim.x[11]
+            pc = sim.x[1]
+        raise RuntimeError("Too many PWM calls in single tick")
 
-    assert run_pwm_hook(4, 100, 0, 0, 42, 77) == 0x00015208 and (sim.x[9], sim.x[8]) == (42, 77)
-    assert run_pwm_hook(4, 0, 0, 235, 42, 77) == 0x00015208 and (sim.x[9], sim.x[8]) == (42, 77)
-    assert run_pwm_hook(4, 50, 1, 3, 42, 77) == 0x00015208 and (sim.x[9], sim.x[8], sim.r8(0x20009B45)) == (0, 0, 42)
-    assert run_pwm_hook(4, 0, 0, 0, 42, 77) == 0x00015208 and (sim.x[9], sim.x[8], sim.r8(0x20009B45)) == (0, 0, 0)
-    assert run_pwm_hook(0, 100, 0, 0, 42, 77, 0x12345678) == 0x000151D6 and sim.x[15] == 0x12345678
+    assert run_rumble(5, [0x0F, 10, 20, 30, 40, 50, 0, 0]) == 0x00012728
+    assert run_rumble(3, [0x0F, 10, 20, 30, 40]) == SENTINEL
+    assert sim.r8(0x20009B47) == 0 and sim.r8(0x20009B3C) == 1
+
+    assert run_rumble(3, [0x0F, 30, 40, 70, 80, 255, 0, 235]) == SENTINEL
+    assert (sim.r8(0x20009B45), sim.r8(0x20009B44), sim.r8(0x20009B47), sim.r8(0x20009B46)) == (30, 40, 70, 80)
+    assert (sim.r16(0x20009B42), sim.r16(0x20009B3E), sim.r8(0x20009B41), sim.r8(0x20009B40)) == (255, 255, 0, 235)
+    assert (sim.r8(0x20009B3C), sim.r8(0x20009B2C)) == (0, 1)
+
+    assert run_rumble(3, [0x0F, 11, 22, 33, 44, 5]) == SENTINEL
+    assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40)) == (5, 0, 0)
+
+    pwm_ch[:] = [0, 0, 0, 0]
+    assert run_rumble(3, [0x0C, 60, 80, 99, 99, 2, 1, 1]) == SENTINEL
+    assert (sim.r8(0x20009B45), sim.r8(0x20009B44), sim.r8(0x20009B47), sim.r8(0x20009B46)) == (60, 80, 0, 0)
+    assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40)) == (2, 1, 1)
+    assert run_tick() == (0, 0, 60, 80)
+    assert run_tick() == (0, 0, 60, 80)
+    assert run_tick() == (0, 0, 0, 0)
+    assert run_tick() == (0, 0, 0, 0)
+    assert run_tick() == (0, 0, 60, 80)
+    assert run_tick() == (0, 0, 60, 80)
+    assert run_tick() == (0, 0, 60, 80)
+    assert run_tick() == (0, 0, 0, 0)
+    assert sim.r8(0x20009B2C) == 0
+
+    pwm_ch[:] = [0, 0, 0, 0]
+    assert run_rumble(3, [0x0F, 30, 40, 70, 80, 10, 0, 5]) == SENTINEL
+    assert run_tick() == (70, 80, 30, 40)
+    assert run_rumble(3, [0x0F, 30, 40, 70, 80, 0, 10, 235], reset=False) == SENTINEL
+    assert (sim.r8(0x20009B47), sim.r8(0x20009B46), sim.r8(0x20009B45), sim.r8(0x20009B44)) == (0, 0, 0, 0)
+    assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40), sim.r8(0x20009B3C)) == (0, 0, 0, 0)
+    assert run_tick() == (0, 0, 0, 0)
+    assert sim.r8(0x20009B2C) == 0
 
     print(
         f"[PASS] Profile {profile.upper()} ({cfg['vid_pid']}): "

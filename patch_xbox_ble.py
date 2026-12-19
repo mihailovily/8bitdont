@@ -187,6 +187,7 @@ class Asm:
     def sb(self, rs2, rs1, imm):  self.raw(enc_s(0x23, 0, rs1, rs2, imm))
     def lui(self, rd, imm):       self.raw(enc_u(0x37, rd, imm))
     def add_r(self, rd, r1, r2):  self.raw(enc_r(0, r2, r1, 0, rd))
+    def xor_r(self, rd, r1, r2):  self.raw(enc_r(0, r2, r1, 4, rd))
     def or_r(self, rd, r1, r2):   self.raw(enc_r(0, r2, r1, 6, rd))
     def and_r(self, rd, r1, r2):  self.raw(enc_r(0, r2, r1, 7, rd))
 
@@ -294,7 +295,7 @@ def build_ble_rumble_entry(handler_va: int) -> bytes:
     a = Asm(0x000126FC)
     a.c_li(A5, 3)
     a.bne(A0, A5, 0x00012728)
-    a.lbu(A6, A4, 0)
+    a.lhu(A6, A4, 0)
     a.c_li(A5, 6)
     a.bltu(A6, A5, 0x0001276E)
     a.lbu(A3, S0, 0)
@@ -308,96 +309,61 @@ def build_ble_rumble_entry(handler_va: int) -> bytes:
 
 def build_ble_rumble_4ch_handler(base_va: int) -> bytes:
     a = Asm(base_va)
+    a.lbu(A4, S0, 5)
+    a.bne(A4, ZERO, "run_rumble")
+    a.jal(RA, 0x0001517E)
+    a.j(0x0001276E)
 
-    a.lbu(A4, S0, 1)
-    a.andi(A5, A3, 8)
-    a.bne(A5, ZERO, "lt_ok")
-    a.c_li(A4, 0)
-    a.label("lt_ok")
-    a.sb(A4, GP, -1043)
-
-    a.lbu(A4, S0, 2)
-    a.andi(A5, A3, 4)
-    a.bne(A5, ZERO, "rt_ok")
-    a.c_li(A4, 0)
-    a.label("rt_ok")
-    a.sb(A4, GP, -1044)
+    a.label("run_rumble")
+    a.addi(T0, A3, 0)
+    a.addi(T1, A6, 0)
 
     a.lbu(A0, S0, 3)
-    a.andi(A5, A3, 2)
+    a.andi(A5, T0, 2)
     a.bne(A5, ZERO, "l_ok")
     a.c_li(A0, 0)
     a.label("l_ok")
 
     a.lbu(A1, S0, 4)
-    a.andi(A5, A3, 1)
+    a.andi(A5, T0, 1)
     a.bne(A5, ZERO, "r_ok")
     a.c_li(A1, 0)
     a.label("r_ok")
 
-    a.lbu(A2, S0, 5)
-    a.slli(A4, A2, 3)
-    a.slli(A5, A2, 1)
-    a.add_r(A2, A4, A5)
+    a.lbu(A2, S0, 1)
+    a.andi(A5, T0, 8)
+    a.bne(A5, ZERO, "lt_ok")
+    a.c_li(A2, 0)
+    a.label("lt_ok")
 
-    a.c_li(A4, 0)
+    a.lbu(A3, S0, 2)
+    a.andi(A5, T0, 4)
+    a.bne(A5, ZERO, "rt_ok")
+    a.c_li(A3, 0)
+    a.label("rt_ok")
+
+    a.slli(T2, A4, 3)
+    a.slli(A5, A4, 1)
+    a.add_r(A4, T2, A5)
+
     a.c_li(A5, 0)
-    a.beq(A2, ZERO, "store_state")
+    a.c_li(A6, 0)
 
-    a.c_li(T0, 7)
-    a.bltu(A6, T0, "store_state")
-    a.lbu(T1, S0, 6)
-    a.slli(T2, T1, 3)
-    a.slli(T0, T1, 1)
-    a.add_r(A4, T2, T0)
-    a.addi(T0, ZERO, 255)
-    a.bgeu(T0, A4, "delay_ok")
-    a.addi(A4, ZERO, 255)
-    a.label("delay_ok")
+    a.c_li(T2, 7)
+    a.bltu(T1, T2, "call_4ch")
+    a.lbu(A5, S0, 6)
+    a.slli(T2, A5, 3)
+    a.slli(A5, A5, 1)
+    a.add_r(A5, T2, A5)
 
-    a.c_li(T0, 8)
-    a.bltu(A6, T0, "store_state")
-    a.lbu(A5, S0, 7)
+    a.c_li(T2, 8)
+    a.bltu(T1, T2, "call_4ch")
+    a.lbu(A6, S0, 7)
 
-    a.label("store_state")
+    a.label("call_4ch")
     a.sb(ZERO, GP, -1052)
-    a.sb(A4, GP, -1047)
-    a.sb(A5, GP, -1048)
-
-    a.jal(RA, 0x0001516C)
+    a.jal(RA, 0x0001531C)
     a.j(0x0001276E)
-    return a.build()
-
-
-def build_trigger_pwm_hook(base_va: int) -> bytes:
-    a = Asm(base_va)
-    a.lw(A5, GP, -1344)
-    a.c_li(A4, 4)
-    a.bne(A5, A4, "stock")
-
-    a.lbu(A5, GP, -1052)
-    a.bne(A5, ZERO, "mute")
-
-    a.lhu(A5, GP, -1046)
-    a.bne(A5, ZERO, "active")
-    a.lbu(A5, GP, -1048)
-    a.bne(A5, ZERO, "active")
-
-    a.sb(ZERO, GP, -1043)
-    a.sb(ZERO, GP, -1044)
-    a.label("mute")
-    a.c_li(S1, 0)
-    a.c_li(S0, 0)
-    a.j(0x00015208)
-
-    a.label("active")
-    a.lbu(S1, GP, -1043)
-    a.lbu(S0, GP, -1044)
-    a.j(0x00015208)
-
-    a.label("stock")
-    a.lw(A5, GP, -1108)
-    a.j(0x000151D6)
     return a.build()
 
 
@@ -480,10 +446,20 @@ def build_input_patch(profile: str) -> bytes:
             a.or_r(A3, A3, A7)
         a.label(lbl)
 
+    a.c_li(A4, 0)
+    a.andi(A6, A0, 0x09)
+    a.c_li(A7, 0x09)
+    a.bne(A6, A7, "share_done")
+    a.c_li(A4, 1)
+    a.c_li(A7, 3)
+    a.c_slli(A7, 10)
+    a.xor_r(A3, A3, A7)
+    a.label("share_done")
+
     a.sb(A3, T0, 14)
     a.srli(A6, A3, 8)
     a.sb(A6, T0, 15)
-    a.sb(ZERO, T0, 16)
+    a.sb(A4, T0, 16)
 
     if profile == "0b22":
         a.c_li(A4, 0)
@@ -604,7 +580,8 @@ def verify_stock_layout(buf: bytearray, tail_needed: int):
             struct.unpack_from("<H", buf, 0x0024CE)[0] == 0x466D and
             struct.unpack_from("<H", buf, 0x00251E)[0] == 0x467D),
         ("Rumble cb entry (0x0C6FC)",   struct.unpack_from("<H", buf, 0x0C6FC)[0] == 0x4795),
-        ("PWM tick hook (0x0F1D2)",     struct.unpack_from("<I", buf, 0x0F1D2)[0] == 0xBAC1A783),
+        ("stop_rumble (0x0F17E)",       struct.unpack_from("<I", buf, 0x0F17E)[0] == 0xBE019523),
+        ("set_rumble_4ch (0x0F31C)",    struct.unpack_from("<I", buf, 0x0F31C)[0] == 0xCC221101),
         ("Input builder (0x003802)",    struct.unpack_from("<H", buf, 0x003802)[0] == 0x711D),
     ]
     failed = [name for name, ok in checks if not ok]
@@ -620,17 +597,11 @@ def apply_patches(orig_bin: bytes, profile: str):
     rumble_handler_va = FLASH_BASE + rumble_handler_off
     rumble_handler = build_ble_rumble_4ch_handler(rumble_handler_va)
 
-    pwm_hook_off = (rumble_handler_off + len(rumble_handler) + 3) & ~3
-    pwm_hook_va = FLASH_BASE + pwm_hook_off
-    pwm_hook = build_trigger_pwm_hook(pwm_hook_va)
-
-    tail_end = pwm_hook_off + len(pwm_hook)
+    tail_end = rumble_handler_off + len(rumble_handler)
     tail_used = tail_end - RMAP_FILE_OFF
     assert tail_end <= len(orig_bin) - 4, f"Tail overflow: 0x{tail_end:05x}"
 
     rumble_entry = build_ble_rumble_entry(rumble_handler_va)
-    pwm_trampoline = enc_j(ZERO, pwm_hook_va - 0x000151D2)
-    assert dec_jal_target(0x000151D2, pwm_trampoline) == pwm_hook_va
     input_code = build_input_patch(profile)
 
     buf = bytearray(orig_bin)
@@ -650,8 +621,6 @@ def apply_patches(orig_bin: bytes, profile: str):
     buf[0x003802:0x003802 + len(input_code)] = input_code
     buf[0x0C6FC:0x0C6FC + len(rumble_entry)] = rumble_entry
     buf[rumble_handler_off:rumble_handler_off + len(rumble_handler)] = rumble_handler
-    buf[0x0F1D2:0x0F1D6] = pwm_trampoline
-    buf[pwm_hook_off:pwm_hook_off + len(pwm_hook)] = pwm_hook
 
     patched_bin = fix_checksums(bytes(buf))
     meta = {
@@ -660,8 +629,6 @@ def apply_patches(orig_bin: bytes, profile: str):
         "input_len": len(input_code),
         "rumble_va": rumble_handler_va,
         "rumble_len": len(rumble_handler),
-        "pwm_va": pwm_hook_va,
-        "pwm_len": len(pwm_hook),
         "tail_used": tail_used,
     }
     return patched_bin, meta
@@ -706,9 +673,8 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13"):
         "@ 0x24AE/24CE/251E",
     )
     extra_note = " + P1-P4 paddles" if profile == "0b22" else ""
-    UI.log("STEP", f"Input Report builder (16-bit TMR sticks, 10-bit triggers{extra_note})", f"@ 0x003802 ({meta['input_len']}B)")
-    UI.log("STEP", f"4-Ch BLE Rumble + loop/delay -> VA 0x{meta['rumble_va']:08X}", f"({meta['rumble_len']}B)")
-    UI.log("STEP", f"Independent LT/RT PWM hook -> VA 0x{meta['pwm_va']:08X}", f"({meta['pwm_len']}B, USB/2.4G untouched)")
+    UI.log("STEP", f"Input Report builder (16-bit TMR sticks, View+Menu Share{extra_note})", f"@ 0x003802 ({meta['input_len']}B)")
+    UI.log("STEP", f"Native 4-Ch BLE Rumble -> VA 0x{meta['rumble_va']:08X}", f"({meta['rumble_len']}B, USB/2.4G untouched)")
 
     UI.section("4. Post-Patch Checksum Recalculation & Verification")
     _, pcs1_s, pcs1_c, pcs2_s, pcs2_c = calc_checksums(patched_bin)
