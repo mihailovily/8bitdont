@@ -79,8 +79,25 @@ void ble_rumble_handler(const uint8_t *data, uint16_t len) {
     uint32_t delay_ms = (len >= 7u) ? (uint32_t)data[6] * 10u : 0u;
     uint32_t loop_cnt = (len >= 8u) ? (uint32_t)data[7] : 0u;
 
+    uint32_t dur_ms;
+    if (delay_ms == 0u && loop_cnt > 0u) {
+        uint32_t total = dur * (loop_cnt + 1u);
+        if (total < 3200u) {
+            dur_ms = (total + 1u) * 10u;
+            loop_cnt = 0u;
+        } else {
+            dur_ms = 32000u;
+            loop_cnt = (total - 1u) / 3200u;
+        }
+    } else {
+        if (dur == 1u && loop_cnt == 0u) {
+            dur = 2u;
+        }
+        dur_ms = dur * 10u;
+    }
+
     *(volatile uint8_t *)0x20009B3Cu = 0u;
-    stock_set_rumble_4ch(l, r, lt, rt, dur * 10u, delay_ms, loop_cnt);
+    stock_set_rumble_4ch(l, r, lt, rt, dur_ms, delay_ms, loop_cnt);
 }
 
 __attribute__((section(".input_rodata")))

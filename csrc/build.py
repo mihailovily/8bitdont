@@ -108,7 +108,7 @@ def build_profile(gcc: str, key: str, spec: dict, tmpdir: Path) -> dict:
     elf_path = tmpdir / f"ble_{key}.elf"
     cmd = [
         gcc,
-        "-march=rv32ic",
+        "-march=rv32imc",
         "-mabi=ilp32",
         "-mcmodel=medlow",
         "-Os",
