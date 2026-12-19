@@ -1,0 +1,148 @@
+import struct
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from core.flasher import (
+    BOOT_PIDS,
+    MAGIC,
+    OP_CRC,
+    OP_ERASE,
+    OP_FINISH,
+    OP_INIT,
+    OP_WRITE,
+    SECTOR_SIZE,
+    STATUS_BUSY,
+    STATUS_OK,
+    BootloaderClient,
+    HidTransport,
+    build_enter_boot_packet,
+    crc16_modbus,
+    parse_dat,
+    parse_hid_report_caps,
+)
+
+class MockBootloaderTransport(HidTransport):
+    def __init__(self, initial_flash: dict[int, bytes] | None = None, busy_polls: int = 2):
+        super().__init__(in_rid=0x02, out_rid=0x81, in_len=64, out_len=64)
+        self.flash = bytearray(b"\xFF" * 0x40000)
+        if initial_flash:
+            for addr, data in initial_flash.items():
+                self.flash[addr : addr + len(data)] = data
+        self.busy_polls = busy_polls
+        self.rx_queue: list[bytes] = []
+        self.erased_addrs: list[int] = []
+        self.finished = False
+
+    def _reply(self, opcode: int, status: int = STATUS_OK, addr: int = 0, crc: int = 0, payload: bytes = b""):
+        buf = bytearray(self.in_len)
+        buf[0] = self.in_rid
+        buf[1] = MAGIC
+        struct.pack_into("<HH", buf, 2, status, opcode)
+        struct.pack_into("<I", buf, 14, addr & 0x3FFFFFFF)
+        if payload:
+            buf[18 : 18 + len(payload)] = payload
+        else:
+            struct.pack_into("<H", buf, 18, crc & 0xFFFF)
+        self.rx_queue.append(bytes(buf))
+
+    def write(self, data: bytes) -> None:
+        assert len(data) == self.out_len
+        assert data[0] == self.out_rid and data[1] == MAGIC
+        opcode, flags, chunk_len, pkt_crc, param_len, addr = struct.unpack_from("<HHHHII", data, 2)
+        assert flags == 0
+
+        if opcode == OP_INIT:
+            assert chunk_len == 46 and param_len == 48 and pkt_crc == 0 and addr == 0
+            self._reply(OP_INIT, STATUS_OK, payload=b"CH585_BOOT_MOCK".ljust(46, b"\x00"))
+        elif opcode == OP_CRC:
+            assert chunk_len == 12
+            payload = data[18 : 18 + 12]
+            assert pkt_crc == crc16_modbus(payload)
+            q_addr, q_len, q_zero = struct.unpack("<3I", payload)
+            assert q_addr == addr and q_len == param_len and q_zero == 0
+            sector = bytes(self.flash[q_addr : q_addr + q_len])
+            self._reply(OP_CRC, STATUS_OK, q_addr, crc16_modbus(sector))
+        elif opcode == OP_ERASE:
+            assert chunk_len == SECTOR_SIZE and param_len == SECTOR_SIZE and pkt_crc == 0
+            self.flash[addr : addr + SECTOR_SIZE] = b"\xFF" * SECTOR_SIZE
+            self.erased_addrs.append(addr)
+            for _ in range(self.busy_polls):
+                self._reply(OP_ERASE, STATUS_BUSY, addr)
+            self._reply(OP_ERASE, STATUS_OK, addr)
+        elif opcode == OP_WRITE:
+            assert 1 <= chunk_len <= 46
+            payload = data[18 : 18 + chunk_len]
+            assert pkt_crc == crc16_modbus(payload)
+            self.flash[addr : addr + chunk_len] = payload
+            self._reply(OP_WRITE, STATUS_OK, addr)
+        elif opcode == OP_FINISH:
+            assert addr == 0 and param_len == 0 and pkt_crc == 0
+            self.finished = True
+            self._reply(OP_FINISH, STATUS_OK)
+        else:
+            raise AssertionError(f"Unexpected opcode 0x{opcode:04x}")
+
+    def read(self, timeout_ms: int = 100) -> bytes:
+        return self.rx_queue.pop(0) if self.rx_queue else b""
+
+
+def run_tests():
+    boot_pkt = build_enter_boot_packet()
+    assert len(boot_pkt) == 64 and boot_pkt[:4] == b"\x81\x00\x50\x00" and boot_pkt[3:] == b"\x00" * 61
+    assert crc16_modbus(b"123456789") == 0x4B37
+    assert BOOT_PIDS == (0x2065,)
+
+    if1_desc = bytes.fromhex(
+        "06 a0 ff 09 01 a1 01 85 02 09 02 a1 00 09 03 15 00 25 ff 75 08 95 3f 81 02 85 81 09 05 91 02 c0 c0"
+    )
+    assert parse_hid_report_caps(if1_desc) == (0x02, 0x81, 64, 64)
+
+    stock_dat = ROOT / "firmware" / "Ultimate_3C_Plus_r79_V1.02.dat"
+    patched_dat = ROOT / "firmware" / "Ultimate_3C_Plus_r79_V1.02_XboxElite2.dat"
+    stock_secs = parse_dat(stock_dat)
+    assert len(stock_secs) == 1 and stock_secs[0].base_addr == 0x6000 and stock_secs[0].addr_flag == 0
+
+    tr_full = MockBootloaderTransport()
+    client_full = BootloaderClient(tr_full, sleep_fn=lambda _: None)
+    assert client_full.query_info(15) == b"CH585_BOOT_MOCK"
+    st1 = client_full.flash_sections(stock_secs)
+    assert tr_full.finished and st1["skipped_sectors"] == 0 and st1["written_sectors"] == 52
+    assert bytes(tr_full.flash[0x6000 : 0x6000 + stock_secs[0].payload_len]) == stock_secs[0].payload
+    print(f"[PASS] Full flash simulation ({st1['written_sectors']} sectors, {st1['total_bytes']} B)")
+
+    if patched_dat.is_file():
+        patched_secs = parse_dat(patched_dat)
+        tr_inc = MockBootloaderTransport({0x6000: stock_secs[0].payload})
+        client_inc = BootloaderClient(tr_inc, sleep_fn=lambda _: None)
+        st2 = client_inc.flash_sections(patched_secs)
+        assert tr_inc.finished and st2["written_sectors"] < 10 and st2["skipped_sectors"] > 40
+        assert bytes(tr_inc.flash[0x6000 : 0x6000 + patched_secs[0].payload_len]) == patched_secs[0].payload
+        print(
+            f"[PASS] Incremental patch flash (rewrote {st2['written_sectors']}/52 sectors, "
+            f"skipped {st2['skipped_sectors']})"
+        )
+    class CorruptWriteTransport(MockBootloaderTransport):
+        def write(self, data: bytes) -> None:
+            super().write(data)
+            opcode = struct.unpack_from("<H", data, 2)[0]
+            if opcode == OP_WRITE:
+                addr = struct.unpack_from("<I", data, 14)[0]
+                self.flash[addr] ^= 0xFF
+
+    tr_bad = CorruptWriteTransport()
+    client_bad = BootloaderClient(tr_bad, sleep_fn=lambda _: None)
+    try:
+        client_bad.flash_sections(stock_secs)
+        raise AssertionError("Expected post-write CRC failure")
+    except OSError:
+        assert not tr_bad.finished
+        print("[PASS] Post-write CRC failure aborts before OP_FINISH")
+
+    print("\nALL FLASHER TESTS PASSED")
+
+
+if __name__ == "__main__":
+    run_tests()

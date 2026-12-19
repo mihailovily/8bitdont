@@ -1,4 +1,8 @@
 import struct, json, sys
+from pathlib import Path
+
+DEFAULT_MASKS = Path(__file__).resolve().parent / "r79_masks.json"
+
 
 def rotr(x, r):
     r &= 31
@@ -17,8 +21,9 @@ def chain(dc):
 def cnt(b, p):
     return ((b * 0x04204200 + (b >> 6)) + p * 0x59505805) & 0xFFFFFFFF
 
-def load_seed_table(path='r79_masks.json'):
-    masks = [int(x, 16) for x in json.load(open(path))]
+def load_seed_table(path=None):
+    p = Path(path) if path is not None else DEFAULT_MASKS
+    masks = [int(x, 16) for x in json.loads(p.read_text(encoding="utf-8"))]
     return [m >> 16 for m in masks]
 
 def block_mask(b, seed):
@@ -27,7 +32,7 @@ def block_mask(b, seed):
     return (seed[e] << 16) | seed[lo_idx]
 
 def decrypt_dat(dat_path, seed):
-    raw = open(dat_path, 'rb').read()
+    raw = Path(dat_path).read_bytes()
     hdr, payload = raw[:28], raw[28:]
     out = bytearray()
     for b in range(len(payload) // 512):

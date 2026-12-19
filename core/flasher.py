@@ -1,0 +1,481 @@
+import argparse
+import shutil
+import struct
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+BOOT_VID = 0x2DC8
+BOOT_PIDS = (0x2065,)
+RUNTIME_PIDS = (0x2066, 0x2069)
+VENDOR_USAGE_PAGE = 0xFFA0
+
+MAGIC = 0x05
+OP_INIT = 0x00C0
+OP_CRC = 0x00C3
+OP_ERASE = 0x0004
+OP_WRITE = 0x0003
+OP_WRITE_ALT = 0x0002
+OP_FINISH = 0x0007
+
+CMD_ENTER_BOOT = 0x50
+
+STATUS_OK = 0x0000
+STATUS_BUSY = 0x0010
+
+SECTOR_SIZE = 0x1000
+MAX_CHUNK = 0x2E
+
+
+def crc16_modbus(data: bytes) -> int:
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            if crc & 1:
+                crc = (crc >> 1) ^ 0xA001
+            else:
+                crc >>= 1
+    return crc & 0xFFFF
+
+
+@dataclass
+class DatSection:
+    version: int
+    base_addr: int
+    payload_len: int
+    pid: int
+    beta: int
+    rev: int
+    reserved: int
+    payload: bytes
+
+    @property
+    def addr_flag(self) -> int:
+        return 0 if self.base_addr in (0x5000, 0x6000) else 0x80000000
+
+
+def parse_dat(path: Path) -> list[DatSection]:
+    raw = path.read_bytes()
+    sections: list[DatSection] = []
+    off = 0
+    while off + 28 <= len(raw):
+        ver, addr, plen, pid, beta, rev, rsv = struct.unpack_from("<7I", raw, off)
+        if plen == 0 or plen == 0xFFFFFFFF:
+            break
+        end = off + 28 + plen
+        if end > len(raw):
+            raise ValueError(f"Truncated .dat section at 0x{off:x}: need {plen}B")
+        sections.append(DatSection(ver, addr, plen, pid, beta, rev, rsv, raw[off + 28 : end]))
+        off = end
+    if not sections:
+        raise ValueError(f"No valid firmware sections in {path}")
+    return sections
+
+
+def parse_hid_report_caps(desc: bytes) -> tuple[int, int, int, int]:
+    i, rid, rsize, rcount = 0, 0, 0, 0
+    in_bits: dict[int, int] = {}
+    out_bits: dict[int, int] = {}
+    while i < len(desc):
+        b = desc[i]
+        sz = 4 if (b & 3) == 3 else (b & 3)
+        tag = b & 0xFC
+        val = int.from_bytes(desc[i + 1 : i + 1 + sz], "little")
+        if tag == 0x84:
+            rid = val
+        elif tag == 0x74:
+            rsize = val
+        elif tag == 0x94:
+            rcount = val
+        elif tag == 0x80:
+            in_bits[rid] = in_bits.get(rid, 0) + rsize * rcount
+        elif tag == 0x90:
+            out_bits[rid] = out_bits.get(rid, 0) + rsize * rcount
+        i += 1 + sz
+    in_rid = next(iter(in_bits), 0x02)
+    out_rid = next(iter(out_bits), 0x81)
+    in_len = (in_bits.get(in_rid, 504) + 7) // 8 + 1
+    out_len = (out_bits.get(out_rid, 504) + 7) // 8 + 1
+    return in_rid, out_rid, in_len, out_len
+
+
+def build_packet(
+    out_rid: int,
+    opcode: int,
+    addr: int = 0,
+    param_len: int = 0,
+    payload: bytes = b"",
+    flags: int = 0,
+    addr_flag: int = 0,
+    report_len: int = 64,
+    chunk_len: int | None = None,
+) -> bytes:
+    if len(payload) > MAX_CHUNK:
+        raise ValueError(f"Payload too large: {len(payload)} > {MAX_CHUNK}")
+    if chunk_len is None:
+        chunk_len = (param_len & 0xFFFF) if opcode == OP_ERASE else len(payload)
+    crc = crc16_modbus(payload) if payload else 0
+    hdr = struct.pack(
+        "<BBHHHHII",
+        out_rid,
+        MAGIC,
+        opcode & 0xFFFF,
+        flags & 0xFFFF,
+        chunk_len,
+        crc,
+        param_len & 0xFFFFFFFF,
+        (addr | addr_flag) & 0xFFFFFFFF,
+    )
+    pkt = hdr + payload
+    if len(pkt) < report_len:
+        pkt += b"\x00" * (report_len - len(pkt))
+    return pkt
+
+
+def parse_response(raw: bytes, in_rid: int):
+    if len(raw) < 20 or raw[0] != in_rid or raw[1] != MAGIC:
+        return None
+    status, opcode = struct.unpack_from("<HH", raw, 2)
+    resp_addr = struct.unpack_from("<I", raw, 14)[0]
+    resp_crc = struct.unpack_from("<H", raw, 18)[0]
+    return status, opcode, resp_addr, resp_crc, raw[18:]
+
+
+class HidTransport:
+    def __init__(self, in_rid: int = 0x02, out_rid: int = 0x81, in_len: int = 64, out_len: int = 64):
+        self.in_rid = in_rid
+        self.out_rid = out_rid
+        self.in_len = in_len
+        self.out_len = out_len
+
+    def write(self, data: bytes) -> None:
+        raise NotImplementedError
+
+    def read(self, timeout_ms: int = 100) -> bytes:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        pass
+
+
+class HidApiTransport(HidTransport):
+    def __init__(self, dev_info: dict, in_rid: int | None = None, out_rid: int | None = None):
+        import hid
+
+        self._dev = hid.device()
+        self._dev.open_path(dev_info["path"])
+        det_in, det_out, in_len, out_len = 0x02, 0x81, 64, 64
+        if hasattr(self._dev, "get_report_descriptor"):
+            try:
+                desc = bytes(self._dev.get_report_descriptor())
+                if desc:
+                    det_in, det_out, in_len, out_len = parse_hid_report_caps(desc)
+            except Exception:
+                pass
+        super().__init__(
+            in_rid=det_in if in_rid is None else in_rid,
+            out_rid=det_out if out_rid is None else out_rid,
+            in_len=in_len,
+            out_len=out_len,
+        )
+
+    def write(self, data: bytes) -> None:
+        n = self._dev.write(data)
+        if n < 0:
+            raise OSError("HID write failed")
+
+    def read(self, timeout_ms: int = 100) -> bytes:
+        return bytes(self._dev.read(self.in_len, timeout_ms))
+
+    def close(self) -> None:
+        self._dev.close()
+
+
+def enumerate_devices() -> list[dict]:
+    import hid
+
+    found = []
+    for d in hid.enumerate(BOOT_VID):
+        pid = d["product_id"]
+        up = d.get("usage_page", 0)
+        if pid in BOOT_PIDS:
+            role = "boot"
+        elif pid in RUNTIME_PIDS and (up == VENDOR_USAGE_PAGE or up == 0):
+            role = "runtime"
+        else:
+            continue
+        found.append({**d, "role": role})
+    found.sort(key=lambda d: (d["role"] != "boot", d.get("usage_page", 0) != VENDOR_USAGE_PAGE))
+    return found
+
+
+def backup_firmware_file(src: Path, backup_dir: Path) -> Path:
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    dst = backup_dir / f"{src.stem}_{ts}{src.suffix}"
+    shutil.copy2(src, dst)
+    return dst
+
+def build_enter_boot_packet(out_rid: int = 0x81, report_len: int = 64) -> bytes:
+    pkt = bytes([out_rid & 0xFF, 0x00, CMD_ENTER_BOOT])
+    return pkt.ljust(report_len, b"\x00")
+
+
+def reboot_to_bootloader(transport: HidTransport) -> None:
+    transport.write(build_enter_boot_packet(transport.out_rid, transport.out_len))
+
+
+def wait_for_bootloader(timeout_s: float = 5.0, poll_s: float = 0.25) -> dict | None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        devs = [d for d in enumerate_devices() if d["role"] == "boot"]
+        if devs:
+            return devs[0]
+        time.sleep(poll_s)
+    return None
+
+class BootloaderClient:
+    def __init__(self, transport: HidTransport, sleep_fn: Callable[[float], None] = time.sleep):
+        self.tr = transport
+        self._sleep = sleep_fn
+
+    def _send(
+        self,
+        opcode: int,
+        addr: int = 0,
+        param_len: int = 0,
+        payload: bytes = b"",
+        addr_flag: int = 0,
+        chunk_len: int | None = None,
+    ):
+        pkt = build_packet(
+            self.tr.out_rid,
+            opcode,
+            addr=addr,
+            param_len=param_len,
+            payload=payload,
+            addr_flag=addr_flag,
+            report_len=self.tr.out_len,
+            chunk_len=chunk_len,
+        )
+        self.tr.write(pkt)
+
+    def query_info(self, size: int = 46) -> bytes:
+        for _ in range(5):
+            self._send(OP_INIT, addr=0, param_len=0x30, chunk_len=MAX_CHUNK)
+            self._sleep(0.2)
+            resp = parse_response(self.tr.read(100), self.tr.in_rid)
+            if resp and resp[0] == STATUS_OK and resp[1] == OP_INIT:
+                return resp[4][:size]
+        raise TimeoutError("Bootloader did not respond to OP_INIT (0xC0)")
+
+    def query_sector_crc(self, addr: int, size: int, addr_flag: int = 0) -> int | None:
+        payload = struct.pack("<3I", addr & 0xFFFFFFFF, size & 0xFFFFFFFF, 0)
+        expect_addr = addr & 0x3FFFFFFF
+        for _ in range(10):
+            self._send(OP_CRC, addr=addr, param_len=size, payload=payload, addr_flag=addr_flag)
+            self._sleep(0.1)
+            for _ in range(10):
+                resp = parse_response(self.tr.read(50), self.tr.in_rid)
+                if resp and resp[0] == STATUS_OK and resp[1] == OP_CRC and resp[2] == expect_addr:
+                    return resp[3]
+        return None
+
+    def erase_sector(self, addr: int, size: int = SECTOR_SIZE, addr_flag: int = 0) -> None:
+        for _ in range(3):
+            self._send(OP_ERASE, addr=addr, param_len=size, addr_flag=addr_flag)
+            self._sleep(0.1)
+            polls = 0
+            while polls < 50:
+                resp = parse_response(self.tr.read(50), self.tr.in_rid)
+                if resp and resp[1] == OP_ERASE:
+                    if resp[0] == STATUS_OK:
+                        return
+                    if resp[0] == STATUS_BUSY:
+                        polls = 0
+                        continue
+                self._sleep(0.01)
+                polls += 1
+        raise TimeoutError(f"Erase failed at 0x{addr:08x}")
+
+    def write_chunk(self, addr: int, data: bytes, total_len: int, addr_flag: int = 0, retries: int = 3) -> None:
+        for _ in range(retries):
+            self._send(OP_WRITE, addr=addr, param_len=total_len, payload=data, addr_flag=addr_flag)
+            for _ in range(20):
+                self._sleep(0.001)
+                resp = parse_response(self.tr.read(50), self.tr.in_rid)
+                if resp and resp[0] == STATUS_OK and resp[1] == OP_WRITE:
+                    return
+        raise TimeoutError(f"Write failed at 0x{addr:08x} ({len(data)}B)")
+
+    def finish(self) -> None:
+        self._send(OP_FINISH, addr=0, param_len=0, addr_flag=0)
+        for _ in range(10):
+            try:
+                raw = self.tr.read(100)
+            except OSError:
+                return
+            resp = parse_response(raw, self.tr.in_rid)
+            if resp and resp[0] == STATUS_OK and resp[1] == OP_FINISH:
+                return
+        raise TimeoutError("Finish/reboot command was not acknowledged")
+
+    def flash_sections(
+        self,
+        sections: list[DatSection],
+        on_progress: Callable[[int, int, str], None] | None = None,
+        force_erase: bool = False,
+        verify: bool = True,
+    ) -> dict:
+        total_bytes = sum(s.payload_len for s in sections)
+        done_bytes = 0
+        skipped_sectors = 0
+        written_sectors = 0
+
+        for sec in sections:
+            offset = 0
+            while offset < sec.payload_len:
+                sector_len = min(SECTOR_SIZE, sec.payload_len - offset)
+                sector_addr = sec.base_addr + offset
+                sector_data = sec.payload[offset : offset + sector_len]
+                want_crc = crc16_modbus(sector_data)
+
+                dev_crc = None if force_erase else self.query_sector_crc(sector_addr, sector_len, sec.addr_flag)
+                if dev_crc is not None and dev_crc == want_crc:
+                    skipped_sectors += 1
+                    done_bytes += sector_len
+                    offset += sector_len
+                    if on_progress:
+                        on_progress(done_bytes, total_bytes, f"skip 0x{sector_addr:05x}")
+                    continue
+
+                if on_progress:
+                    on_progress(done_bytes, total_bytes, f"erase 0x{sector_addr:05x}")
+                self.erase_sector(sector_addr, SECTOR_SIZE, sec.addr_flag)
+
+                sub_off = 0
+                while sub_off < sector_len:
+                    chunk = sector_data[sub_off : sub_off + MAX_CHUNK]
+                    self.write_chunk(sector_addr + sub_off, chunk, sec.payload_len, sec.addr_flag)
+                    sub_off += len(chunk)
+                    done_bytes += len(chunk)
+                    if on_progress:
+                        on_progress(done_bytes, total_bytes, f"write 0x{sector_addr + sub_off:05x}")
+
+                if verify:
+                    if on_progress:
+                        on_progress(done_bytes, total_bytes, f"verify 0x{sector_addr:05x}")
+                    got_crc = self.query_sector_crc(sector_addr, sector_len, sec.addr_flag)
+                    if got_crc != want_crc:
+                        got_s = "None" if got_crc is None else f"0x{got_crc:04X}"
+                        raise OSError(
+                            f"Post-write CRC mismatch at 0x{sector_addr:05x}: "
+                            f"expected 0x{want_crc:04X}, got {got_s}"
+                        )
+
+                written_sectors += 1
+                offset += sector_len
+
+        self.finish()
+        if on_progress:
+            on_progress(total_bytes, total_bytes, "done")
+        return {
+            "total_bytes": total_bytes,
+            "skipped_sectors": skipped_sectors,
+            "written_sectors": written_sectors,
+        }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ cross-platform HID flasher")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list", help="List connected 8BitDo boot/runtime HID devices")
+    sub.add_parser("boot", help="Reboot running gamepad (2DC8:2066) into BOOT mode via USB if1")
+
+    p_flash = sub.add_parser("flash", help="Flash a .dat image in BOOT mode (2DC8:2065)")
+    p_flash.add_argument("dat", type=Path, help="Path to .dat firmware file")
+    p_flash.add_argument("--force", action="store_true", help="Erase and rewrite all sectors")
+    p_flash.add_argument("--backup-dir", type=Path, help="Copy .dat to backup directory before flashing")
+    p_flash.add_argument("--in-rid", type=lambda x: int(x, 0), help="Override HID Input Report ID")
+    p_flash.add_argument("--out-rid", type=lambda x: int(x, 0), help="Override HID Output Report ID")
+    p_flash.add_argument("--auto-boot", action="store_true", help="Auto-reboot runtime 2DC8:2066 into BOOT mode")
+    args = parser.parse_args()
+
+    if args.cmd == "list":
+        devs = enumerate_devices()
+        if not devs:
+            print("No 8BitDo devices found.")
+            return
+        for d in devs:
+            print(
+                f"[{d['role']:7s}] {d['vendor_id']:04X}:{d['product_id']:04X} "
+                f"UP=0x{d.get('usage_page', 0):04X} {d.get('product_string', '')}"
+            )
+        return
+    if args.cmd == "boot":
+        devs = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2066]
+        if not devs:
+            print("Running gamepad (2DC8:2066) not found.", file=sys.stderr)
+            sys.exit(1)
+        tr = HidApiTransport(devs[0])
+        try:
+            reboot_to_bootloader(tr)
+        finally:
+            tr.close()
+        print("Sent enter-bootloader command (0x50), waiting for 2DC8:2065...")
+        if wait_for_bootloader():
+            print("Device is now in BOOT mode (2DC8:2065).")
+        else:
+            print("Timed out waiting for 2DC8:2065.", file=sys.stderr)
+            sys.exit(1)
+        return
+
+    sections = parse_dat(args.dat)
+    for i, s in enumerate(sections):
+        print(
+            f"Section {i}: v{s.version/100:.2f} r{s.rev} PID=0x{s.pid:04X} "
+            f"base=0x{s.base_addr:04X} len={s.payload_len} B"
+        )
+    if args.backup_dir:
+        bkp = backup_firmware_file(args.dat, args.backup_dir)
+        print(f"Backed up to {bkp}")
+
+    devs = [d for d in enumerate_devices() if d["role"] == "boot"]
+    if not devs and args.auto_boot:
+        rt = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2066]
+        if rt:
+            tr_rt = HidApiTransport(rt[0])
+            try:
+                reboot_to_bootloader(tr_rt)
+            finally:
+                tr_rt.close()
+            boot_dev = wait_for_bootloader()
+            if boot_dev:
+                devs = [boot_dev]
+    if not devs:
+        print("Bootloader device (2DC8:2065) not found.", file=sys.stderr)
+        sys.exit(1)
+    tr = HidApiTransport(devs[0], in_rid=args.in_rid, out_rid=args.out_rid)
+    try:
+        client = BootloaderClient(tr)
+        info = client.query_info()
+        print(f"Bootloader info: {info.rstrip(b'\\x00').hex()}")
+        def prog(done: int, total: int, stage: str):
+            pct = (done * 100) // total if total else 100
+            print(f"\r  [{pct:3d}%] {done}/{total} B  ({stage:<18s})", end="", flush=True)
+
+        stats = client.flash_sections(sections, on_progress=prog, force_erase=args.force)
+        print(
+            f"\nFlashed {stats['total_bytes']} B "
+            f"(written={stats['written_sectors']} sectors, skipped={stats['skipped_sectors']})"
+        )
+    finally:
+        tr.close()
+
+
+if __name__ == "__main__":
+    main()

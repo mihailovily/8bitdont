@@ -173,13 +173,13 @@ class RV32Sim:
             imm = (((hw>>11)&3)<<4)|(((hw>>7)&15)<<6)|(((hw>>6)&1)<<2)|(((hw>>5)&1)<<3)
             self.x[r2p] = (self.x[2] + imm) & 0xFFFFFFFF
         elif q == 0 and f3 == 1:
-            imm = (((hw>>5)&1)<<3)|(((hw>>6)&1)<<2)|(((hw>>10)&3)<<0)|(((hw>>12)&1)<<4)
+            imm = (((hw>>12)&1)<<0)|(((hw>>5)&1)<<1)|(((hw>>6)&1)<<2)|(((hw>>10)&3)<<3)
             self.x[r2p] = self.r8((self.x[r1p] + imm) & 0xFFFFFFFF)
         elif q == 0 and f3 == 2:
             imm = (((hw>>10)&7)<<3)|(((hw>>6)&1)<<2)|(((hw>>5)&1)<<6)
             self.x[r2p] = self.r32((self.x[r1p] + imm) & 0xFFFFFFFF)
         elif q == 0 and f3 == 5:
-            imm = (((hw>>5)&1)<<3)|(((hw>>6)&1)<<2)|(((hw>>10)&3)<<0)|(((hw>>12)&1)<<4)
+            imm = (((hw>>12)&1)<<0)|(((hw>>5)&1)<<1)|(((hw>>6)&1)<<2)|(((hw>>10)&3)<<3)
             self.w8((self.x[r1p] + imm) & 0xFFFFFFFF, self.x[r2p])
         elif q == 0 and f3 == 6:
             imm = (((hw>>10)&7)<<3)|(((hw>>6)&1)<<2)|(((hw>>5)&1)<<6)
@@ -613,6 +613,22 @@ def test_profile(orig_bin: bytes, hdr: bytes, seed, profile: str, show_osc: bool
     )
     run_rumble_oscillograms(sim, show=show_osc, csv_rows=csv_rows)
 
+def test_xw_byte_ops(orig_bin: bytes):
+    sim = RV32Sim(orig_bin)
+    code_va = 0x20010000
+    data_va = 0x20010100
+    for imm in (0, 1, 2, 3, 4, 8, 16, 23, 31):
+        val = (0xA0 + imm) & 0xFF
+        imm_bits = ((imm & 1) << 12) | (((imm >> 3) & 3) << 10) | (((imm >> 2) & 1) << 6) | (((imm >> 1) & 1) << 5)
+        hw_sb = (5 << 13) | imm_bits | (0 << 7) | (1 << 2) | 0
+        hw_lbu = (1 << 13) | imm_bits | (0 << 7) | (2 << 2) | 0
+        sim.w16(code_va, hw_sb)
+        sim.w16(code_va + 2, hw_lbu)
+        sim.x = [0] * 32
+        sim.x[8] = data_va
+        sim.x[9] = val
+        sim.run_until(code_va, {code_va + 4}, max_steps=4)
+        assert sim.r8(data_va + imm) == val and sim.x[10] == val, f"xw.sb/lbu failed at imm={imm}"
 
 def run_all_tests():
     if hasattr(sys.stdout, "reconfigure"):
@@ -623,10 +639,11 @@ def run_all_tests():
     parser.add_argument("--all-osc", action="store_true", help="Print oscillograms for every profile")
     parser.add_argument("--csv", help="Export tick-by-tick rumble samples to CSV")
     args = parser.parse_args()
-
     stock_dat = find_stock_dat()
     seed = load_seed_table(str(ROOT / "r79_masks.json"))
     hdr, orig_bin = decrypt_dat(str(stock_dat), seed)
+    
+    test_xw_byte_ops(orig_bin)
 
     csv_rows = [] if args.csv else None
     for idx, prof in enumerate(("0b13", "0b22")):

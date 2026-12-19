@@ -98,9 +98,9 @@ python r79_tool.py pack Ultimate_3C_Plus_r79_V1.02.dat modified.bin
 | `0x33080` | `0x20009774` | 7 B | BLE PnP ID (`045E:0B13` or `045E:0B22`) |
 | `0x330AC` | `0x200097A0` | 1 B | GATT Output Report Ref ID (`0x05` -> `0x03`) |
 | `0x0C6FC` | `0x000126FC` | 44 B slot | `hid_rpt_cb` entry hook (`csrc/hooks.S`) |
-| `0x3322C` | `0x0003922C` | 464 B free flash tail | HID Report Map (232 B for `0b13`, 219 B for `0b22`) + `ble_rumble_handler` |
-| `0x003802` | `0x200037FE` | 614 B `.highcode` slot | `build_input_report` (322 B for `0b13`, 420 B for `0b22`) |
-| `0x0024AE`, `0x0024CE`, `0x00251E` | n/a | n/a | BLE dedup & notification lengths (17/16 B or 20/19 B) |
+| `0x3322C` | `0x0003922C` | `438/464 B` (`0b13`), `426/464 B` (`0b22`) of the free flash tail | HID Report Map (232 B for `0b13`, 219 B for `0b22`) + `ble_rumble_handler` |
+| `0x003802` | `0x200037FE` | `322/614 B` (`0b13`), `422/614 B` (`0b22`) of the `.highcode` slot | `build_input_report` |
+| `0x0024AE`, `0x0024CE`, `0x00251E` | `0x200024AA`, `0x200024CA`, `0x2000251A` | 3 x 2 B | BLE dedup & notification lengths (17/16 B or 20/19 B) |
 
 ## Repository Structure
 

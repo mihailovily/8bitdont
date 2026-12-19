@@ -1,0 +1,129 @@
+# 8BitDo Ultimate 3C+ (`v1.02`, WCH CH585) Protocol & System Notes
+
+Reverse-engineered documentation for the bootloader HID flashing protocol, USB vendor HID channel, DataFlash layout, BLE identity, and LED controller.
+
+## 1. Bootloader HID Flashing Protocol (`8BitDo_Update_Gamepad.exe`)
+
+### Device Discovery
+
+- Checked via `HidD_GetAttributes` and `HidP_GetCaps` against a 3-entry table at `0x438670` (10 bytes/entry: `VID`, `PID`, `UsagePage`, flags).
+- Known USB VID/PID pairs:
+
+| VID:PID | Mode | Interfaces / HID | Report size |
+| --- | --- | --- | --- |
+| `2DC8:2065` | BOOT (bootloader) | Vendor HID, `Usage Page 0xFFA0` (fallback `0x0000`) | 64 B |
+| `2DC8:2066` | Gamepad working mode | `if0` XInput + `if1` Vendor HID (`0xFFA0`), `IN = 0x02` / `OUT = 0x81` | 64 B |
+| `2DC8:2069` | 2.4G adapter | - | - |
+
+- Input/Output Report IDs and report lengths (64 B) are read dynamically from HID preparsed caps (`HidP_GetValueCaps`).
+
+### Packet Format (Host -> Bootloader, 64 B)
+
+`sub_401380` prepends the HID Output Report ID at byte `0`, followed by the 63-byte payload built in `sub_4022C0`:
+
+| Byte offset (in HID report) | Payload offset (`v8`) | Type | Field | Notes |
+| --- | --- | --- | --- | --- |
+| `0` | - | `u8` | `report_id` | Output Report ID from HID caps |
+| `1` | `0` | `u8` | `magic` | Always `0x05` |
+| `2..3` | `1..2` | `u16 LE` | `opcode` | Command ID (`0xC0`, `0xC3`, `0x04`, `0x03`, `0x02`, `0x07`) |
+| `4..5` | `3..4` | `u16 LE` | `flags` | `0x0000` in standard commands |
+| `6..7` | `5..6` | `u16 LE` | `chunk_len` | `erase_size` when `opcode == 0x04`, otherwise payload length (`<= 46`; `sub_4022C0` clamps larger values, e.g. `0x30`, down to 46) |
+| `8..9` | `7..8` | `u16 LE` | `crc16` | CRC-16 of `data[0..chunk_len]`, or `0` if no payload |
+| `10..13` | `9..12` | `u32 LE` | `param_len` | Total image size (`0x03`), `0x1000` (`0x04`), sector size (`0xC3`), or `48` (`0xC0`) |
+| `14..17` | `13..16` | `u32 LE` | `address` | Target flash address (`addr \| flag`; `flag = 0` when base is `0x5000` or `0x6000`, else `0x80000000`) |
+| `18..63` | `17..62` | `u8[46]` | `data` | Up to 46 bytes (`0x2E`) of payload |
+
+### Response Format (Bootloader -> Host, 64 B)
+
+| Byte offset | Type | Field | Notes |
+| --- | --- | --- | --- |
+| `0` | `u8` | `report_id` | Input Report ID from HID caps |
+| `1` | `u8` | `magic` | Must be `0x05` |
+| `2..3` | `u16 LE` | `status` | `0x0000` = OK, `0x0010` = busy (keep polling during erase) |
+| `4..5` | `u16 LE` | `opcode` | Echoed command ID |
+| `14..17` | `u32 LE` | `address` | Echoed `address & 0x3FFFFFFF` (verified on `0xC3`) |
+| `18..19` | `u16 LE` | `crc16` | Sector CRC-16 returned by `0xC3` |
+
+### CRC-16 (`sub_402020`)
+
+- Algorithm: `CRC-16/MODBUS` - bitwise LSB-first (reflected), `poly = 0xA001` (reflected `0x8005`), `init = 0xFFFF`, `xorout = 0x0000`.
+- 2-entry table `word_447120` (`0x447120`): `[0x0000, 0xA001]` (index = low bit of the running CRC, XORed in after each right shift).
+
+### Opcodes & Flashing Flow (`sub_404600`)
+
+| Opcode | Name | Request payload | Behavior |
+| --- | --- | --- | --- |
+| `0xC0` | Init / handshake (`OP_INIT = 0x00C0`, `sub_402600`) | Empty payload: `chunk_len = 46` (clamped in `sub_4022C0` from `0x30`), `param_len = 48`, `addr = 0`, `crc16 = 0` | Session start / header check (`sub_403E90`); response carries up to 46 B of device info starting at response byte `18` |
+| `0xC3` | Sector CRC | `u32[3] = {addr, size, 0}` (12 B) | Returns 16-bit CRC of existing 4 KB flash sector; if equal to `.dat` chunk CRC, sector is skipped |
+| `0x04` | Erase sector | None (`chunk_len = 4096`) | Erases 4 KB sector at `addr`; polls until `status == 0` (`status == 0x10` resets timeout) |
+| `0x03` | Write chunk | Up to 46 B raw encrypted `.dat` payload | Writes chunk at `addr` with `param_len = payload_len` |
+| `0x02` | Alt write | Same as `0x03` (`sub_402560`, `a5 == 0`) | Unused by standard flash loop |
+| `0x07` | Finish / reboot | None | Commits update and reboots device |
+
+The updater transmits the raw encrypted payload straight from the `.dat` file in 4096-byte sectors starting at `base_addr` (`0x6000` for CH585); decryption happens inside the bootloader.
+
+---
+
+## 2. USB Composite Interfaces (`3c_plus_gp.bin`, `v1.02`)
+
+- Device Descriptor: file `0x32F94` (RAM `0x20009688`), `VID=0x2DC8`, `PID=0x2066`, `bcdDevice=0x0100`.
+- Config Descriptor: file `0x31BA0` (VA `0x00037BA0`, 80 B, 2 interfaces):
+  - `if0`: XInput (`FF/5D/01`), EP `0x81` IN / `0x02` OUT (32 B, 1 ms / 2 ms).
+  - `if1`: Vendor HID (`03/00/00`), EP `0x83` IN / `0x03` OUT (64 B, 1 ms).
+- `if1` HID Report Descriptor: file `0x31BF0` (VA `0x00037BF0`, 33 B, `Usage Page 0xFFA0`):
+  - Input Report ID `0x02`: 63 B payload (64 B total).
+  - Output Report ID `0x81`: 63 B payload (64 B total).
+
+### Stock Vendor HID Dispatcher (`0x0001450A`)
+
+Incoming packets on `if1` (`OUT Report ID 0x81`) are checked for `buf[0] == 0x00`; `buf[1]` is the command ID. Responses are sent via `send_vendor_rsp(cmd, data, len)` at `0x000144B8` (`[0]=0x02, [1]=0x00, [2]=cmd, [3..63]=payload`).
+
+| Cmd (`buf[1]`) | Action |
+| --- | --- |
+| `0x1F` | Replies with `0x20` + 6-byte `BD_ADDR` from `0x200097C0` |
+| `0x21` | If `buf[2] == 0`, replies with `0x22` + 10 bytes (firmware metadata/version) |
+| `0x36` | Factory / calibration subcommands (`buf[2] = 0..8`) |
+| `0x50` | Posts TMOS event `0x4000` to task `[0x200097C7]` - software entry into BOOT mode (see below) |
+| `0x51..0x59` | Jump table (`0x00037C6C`): includes 4-ch rumble test (`0x00014634` -> `set_rumble_4ch`) and mode control (`0x57`) |
+| `0x77` | Ping: echoes `0x77` with 0-byte payload |
+| `0xA0..0xAF` | Unused in stock (dropped at `0x00014594`), reserved for custom config protocol |
+
+### Software Entry into BOOT Mode (USB `if1`, cmd `0x50`)
+
+Send a 64 B Output Report on `if1` with Report ID `0x81`, `buf[0] = 0x00`, `buf[1] = 0x50` and the rest zero:
+
+```text
+[0x81, 0x00, 0x50, 0x00, 0x00, ... 0x00]   (64 B)
+```
+
+Execution chain:
+
+1. Vendor HID dispatcher `0x0001450A` matches cmd `0x50` and posts TMOS event `0x4000` to the task stored at `[0x200097C7]`.
+2. The task's event handler `0x00013C1C` handles `0x4000` by calling `0x00013A34`.
+3. `0x00013A34` writes the BOOT magic `[0x20017F84] = 0x5A5AA5A5`, resets the USB peripheral and jumps to the reset vector (`jr 0`), so the bootloader starts and the device re-enumerates as `2DC8:2065`.
+
+---
+
+## 3. DataFlash / NV Storage Layout
+
+- Low-level DataFlash drivers: `0x000141C6` (read), `0x000141EE` (erase), `0x00014294` (write).
+- Key-Value wrappers: `NV_read(id, buf, len)` at `0x00015618`, `NV_write(id, buf, len)` at `0x000156D6`.
+- Uses a single 256-byte DataFlash page at offset `0x0000`:
+  - `0..31`: stock fields `ID 26..33` (`ID 27/28` = 6-byte `BD_ADDR` slots, `ID 29` = `0x20009B60`, `ID 31` = `[0x200097D8]` rumble mirror flag).
+  - `32..253`: **222 bytes free** (preserved automatically on every stock `NV_write` read-modify-write cycle).
+  - `254..255`: page CRC-16 computed via `0x20000D1A`.
+
+---
+
+## 4. BLE Identity & LED Controller
+
+- **`BD_ADDR` loader (`0x00013864`):** loads 6-byte address into RAM `0x200097C0` (from NV `ID 27/28` or InfoFlash `0x0007F018` with OUI `E4:17:D8`). Byte `0` (`0x200097C0[0]`) is the LSB incremented by stock mode switching (`0x00013916`).
+- **BLE Device Names (`HidEmu_Init`, `0x00012A22`):**
+  - `adv_data`: RAM `0x200094A4` (file `0x32DB0`, 31 B).
+  - `scan_rsp`: RAM `0x200094C4` (file `0x32DD0`, 21 B).
+  - GAP Device Name: flash `0x0003783C` (file `0x3183C`, 19 B, `"8BitDo Ultimate 3C+"`).
+- **LED Controller (GPIO-driven, 3 channels):**
+  - Masks: `1` = `PB14`, `2` = `PA8`, `4` = `PA12` (state table at `0x20009D94`, 12 B stride).
+  - `0x00010334(mask, on)`: direct GPIO set/clear.
+  - `0x000103D6(mask, mode)`: stock preset patterns.
+  - `0x00010514(mask, blink_count, duty_pct, period_ticks)`: custom blink patterns (usable for 1..4 profile-selection blinks at boot).
