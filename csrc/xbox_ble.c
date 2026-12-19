@@ -72,10 +72,22 @@ void ble_rumble_handler(const uint8_t *data, uint16_t len) {
     }
 
     uint32_t mask = data[0];
-    uint32_t lt = (mask & 8u) ? data[1] : 0u;
-    uint32_t rt = (mask & 4u) ? data[2] : 0u;
-    uint32_t l  = (mask & 2u) ? data[3] : 0u;
-    uint32_t r  = (mask & 1u) ? data[4] : 0u;
+    uint32_t packed = 0u;
+    for (uint32_t i = 4u; i != 0u; i--) {
+        uint32_t v = (mask & 1u) ? data[i] : 0u;
+        if (v > 100u) v = 100u;
+        packed = (packed << 8) | v;
+        mask >>= 1;
+    }
+    if (packed == 0u) {
+        stock_stop_rumble();
+        return;
+    }
+
+    uint32_t l  = (packed >> 16) & 0xFFu;
+    uint32_t r  = packed >> 24;
+    uint32_t lt = packed & 0xFFu;
+    uint32_t rt = (packed >> 8) & 0xFFu;
     uint32_t delay_ms = (len >= 7u) ? (uint32_t)data[6] * 10u : 0u;
     uint32_t loop_cnt = (len >= 8u) ? (uint32_t)data[7] : 0u;
 
@@ -86,12 +98,12 @@ void ble_rumble_handler(const uint8_t *data, uint16_t len) {
             dur_ms = (total + 1u) * 10u;
             loop_cnt = 0u;
         } else {
-            dur_ms = 32000u;
             loop_cnt = (total - 1u) / 3200u;
+            dur_ms = (total / (loop_cnt + 1u)) * 10u;
         }
     } else {
-        if (dur == 1u && loop_cnt == 0u) {
-            dur = 2u;
+        if (loop_cnt == 0u) {
+            dur++;
         }
         dur_ms = dur * 10u;
     }

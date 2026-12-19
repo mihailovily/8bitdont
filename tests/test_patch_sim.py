@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from patch_xbox_ble import PROFILES, apply_patches
+from patch_xbox_ble import apply_patches, get_profiles
 from r79_tool import decrypt_dat, encrypt_dat, load_seed_table
 
 FLASH_BASE = 0x00006000
@@ -421,6 +421,7 @@ def run_rumble_oscillograms(sim: RV32Sim, show: bool = False, csv_rows: list | N
 
     t2 = RumbleOscillogram(sim, "2. Windows xinputhid continuous (>3.2s) + stop")
     assert t2.inject(3, [0x0F, 25, 35, 70, 85, 255, 0, 235], "4-ch dur=2.55s loop=235") == SENTINEL
+    assert sim.r16(0x20009B42) == 3167 and sim.r8(0x20009B40) == 18
     t2.tick(320)
     wrap_dips = [s["t_ms"] for s in t2.samples[:320] if s["pwm"] != (70, 85, 25, 35)]
     assert not wrap_dips, f"Unexpected dips during continuous rumble: {wrap_dips}"
@@ -443,8 +444,8 @@ def run_rumble_oscillograms(sim: RV32Sim, show: bool = False, csv_rows: list | N
     assert all(s["pwm"] == (90, 40, 0, 0) for s in t3.samples[6:8])
     assert t3.inject(3, [0x0A, 100, 50, 30, 80, 5, 0, 0], "override L=30 LT=100 50ms") == SENTINEL
     t3.tick(9)
-    assert all(s["pwm"] == (30, 0, 100, 0) for s in t3.samples[8:12])
-    assert t3.samples[12]["pwm"] == (0, 0, 0, 0)
+    assert all(s["pwm"] == (30, 0, 100, 0) for s in t3.samples[8:13])
+    assert t3.samples[13]["pwm"] == (0, 0, 0, 0)
     traces.append((t3, ""))
 
     t4 = RumbleOscillogram(sim, "4. Dynamic 4-ch telemetry (road -> curb -> ABS -> tail)")
@@ -459,8 +460,8 @@ def run_rumble_oscillograms(sim: RV32Sim, show: bool = False, csv_rows: list | N
     assert all(s["pwm"] == (80, 0, 95, 20) for s in t4.samples[9:14])
     assert t4.inject(3, [0x04, 0, 40, 0, 0, 3, 0, 0], "tail RT=40 30ms") == SENTINEL
     t4.tick(7)
-    assert all(s["pwm"] == (0, 0, 0, 40) for s in t4.samples[14:16])
-    assert t4.samples[16]["pwm"] == (0, 0, 0, 0)
+    assert all(s["pwm"] == (0, 0, 0, 40) for s in t4.samples[14:17])
+    assert t4.samples[17]["pwm"] == (0, 0, 0, 0)
     writes_t4 = sum(len(s["writes"]) for s in t4.samples)
     assert writes_t4 < len(t4.samples) * 4, "PWM dedup cache did not suppress redundant writes"
     traces.append((t4, f"dedup saved {len(t4.samples) * 4 - writes_t4} hardware PWM writes"))
@@ -480,8 +481,9 @@ def run_rumble_oscillograms(sim: RV32Sim, show: bool = False, csv_rows: list | N
 
 
 def test_profile(orig_bin: bytes, hdr: bytes, seed, profile: str, show_osc: bool = False, csv_rows=None):
-    cfg = PROFILES[profile]
-    fw, meta = apply_patches(orig_bin, profile)
+    profiles = get_profiles()
+    cfg = profiles[profile]
+    fw, meta = apply_patches(orig_bin, profile, profiles)
 
     reenc = encrypt_dat(hdr, fw, seed)
     assert len(reenc) == 28 + len(fw)
@@ -564,9 +566,10 @@ def test_profile(orig_bin: bytes, hdr: bytes, seed, profile: str, show_osc: bool
 
     t_unit = RumbleOscillogram(sim, "unit", pre_pause=1)
     assert t_unit.inject(3, [0x0F, 11, 22, 33, 44, 5]) == SENTINEL
-    assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40), sim.r8(0x20009B3C)) == (5, 0, 0, 0)
+    assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40), sim.r8(0x20009B3C)) == (6, 0, 0, 0)
     assert t_unit.inject(3, [0x0F, 10, 20, 30, 40, 20, 100, 2]) == SENTINEL
     assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40)) == (20, 100, 2)
+
     t_short = RumbleOscillogram(sim, "single-tick")
     assert t_short.inject(3, [0x0C, 50, 70, 0, 0, 1, 0, 0]) == SENTINEL
     t_short.tick(2)
@@ -578,7 +581,32 @@ def test_profile(orig_bin: bytes, hdr: bytes, seed, profile: str, show_osc: bool
     t_merge.tick(16)
     assert all(s["pwm"] == (40, 60, 0, 0) for s in t_merge.samples[:15])
     assert t_merge.samples[15]["pwm"] == (0, 0, 0, 0) and t_merge.samples[15]["mode4"] == 0
-    
+
+    t_split = RumbleOscillogram(sim, "long-split")
+    assert t_split.inject(3, [0x03, 0, 0, 50, 50, 255, 0, 12]) == SENTINEL
+    assert (sim.r16(0x20009B42), sim.r8(0x20009B40), sim.r8(0x20009B41)) == (1657, 1, 0)
+
+    t_zero = RumbleOscillogram(sim, "zero-stop")
+    assert t_zero.inject(3, [0x0F, 40, 50, 60, 70, 20, 0, 5]) == SENTINEL
+    t_zero.tick(1)
+    assert t_zero.samples[-1]["pwm"] == (60, 70, 40, 50)
+    assert t_zero.inject(3, [0x0F, 0, 0, 0, 0, 255, 0, 235]) == SENTINEL
+    t_zero.tick(1)
+    assert t_zero.samples[-1]["pwm"] == (0, 0, 0, 0) and t_zero.samples[-1]["mode4"] == 0
+    assert sim.r16(0x20009B42) == 0 and sim.r8(0x20009B40) == 0
+    assert t_zero.inject(3, [0x0F, 40, 50, 60, 70, 20, 0, 5]) == SENTINEL
+    t_zero.tick(1)
+    assert t_zero.inject(3, [0x00, 90, 90, 90, 90, 50, 0, 10]) == SENTINEL
+    t_zero.tick(1)
+    assert t_zero.samples[-1]["pwm"] == (0, 0, 0, 0) and t_zero.samples[-1]["mode4"] == 0
+
+    t_clamp = RumbleOscillogram(sim, "clamp-100")
+    assert t_clamp.inject(3, [0x0F, 255, 101, 200, 150, 3, 0, 0]) == SENTINEL
+    assert (sim.r8(0x20009B47), sim.r8(0x20009B46), sim.r8(0x20009B45), sim.r8(0x20009B44)) == (100, 100, 100, 100)
+    t_clamp.tick(4)
+    assert all(s["pwm"] == (100, 100, 100, 100) for s in t_clamp.samples[:3])
+    assert t_clamp.samples[3]["pwm"] == (0, 0, 0, 0) and t_clamp.samples[3]["mode4"] == 0
+
     print(
         f"[PASS] Profile {profile.upper()} ({cfg['vid_pid']}): "
         f"In={cfg['payload_len']}B, Out=8B, tail={meta['tail_used']}/464B, input={meta['input_len']}/614B"
@@ -590,7 +618,7 @@ def run_all_tests():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-    parser = argparse.ArgumentParser(description="RV32IC simulator & rumble oscillogram suite")
+    parser = argparse.ArgumentParser(description="RV32IMC simulator & rumble oscillogram suite")
     parser.add_argument("-q", "--quiet", action="store_true", help="Skip printing oscillogram plots")
     parser.add_argument("--all-osc", action="store_true", help="Print oscillograms for every profile")
     parser.add_argument("--csv", help="Export tick-by-tick rumble samples to CSV")

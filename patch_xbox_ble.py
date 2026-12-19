@@ -12,8 +12,11 @@ from r79_tool import decrypt_dat, encrypt_dat, fix_checksums, load_seed_table
 
 DEFAULT_DAT = "Ultimate_3C_Plus_r79_V1.02.dat"
 BLOBS_PATH = Path(__file__).resolve().parent / "patches" / "ble_blobs.json"
+PROFILE_KEYS = ("0b13", "0b22")
 RMAP_FILE_OFF = 0x3322C
 A2 = 12
+
+_PROFILES_CACHE: dict | None = None
 
 
 def load_profiles(path: Path = BLOBS_PATH) -> dict:
@@ -40,7 +43,13 @@ def load_profiles(path: Path = BLOBS_PATH) -> dict:
     return out
 
 
-PROFILES = load_profiles()
+def get_profiles(path: Path = BLOBS_PATH) -> dict:
+    global _PROFILES_CACHE
+    if path == BLOBS_PATH:
+        if _PROFILES_CACHE is None:
+            _PROFILES_CACHE = load_profiles(path)
+        return _PROFILES_CACHE
+    return load_profiles(path)
 
 
 class UI:
@@ -111,10 +120,10 @@ def encode_c_li_hw(rd: int, imm: int) -> int:
     return 0x4001 | (((imm >> 5) & 1) << 12) | (rd << 7) | ((imm & 0x1F) << 2)
 
 
-def select_dat_file(work_dir: Path, script_dir: Path) -> Path:
+def select_dat_file(work_dir: Path, script_dir: Path, profiles: dict) -> Path:
     seen = set()
     candidates = []
-    skip_suffixes = tuple(f"{p['suffix']}.dat" for p in PROFILES.values())
+    skip_suffixes = tuple(f"{p['suffix']}.dat" for p in profiles.values())
     for search_dir in (script_dir / "firmware", work_dir, script_dir):
         if not search_dir.is_dir():
             continue
@@ -161,11 +170,10 @@ def select_dat_file(work_dir: Path, script_dir: Path) -> Path:
     return chosen
 
 
-def select_profile() -> str:
-    keys = ["0b13", "0b22"]
+def select_profile(profiles: dict) -> str:
     UI.section("Select Target BLE Profile")
-    for i, key in enumerate(keys, 1):
-        cfg = PROFILES[key]
+    for i, key in enumerate(PROFILE_KEYS, 1):
+        cfg = profiles[key]
         mark = f" {UI.GREEN}[default]{UI.RESET}" if i == 1 else ""
         print(f"  {UI.CYAN}{i}.{UI.RESET} {UI.BOLD}{cfg['name']}{UI.RESET} ({cfg['vid_pid']}){mark}")
         print(f"     {UI.DIM}{cfg['desc']}{UI.RESET}")
@@ -209,8 +217,8 @@ def verify_stock_layout(buf: bytearray, tail_needed: int):
     return len(checks)
 
 
-def apply_patches(orig_bin: bytes, profile: str):
-    cfg = PROFILES[profile]
+def apply_patches(orig_bin: bytes, profile: str, profiles: dict | None = None):
+    cfg = (profiles or get_profiles())[profile]
     buf = bytearray(orig_bin)
     n_sig = verify_stock_layout(buf, cfg["tail_used"])
 
@@ -242,8 +250,9 @@ def apply_patches(orig_bin: bytes, profile: str):
     return patched_bin, meta
 
 
-def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13"):
-    cfg = PROFILES[profile]
+def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profiles: dict | None = None):
+    profiles = profiles or get_profiles()
+    cfg = profiles[profile]
     UI.section("1. Load & Decrypt Stock Firmware")
     raw_orig = dat_path.read_bytes()
     orig_sha = hashlib.sha256(raw_orig).hexdigest()[:16]
@@ -268,7 +277,7 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13"):
     UI.log("OK", f"Pre-patch CS1 (0x00000..0x{img_end:05X}): 0x{cs1_s:08X} == 0x{cs1_c:08X}")
     UI.log("OK", f"Pre-patch CS2 (full image - 4B):  0x{cs2_s:08X} == 0x{cs2_c:08X}")
 
-    patched_bin, meta = apply_patches(orig_bin, profile)
+    patched_bin, meta = apply_patches(orig_bin, profile, profiles)
     UI.log("OK", f"Verified all {meta['n_sig']} stock v1.02 binary signatures", f"(tail {meta['tail_used']}/464B)")
 
     UI.section(f"3. Apply {cfg['name']} ({cfg['vid_pid']}) + 4-Ch Rumble Patches")
@@ -328,7 +337,7 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13"):
 def main():
     parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ (r79) Xbox BLE Patcher")
     parser.add_argument("-i", "--input", help="Path to stock .dat firmware")
-    parser.add_argument("-p", "--profile", choices=list(PROFILES.keys()), help="Target BLE profile (0b13 or 0b22)")
+    parser.add_argument("-p", "--profile", choices=PROFILE_KEYS, help="Target BLE profile (0b13 or 0b22)")
     args = parser.parse_args()
 
     UI.init()
@@ -337,6 +346,7 @@ def main():
     seed_path = script_dir / "r79_masks.json"
 
     try:
+        profiles = get_profiles()
         if not seed_path.is_file():
             raise FileNotFoundError(f"Missing r79 key table: {seed_path}")
         if args.input:
@@ -346,9 +356,9 @@ def main():
             if not dat_path.is_file():
                 raise FileNotFoundError(f"Firmware file not found: {dat_path}")
         else:
-            dat_path = select_dat_file(Path.cwd(), script_dir)
-        profile = args.profile or select_profile()
-        patch_firmware(dat_path, seed_path, profile)
+            dat_path = select_dat_file(Path.cwd(), script_dir, profiles)
+        profile = args.profile or select_profile(profiles)
+        patch_firmware(dat_path, seed_path, profile, profiles)
     except KeyboardInterrupt:
         print()
         UI.log("WARN", "Cancelled by user")

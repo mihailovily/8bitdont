@@ -26,6 +26,7 @@ SECTIONS {
     .input_slot 0x200037FE : SUBALIGN(2) {
         KEEP(*(.input_entry))
         *(.input_text .input_text.*)
+        . = . + ((2 - (. & 3)) & 3);
         *(.input_rodata .input_rodata.*)
     } > INPUT_SLOT
 
