@@ -9,11 +9,11 @@ Reverse-engineered documentation for the bootloader HID flashing protocol, USB v
 - Checked via `HidD_GetAttributes` and `HidP_GetCaps` against a 3-entry table at `0x438670` (10 bytes/entry: `VID`, `PID`, `UsagePage`, flags).
 - Known USB VID/PID pairs:
 
-| VID:PID | Mode | Interfaces / HID | Report size |
-| --- | --- | --- | --- |
-| `2DC8:2065` | BOOT (bootloader) | Vendor HID, `Usage Page 0xFFA0` (fallback `0x0000`) | 64 B |
-| `2DC8:2066` | Gamepad working mode | `if0` XInput + `if1` Vendor HID (`0xFFA0`), `IN = 0x02` / `OUT = 0x81` | 64 B |
-| `2DC8:2069` | 2.4G adapter | - | - |
+| VID:PID       | Mode                 | Interfaces / HID                                                                 | Report size |
+| ------------- | -------------------- | -------------------------------------------------------------------------------- | ----------- |
+| `2DC8:2065` | BOOT (bootloader)    | Vendor HID, `Usage Page 0xFFA0` (fallback `0x0000`)                          | 64 B        |
+| `2DC8:2066` | Gamepad working mode | `if0` XInput + `if1` Vendor HID (`0xFFA0`), `IN = 0x02` / `OUT = 0x81` | 64 B        |
+| `2DC8:2069` | 2.4G adapter         | -                                                                                | -           |
 
 - Input/Output Report IDs and report lengths (64 B) are read dynamically from HID preparsed caps (`HidP_GetValueCaps`).
 
@@ -21,28 +21,28 @@ Reverse-engineered documentation for the bootloader HID flashing protocol, USB v
 
 `sub_401380` prepends the HID Output Report ID at byte `0`, followed by the 63-byte payload built in `sub_4022C0`:
 
-| Byte offset (in HID report) | Payload offset (`v8`) | Type | Field | Notes |
-| --- | --- | --- | --- | --- |
-| `0` | - | `u8` | `report_id` | Output Report ID from HID caps |
-| `1` | `0` | `u8` | `magic` | Always `0x05` |
-| `2..3` | `1..2` | `u16 LE` | `opcode` | Command ID (`0xC0`, `0xC3`, `0x04`, `0x03`, `0x02`, `0x07`) |
-| `4..5` | `3..4` | `u16 LE` | `flags` | `0x0000` in standard commands |
-| `6..7` | `5..6` | `u16 LE` | `chunk_len` | `erase_size` when `opcode == 0x04`, otherwise payload length (`<= 46`; `sub_4022C0` clamps larger values, e.g. `0x30`, down to 46) |
-| `8..9` | `7..8` | `u16 LE` | `crc16` | CRC-16 of `data[0..chunk_len]`, or `0` if no payload |
-| `10..13` | `9..12` | `u32 LE` | `param_len` | Total image size (`0x03`), `0x1000` (`0x04`), sector size (`0xC3`), or `48` (`0xC0`) |
-| `14..17` | `13..16` | `u32 LE` | `address` | Target flash address (`addr \| flag`; `flag = 0` when base is `0x5000` or `0x6000`, else `0x80000000`) |
-| `18..63` | `17..62` | `u8[46]` | `data` | Up to 46 bytes (`0x2E`) of payload |
+| Byte offset (in HID report) | Payload offset (`v8`) | Type       | Field         | Notes                                                                                                                                        |
+| --------------------------- | ----------------------- | ---------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`                       | -                       | `u8`     | `report_id` | Output Report ID from HID caps                                                                                                               |
+| `1`                       | `0`                   | `u8`     | `magic`     | Always `0x05`                                                                                                                              |
+| `2..3`                    | `1..2`                | `u16 LE` | `opcode`    | Command ID (`0xC0`, `0xC3`, `0x04`, `0x03`, `0x02`, `0x07`)                                                                      |
+| `4..5`                    | `3..4`                | `u16 LE` | `flags`     | `0x0000` in standard commands                                                                                                              |
+| `6..7`                    | `5..6`                | `u16 LE` | `chunk_len` | `erase_size` when `opcode == 0x04`, otherwise payload length (`<= 46`; `sub_4022C0` clamps larger values, e.g. `0x30`, down to 46) |
+| `8..9`                    | `7..8`                | `u16 LE` | `crc16`     | CRC-16 of `data[0..chunk_len]`, or `0` if no payload                                                                                     |
+| `10..13`                  | `9..12`               | `u32 LE` | `param_len` | Total image size (`0x03`), `0x1000` (`0x04`), sector size (`0xC3`), or `48` (`0xC0`)                                             |
+| `14..17`                  | `13..16`              | `u32 LE` | `address`   | Target flash address (`addr \| flag`; `flag = 0` when base is `0x5000` or `0x6000`, else `0x80000000`)                              |
+| `18..63`                  | `17..62`              | `u8[46]` | `data`      | Up to 46 bytes (`0x2E`) of payload                                                                                                         |
 
 ### Response Format (Bootloader -> Host, 64 B)
 
-| Byte offset | Type | Field | Notes |
-| --- | --- | --- | --- |
-| `0` | `u8` | `report_id` | Input Report ID from HID caps |
-| `1` | `u8` | `magic` | Must be `0x05` |
-| `2..3` | `u16 LE` | `status` | `0x0000` = OK, `0x0010` = busy (keep polling during erase) |
-| `4..5` | `u16 LE` | `opcode` | Echoed command ID |
-| `14..17` | `u32 LE` | `address` | Echoed `address & 0x3FFFFFFF` (verified on `0xC3`) |
-| `18..19` | `u16 LE` | `crc16` | Sector CRC-16 returned by `0xC3` |
+| Byte offset | Type       | Field         | Notes                                                          |
+| ----------- | ---------- | ------------- | -------------------------------------------------------------- |
+| `0`       | `u8`     | `report_id` | Input Report ID from HID caps                                  |
+| `1`       | `u8`     | `magic`     | Must be `0x05`                                               |
+| `2..3`    | `u16 LE` | `status`    | `0x0000` = OK, `0x0010` = busy (keep polling during erase) |
+| `4..5`    | `u16 LE` | `opcode`    | Echoed command ID                                              |
+| `14..17`  | `u32 LE` | `address`   | Echoed `address & 0x3FFFFFFF` (verified on `0xC3`)         |
+| `18..19`  | `u16 LE` | `crc16`     | Sector CRC-16 returned by `0xC3`                             |
 
 ### CRC-16 (`sub_402020`)
 
@@ -51,14 +51,14 @@ Reverse-engineered documentation for the bootloader HID flashing protocol, USB v
 
 ### Opcodes & Flashing Flow (`sub_404600`)
 
-| Opcode | Name | Request payload | Behavior |
-| --- | --- | --- | --- |
+| Opcode   | Name                                                    | Request payload                                                                                                              | Behavior                                                                                                                   |
+| -------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `0xC0` | Init / handshake (`OP_INIT = 0x00C0`, `sub_402600`) | Empty payload: `chunk_len = 46` (clamped in `sub_4022C0` from `0x30`), `param_len = 48`, `addr = 0`, `crc16 = 0` | Session start / header check (`sub_403E90`); response carries up to 46 B of device info starting at response byte `18` |
-| `0xC3` | Sector CRC | `u32[3] = {addr, size, 0}` (12 B) | Returns 16-bit CRC of existing 4 KB flash sector; if equal to `.dat` chunk CRC, sector is skipped |
-| `0x04` | Erase sector | None (`chunk_len = 4096`) | Erases 4 KB sector at `addr`; polls until `status == 0` (`status == 0x10` resets timeout) |
-| `0x03` | Write chunk | Up to 46 B raw encrypted `.dat` payload | Writes chunk at `addr` with `param_len = payload_len` |
-| `0x02` | Alt write | Same as `0x03` (`sub_402560`, `a5 == 0`) | Unused by standard flash loop |
-| `0x07` | Finish / reboot | None | Commits update and reboots device |
+| `0xC3` | Sector CRC                                              | `u32[3] = {addr, size, 0}` (12 B)                                                                                          | Returns 16-bit CRC of existing 4 KB flash sector; if equal to `.dat` chunk CRC, sector is skipped                        |
+| `0x04` | Erase sector                                            | None (`chunk_len = 4096`)                                                                                                  | Erases 4 KB sector at `addr`; polls until `status == 0` (`status == 0x10` resets timeout)                            |
+| `0x03` | Write chunk                                             | Up to 46 B raw encrypted `.dat` payload                                                                                    | Writes chunk at `addr` with `param_len = payload_len`                                                                  |
+| `0x02` | Alt write                                               | Same as `0x03` (`sub_402560`, `a5 == 0`)                                                                               | Unused by standard flash loop                                                                                              |
+| `0x07` | Finish / reboot                                         | None                                                                                                                         | Commits update and reboots device                                                                                          |
 
 The updater transmits the raw encrypted payload straight from the `.dat` file in 4096-byte sectors starting at `base_addr` (`0x6000` for CH585); decryption happens inside the bootloader.
 
@@ -78,15 +78,29 @@ The updater transmits the raw encrypted payload straight from the `.dat` file in
 
 Incoming packets on `if1` (`OUT Report ID 0x81`) are checked for `buf[0] == 0x00`; `buf[1]` is the command ID. Responses are sent via `send_vendor_rsp(cmd, data, len)` at `0x000144B8` (`[0]=0x02, [1]=0x00, [2]=cmd, [3..63]=payload`).
 
-| Cmd (`buf[1]`) | Action |
-| --- | --- |
-| `0x1F` | Replies with `0x20` + 6-byte `BD_ADDR` from `0x200097C0` |
-| `0x21` | If `buf[2] == 0`, replies with `0x22` + 10 bytes (firmware metadata/version) |
-| `0x36` | Factory / calibration subcommands (`buf[2] = 0..8`) |
-| `0x50` | Posts TMOS event `0x4000` to task `[0x200097C7]` - software entry into BOOT mode (see below) |
-| `0x51..0x59` | Jump table (`0x00037C6C`): includes 4-ch rumble test (`0x00014634` -> `set_rumble_4ch`) and mode control (`0x57`) |
-| `0x77` | Ping: echoes `0x77` with 0-byte payload |
-| `0xA0..0xAF` | Unused in stock (dropped at `0x00014594`), reserved for custom config protocol |
+| Cmd (`buf[1]`) | Action                                                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `0x1F`         | Replies with `0x20` + 6-byte `BD_ADDR` from `0x200097C0`                                                            |
+| `0x21`         | If `buf[2] == 0`, replies with `0x22` + 10 bytes (firmware metadata/version)                                          |
+| `0x36`         | Factory / calibration subcommands (`buf[2] = 0..8`)                                                                     |
+| `0x50`         | Posts TMOS event `0x4000` to task `[0x200097C7]` - software entry into BOOT mode (see below)                          |
+| `0x51..0x59`   | Jump table (`0x00037C6C`): includes 4-ch rumble test (`0x00014634` -> `set_rumble_4ch`) and mode control (`0x57`) |
+| `0x77`         | Ping: echoes `0x77` with 0-byte payload                                                                                 |
+| `0xA0..0xAF`   | Unused in stock (dropped at `0x00014594`), reserved for custom config protocol<br />                                    |
+
+| Cmd (`buf[1]`) | Address | Action |
+| --- | --- | --- |
+| `0x36` | `0x000147D8..0x0001498B` | Factory calibration & self-test (`buf[2] = 1..8`, jump table at `0x00037C90`; accesses DataFlash block `0x200..0x5FF` + CRC `0x20000D1A` + LED presets) |
+| `0x51` | `0x000145A2` | Read factory info / calibration (`0x13808`, `0x156A6`), replies 10 B |
+| `0x52` | `0x00014562` | No-op (`ret`) |
+| `0x53` | `0x00014696` | Write `NV ID 26` + reply 10 B |
+| `0x54` | `0x000146D4` | Read `NV ID 26` (4 B) |
+| `0x55` | `0x000146EC` | Write `NV ID 29` (`0x20009B60`) |
+| `0x56` | `0x00014706` | Read `NV ID 29` (5 B) |
+| `0x57` | `0x000145D0` | Runtime / test mode switch (`buf[2] < 7`) |
+| `0x58` | `0x00014634` | 4-ch rumble test (`set_rumble_4ch`, 600 s) |
+| `0x59` | `0x0001471E` | Read / write / reset `NV ID 32` + LED preset |
+
 
 ### Software Entry into BOOT Mode (USB `if1`, cmd `0x50`)
 

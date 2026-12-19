@@ -117,13 +117,20 @@ class RV32Sim:
             imm = sext((ins >> 20) & 0xFFF, 12)
             a = self.x[rs1]
             if f3 == 0: self.x[rd] = (a + imm) & 0xFFFFFFFF
-            elif f3 == 1: self.x[rd] = (a << (rs2 & 31)) & 0xFFFFFFFF
+            elif f3 == 1:
+                sh = rs2 & 31
+                if f7 == 0x14: self.x[rd] = (a | (1 << sh)) & 0xFFFFFFFF
+                elif f7 == 0x24: self.x[rd] = (a & ~(1 << sh)) & 0xFFFFFFFF
+                elif f7 == 0x34: self.x[rd] = (a ^ (1 << sh)) & 0xFFFFFFFF
+                else: self.x[rd] = (a << sh) & 0xFFFFFFFF
             elif f3 == 2: self.x[rd] = 1 if sext(a, 32) < imm else 0
             elif f3 == 3: self.x[rd] = 1 if a < (imm & 0xFFFFFFFF) else 0
             elif f3 == 4: self.x[rd] = (a ^ (imm & 0xFFFFFFFF)) & 0xFFFFFFFF
             elif f3 == 5:
                 sh = rs2 & 31
-                self.x[rd] = ((sext(a, 32) >> sh) & 0xFFFFFFFF) if (f7 & 0x20) else (a >> sh)
+                if f7 == 0x24: self.x[rd] = (a >> sh) & 1
+                elif f7 & 0x20: self.x[rd] = (sext(a, 32) >> sh) & 0xFFFFFFFF
+                else: self.x[rd] = a >> sh
             elif f3 == 6: self.x[rd] = (a | (imm & 0xFFFFFFFF)) & 0xFFFFFFFF
             elif f3 == 7: self.x[rd] = (a & (imm & 0xFFFFFFFF)) & 0xFFFFFFFF
             else: raise NotImplementedError(f"op-imm f3={f3}")
@@ -158,6 +165,11 @@ class RV32Sim:
             elif f3 == 6 and f7 == 0: self.x[rd] = a | b
             elif f3 == 7 and f7 == 0: self.x[rd] = a & b
             else: raise NotImplementedError(f"op f3={f3} f7={f7}")
+        elif ins == 0x78B6700F:
+            src, end, dst = self.x[11], self.x[12], self.x[15]
+            n = (end - src) & 0xFFFFFFFF
+            if n:
+                self.write_bytes(dst, self.read_bytes(src, n))
         else:
             raise NotImplementedError(f"32-bit ins 0x{ins:08x} @ 0x{self.pc:08x}")
         self.pc = npc
@@ -178,6 +190,18 @@ class RV32Sim:
         elif q == 0 and f3 == 2:
             imm = (((hw>>10)&7)<<3)|(((hw>>6)&1)<<2)|(((hw>>5)&1)<<6)
             self.x[r2p] = self.r32((self.x[r1p] + imm) & 0xFFFFFFFF)
+        elif q == 0 and f3 == 4:
+            sub = (hw >> 5) & 3
+            if sub in (0, 2):
+                imm = (hw >> 7) & 0x3F
+                addr = (self.x[2] + imm) & 0xFFFFFFFF
+                if sub == 0: self.x[r2p] = self.r8(addr)
+                else: self.w8(addr, self.x[r2p])
+            else:
+                imm = (((hw >> 8) & 7) << 1) | (((hw >> 7) & 1) << 4) | (((hw >> 11) & 3) << 5)
+                addr = (self.x[2] + imm) & 0xFFFFFFFF
+                if sub == 1: self.x[r2p] = self.r16(addr)
+                else: self.w16(addr, self.x[r2p])
         elif q == 0 and f3 == 5:
             imm = (((hw>>12)&1)<<0)|(((hw>>5)&1)<<1)|(((hw>>6)&1)<<2)|(((hw>>10)&3)<<3)
             self.w8((self.x[r1p] + imm) & 0xFFFFFFFF, self.x[r2p])
