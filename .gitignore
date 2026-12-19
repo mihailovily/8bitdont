@@ -1,4 +1,5 @@
 __pycache__/
+_ref/
 *.pyc
 .pytest_cache/
 firmware/
