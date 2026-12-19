@@ -126,8 +126,13 @@ class RV32Sim:
             a, b = self.x[rs1], self.x[rs2]
             if f3 == 0 and f7 == 0: self.x[rd] = (a + b) & 0xFFFFFFFF
             elif f3 == 0 and f7 == 0x20: self.x[rd] = (a - b) & 0xFFFFFFFF
+            elif f3 == 1 and f7 == 0: self.x[rd] = (a << (b & 31)) & 0xFFFFFFFF
+            elif f3 == 2 and f7 == 0: self.x[rd] = 1 if sext(a, 32) < sext(b, 32) else 0
+            elif f3 == 3 and f7 == 0: self.x[rd] = 1 if a < b else 0
             elif f3 == 4 and f7 == 0: self.x[rd] = a ^ b
             elif f3 == 4 and f7 == 0x04 and rs2 == 0: self.x[rd] = a & 0xFFFF
+            elif f3 == 5 and f7 == 0: self.x[rd] = a >> (b & 31)
+            elif f3 == 5 and f7 == 0x20: self.x[rd] = (sext(a, 32) >> (b & 31)) & 0xFFFFFFFF
             elif f3 == 5 and f7 == 0x01: self.x[rd] = (a // b) if b else 0xFFFFFFFF
             elif f3 == 6 and f7 == 0: self.x[rd] = a | b
             elif f3 == 7 and f7 == 0: self.x[rd] = a & b
@@ -398,6 +403,9 @@ def test_profile(orig_bin: bytes, hdr: bytes, seed, profile: str):
 
     assert run_rumble(3, [0x0F, 11, 22, 33, 44, 5]) == SENTINEL
     assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40)) == (5, 0, 0)
+
+    assert run_rumble(3, [0x0F, 10, 20, 30, 40, 20, 100, 2]) == SENTINEL
+    assert (sim.r16(0x20009B42), sim.r8(0x20009B41), sim.r8(0x20009B40)) == (20, 100, 2)
 
     pwm_ch[:] = [0, 0, 0, 0]
     assert run_rumble(3, [0x0C, 60, 80, 99, 99, 2, 1, 1]) == SENTINEL

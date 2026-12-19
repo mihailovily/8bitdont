@@ -1,6 +1,7 @@
 import argparse
 import ctypes
 import hashlib
+import json
 import os
 import struct
 import sys
@@ -10,32 +11,36 @@ from pathlib import Path
 from r79_tool import decrypt_dat, encrypt_dat, fix_checksums, load_seed_table
 
 DEFAULT_DAT = "Ultimate_3C_Plus_r79_V1.02.dat"
-FLASH_BASE = 0x00006000
+BLOBS_PATH = Path(__file__).resolve().parent / "patches" / "ble_blobs.json"
 RMAP_FILE_OFF = 0x3322C
-RMAP_VA = FLASH_BASE + RMAP_FILE_OFF
+A2 = 12
 
-ZERO, RA, SP, GP, TP, T0, T1, T2, S0, S1, A0, A1, A2, A3, A4, A5, A6, A7 = range(18)
 
-PROFILES = {
-    "0b13": {
-        "name": "Xbox Series X|S",
-        "vid_pid": "045E:0B13",
-        "pnp_id": bytes([0x02, 0x5E, 0x04, 0x13, 0x0B, 0x09, 0x05]),
-        "payload_len": 16,
-        "dedup_len": 17,
-        "suffix": "_XboxBLE",
-        "desc": "Native XInput (Win) + iOS/macOS • 16-bit Sticks • 4-Ch Rumble",
-    },
-    "0b22": {
-        "name": "Xbox Elite Series 2",
-        "vid_pid": "045E:0B22",
-        "pnp_id": bytes([0x02, 0x5E, 0x04, 0x22, 0x0B, 0x13, 0x05]),
-        "payload_len": 19,
-        "dedup_len": 20,
-        "suffix": "_XboxElite2",
-        "desc": "Native XInput + P1-P4 Paddles (Steam Input) • 16-bit Sticks • 4-Ch Rumble",
-    },
-}
+def load_profiles(path: Path = BLOBS_PATH) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing patch blobs: {path} (run python csrc/build.py)")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    out = {}
+    for key, p in raw["profiles"].items():
+        out[key] = {
+            **p,
+            "pnp_id": bytes.fromhex(p["pnp_id"]),
+            "rmap_va": int(p["rmap_va"], 16),
+            "rumble_va": int(p["rumble_va"], 16),
+            "chunks": [
+                {
+                    "name": c["name"],
+                    "va": int(c["va"], 16),
+                    "file_off": int(c["file_off"], 16),
+                    "data": bytes.fromhex(c["data"]),
+                }
+                for c in p["chunks"]
+            ],
+        }
+    return out
+
+
+PROFILES = load_profiles()
 
 
 class UI:
@@ -100,396 +105,10 @@ class UI:
         print(f"{cls.GREEN}╰{'─' * w}╯{cls.RESET}\n")
 
 
-def u16(v): return struct.pack("<H", v & 0xFFFF)
-def u32(v): return struct.pack("<I", v & 0xFFFFFFFF)
-
-
 def encode_c_li_hw(rd: int, imm: int) -> int:
     if rd == 0 or not (-32 <= imm <= 31):
         raise ValueError(f"c.li out of range: rd={rd}, imm={imm}")
     return 0x4001 | (((imm >> 5) & 1) << 12) | (rd << 7) | ((imm & 0x1F) << 2)
-
-
-def enc_i(op, rd, f3, rs1, imm):
-    if not (-2048 <= imm <= 2047):
-        raise ValueError(f"I-imm out of range: {imm}")
-    return u32(((imm & 0xFFF) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op)
-
-
-def enc_s(op, f3, rs1, rs2, imm):
-    if not (-2048 <= imm <= 2047):
-        raise ValueError(f"S-imm out of range: {imm}")
-    return u32((((imm >> 5) & 0x7F) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | ((imm & 0x1F) << 7) | op)
-
-
-def enc_b(f3, rs1, rs2, off):
-    if not (-4096 <= off <= 4094) or (off & 1):
-        raise ValueError(f"B-offset out of range: {off}")
-    return u32((((off >> 12) & 1) << 31) | (((off >> 5) & 0x3F) << 25) | (rs2 << 20) |
-               (rs1 << 15) | (f3 << 12) | (((off >> 1) & 0xF) << 8) | (((off >> 11) & 1) << 7) | 0x63)
-
-
-def enc_u(op, rd, imm20):
-    return u32((imm20 & 0xFFFFF000) | (rd << 7) | op)
-
-
-def enc_j(rd, off):
-    if not (-0x100000 <= off < 0x100000) or (off & 1):
-        raise ValueError(f"JAL offset out of range: {off}")
-    return u32((((off >> 20) & 1) << 31) | (((off >> 1) & 0x3FF) << 21) | (((off >> 11) & 1) << 20) |
-               (((off >> 12) & 0xFF) << 12) | (rd << 7) | 0x6F)
-
-
-def enc_r(f7, rs2, rs1, f3, rd):
-    return u32((f7 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | 0x33)
-
-
-def dec_jal_target(va, ins_bytes):
-    ins = struct.unpack("<I", ins_bytes)[0]
-    assert (ins & 0x7F) == 0x6F
-    imm = (((ins >> 31) & 1) << 20) | (((ins >> 12) & 0xFF) << 12) | (((ins >> 20) & 1) << 11) | (((ins >> 21) & 0x3FF) << 1)
-    if imm & (1 << 20):
-        imm -= 1 << 21
-    return (va + imm) & 0xFFFFFFFF
-
-
-class Asm:
-    def __init__(self, base_va: int):
-        self.base_va = base_va
-        self.buf = bytearray()
-        self.labels = {}
-        self.fixups = []
-
-    def pc(self) -> int:
-        return self.base_va + len(self.buf)
-
-    def label(self, name: str):
-        if name in self.labels:
-            raise ValueError(f"Duplicate label: {name}")
-        self.labels[name] = self.pc()
-
-    def raw(self, data: bytes):
-        self.buf.extend(data)
-
-    def _emit_fixup(self, kind: str, size: int, target, *args):
-        pos = len(self.buf)
-        self.buf.extend(b"\x00" * size)
-        self.fixups.append((pos, kind, target, args))
-
-    def addi(self, rd, rs1, imm): self.raw(enc_i(0x13, rd, 0, rs1, imm))
-    def andi(self, rd, rs1, imm): self.raw(enc_i(0x13, rd, 7, rs1, imm))
-    def ori(self, rd, rs1, imm):  self.raw(enc_i(0x13, rd, 6, rs1, imm))
-    def slli(self, rd, rs1, sh):  self.raw(enc_i(0x13, rd, 1, rs1, sh & 31))
-    def srli(self, rd, rs1, sh):  self.raw(enc_i(0x13, rd, 5, rs1, sh & 31))
-    def lw(self, rd, rs1, imm):   self.raw(enc_i(0x03, rd, 2, rs1, imm))
-    def lbu(self, rd, rs1, imm):  self.raw(enc_i(0x03, rd, 4, rs1, imm))
-    def lhu(self, rd, rs1, imm):  self.raw(enc_i(0x03, rd, 5, rs1, imm))
-    def sb(self, rs2, rs1, imm):  self.raw(enc_s(0x23, 0, rs1, rs2, imm))
-    def lui(self, rd, imm):       self.raw(enc_u(0x37, rd, imm))
-    def add_r(self, rd, r1, r2):  self.raw(enc_r(0, r2, r1, 0, rd))
-    def xor_r(self, rd, r1, r2):  self.raw(enc_r(0, r2, r1, 4, rd))
-    def or_r(self, rd, r1, r2):   self.raw(enc_r(0, r2, r1, 6, rd))
-    def and_r(self, rd, r1, r2):  self.raw(enc_r(0, r2, r1, 7, rd))
-
-    def c_li(self, rd, imm):
-        self.raw(u16(encode_c_li_hw(rd, imm)))
-
-    def c_slli(self, rd, sh):
-        if rd == 0 or not (1 <= sh <= 31):
-            raise ValueError(f"c.slli out of range: rd={rd}, sh={sh}")
-        self.raw(u16(0x0002 | (((sh >> 5) & 1) << 12) | (rd << 7) | ((sh & 0x1F) << 2)))
-
-    def c_nop(self): self.raw(u16(0x0001))
-    def c_ret(self): self.raw(u16(0x8082))
-
-    def beq(self, r1, r2, target):  self._emit_fixup("b", 4, target, 0, r1, r2)
-    def bne(self, r1, r2, target):  self._emit_fixup("b", 4, target, 1, r1, r2)
-    def bltu(self, r1, r2, target): self._emit_fixup("b", 4, target, 6, r1, r2)
-    def bgeu(self, r1, r2, target): self._emit_fixup("b", 4, target, 7, r1, r2)
-    def jal(self, rd, target):      self._emit_fixup("j", 4, target, rd)
-    def j(self, target):            self.jal(ZERO, target)
-    def auipc_addr(self, rd, target): self._emit_fixup("la", 8, target, rd)
-
-    def build(self) -> bytes:
-        for pos, kind, target, args in self.fixups:
-            va = self.base_va + pos
-            tgt_va = self.labels[target] if isinstance(target, str) else target
-            off = tgt_va - va
-            if kind == "b":
-                f3, r1, r2 = args
-                self.buf[pos : pos + 4] = enc_b(f3, r1, r2, off)
-            elif kind == "j":
-                (rd,) = args
-                ins = enc_j(rd, off)
-                assert dec_jal_target(va, ins) == (tgt_va & 0xFFFFFFFF)
-                self.buf[pos : pos + 4] = ins
-            elif kind == "la":
-                (rd,) = args
-                delta = off & 0xFFFFFFFF
-                hi = (delta + 0x800) & 0xFFFFF000
-                lo = (delta - hi) & 0xFFF
-                if lo >= 0x800:
-                    lo -= 0x1000
-                assert ((va + hi + lo) & 0xFFFFFFFF) == (tgt_va & 0xFFFFFFFF)
-                self.buf[pos : pos + 4] = enc_u(0x17, rd, hi)
-                self.buf[pos + 4 : pos + 8] = enc_i(0x13, rd, 0, rd, lo)
-        return bytes(self.buf)
-
-
-def build_hid_report_map(profile: str) -> bytes:
-    if profile == "0b22":
-        return bytes([
-            0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xA1, 0x00,
-            0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00, 0x95,
-            0x02, 0x75, 0x10, 0x81, 0x02, 0xC0, 0x09, 0x01, 0xA1, 0x00, 0x09, 0x32,
-            0x09, 0x35, 0x81, 0x02, 0xC0, 0x05, 0x02, 0x09, 0xC5, 0x26, 0xFF, 0x03,
-            0x95, 0x01, 0x75, 0x0A, 0x81, 0x02, 0x25, 0x00, 0x75, 0x06, 0x81, 0x03,
-            0x09, 0xC4, 0x26, 0xFF, 0x03, 0x75, 0x0A, 0x81, 0x02, 0x25, 0x00, 0x75,
-            0x06, 0x81, 0x03, 0x05, 0x01, 0x09, 0x39, 0x15, 0x01, 0x25, 0x08, 0x35,
-            0x00, 0x46, 0x3B, 0x01, 0x66, 0x14, 0x00, 0x75, 0x04, 0x81, 0x42, 0x15,
-            0x00, 0x25, 0x00, 0x45, 0x00, 0x65, 0x00, 0x81, 0x03, 0x05, 0x09, 0x19,
-            0x01, 0x29, 0x0F, 0x25, 0x01, 0x75, 0x01, 0x95, 0x0F, 0x81, 0x02, 0x95,
-            0x01, 0x81, 0x03, 0x05, 0x0C, 0x0A, 0xB2, 0x00, 0x81, 0x02, 0x75, 0x07,
-            0x81, 0x03, 0x09, 0x01, 0xA1, 0x01, 0x0A, 0x85, 0x00, 0x26, 0xFF, 0x00,
-            0x75, 0x08, 0x81, 0x02, 0x0A, 0x99, 0x00, 0x75, 0x04, 0x81, 0x02, 0x81,
-            0x03, 0x0A, 0x81, 0x00, 0x81, 0x02, 0x81, 0x03, 0xC0, 0x05, 0x0F, 0x09,
-            0x21, 0x85, 0x03, 0xA1, 0x02, 0x09, 0x97, 0x25, 0x01, 0x91, 0x02, 0x91,
-            0x03, 0x09, 0x70, 0x25, 0x64, 0x75, 0x08, 0x95, 0x04, 0x91, 0x02, 0x09,
-            0x50, 0x66, 0x01, 0x10, 0x55, 0x0E, 0x26, 0xFF, 0x00, 0x95, 0x01, 0x91,
-            0x02, 0x09, 0xA7, 0x91, 0x02, 0x65, 0x00, 0x55, 0x00, 0x09, 0x7C, 0x91,
-            0x02, 0xC0, 0xC0,
-        ])
-
-    b = bytearray()
-    def put(*xs): b.extend(xs)
-    put(0x05, 0x01, 0x09, 0x05, 0xA1, 0x01)
-    put(0x85, 0x01)
-    put(0x09, 0x01, 0xA1, 0x00, 0x09, 0x30, 0x09, 0x31,
-        0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00, 0x95, 0x02, 0x75, 0x10, 0x81, 0x02, 0xC0)
-    put(0x09, 0x01, 0xA1, 0x00, 0x09, 0x32, 0x09, 0x35,
-        0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00, 0x95, 0x02, 0x75, 0x10, 0x81, 0x02, 0xC0)
-    put(0x05, 0x02, 0x09, 0xC5, 0x15, 0x00, 0x26, 0xFF, 0x03,
-        0x95, 0x01, 0x75, 0x0A, 0x81, 0x02, 0x75, 0x06, 0x81, 0x03)
-    put(0x05, 0x02, 0x09, 0xC4, 0x15, 0x00, 0x26, 0xFF, 0x03,
-        0x95, 0x01, 0x75, 0x0A, 0x81, 0x02, 0x75, 0x06, 0x81, 0x03)
-    put(0x05, 0x01, 0x09, 0x39, 0x15, 0x01, 0x25, 0x08, 0x35, 0x00, 0x46, 0x3B, 0x01,
-        0x65, 0x14, 0x75, 0x04, 0x95, 0x01, 0x81, 0x42, 0x75, 0x04, 0x81, 0x03)
-    put(0x65, 0x00, 0x35, 0x00, 0x45, 0x00)
-    put(0x05, 0x09, 0x19, 0x01, 0x29, 0x0F, 0x15, 0x00, 0x25, 0x01,
-        0x75, 0x01, 0x95, 0x0F, 0x81, 0x02, 0x75, 0x01, 0x95, 0x01, 0x81, 0x03)
-    put(0x05, 0x0C, 0x0A, 0xB2, 0x00, 0x15, 0x00, 0x25, 0x01,
-        0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x75, 0x07, 0x81, 0x03)
-    put(0x05, 0x0F, 0x09, 0x21, 0x85, 0x03, 0xA1, 0x02,
-        0x09, 0x97, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x04, 0x91, 0x02,
-        0x75, 0x04, 0x95, 0x01, 0x91, 0x03,
-        0x09, 0x70, 0x15, 0x00, 0x25, 0x64, 0x75, 0x08, 0x95, 0x04, 0x91, 0x02,
-        0x09, 0x50, 0x66, 0x01, 0x10, 0x55, 0x0E, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x01, 0x91, 0x02,
-        0x09, 0xA7, 0x91, 0x02,
-        0x65, 0x00, 0x55, 0x00, 0x09, 0x7C, 0x91, 0x02,
-        0xC0)
-    put(0xC0)
-    return bytes(b)
-
-
-def build_ble_rumble_entry(handler_va: int) -> bytes:
-    a = Asm(0x000126FC)
-    a.c_li(A5, 3)
-    a.bne(A0, A5, 0x00012728)
-    a.lhu(A6, A4, 0)
-    a.c_li(A5, 6)
-    a.bltu(A6, A5, 0x0001276E)
-    a.lbu(A3, S0, 0)
-    a.j(handler_va)
-    while len(a.buf) < 44:
-        a.c_nop()
-    code = a.build()
-    assert len(code) == 44
-    return code
-
-
-def build_ble_rumble_4ch_handler(base_va: int) -> bytes:
-    a = Asm(base_va)
-    a.lbu(A4, S0, 5)
-    a.bne(A4, ZERO, "run_rumble")
-    a.jal(RA, 0x0001517E)
-    a.j(0x0001276E)
-
-    a.label("run_rumble")
-    a.addi(T0, A3, 0)
-    a.addi(T1, A6, 0)
-
-    a.lbu(A0, S0, 3)
-    a.andi(A5, T0, 2)
-    a.bne(A5, ZERO, "l_ok")
-    a.c_li(A0, 0)
-    a.label("l_ok")
-
-    a.lbu(A1, S0, 4)
-    a.andi(A5, T0, 1)
-    a.bne(A5, ZERO, "r_ok")
-    a.c_li(A1, 0)
-    a.label("r_ok")
-
-    a.lbu(A2, S0, 1)
-    a.andi(A5, T0, 8)
-    a.bne(A5, ZERO, "lt_ok")
-    a.c_li(A2, 0)
-    a.label("lt_ok")
-
-    a.lbu(A3, S0, 2)
-    a.andi(A5, T0, 4)
-    a.bne(A5, ZERO, "rt_ok")
-    a.c_li(A3, 0)
-    a.label("rt_ok")
-
-    a.slli(T2, A4, 3)
-    a.slli(A5, A4, 1)
-    a.add_r(A4, T2, A5)
-
-    a.c_li(A5, 0)
-    a.c_li(A6, 0)
-
-    a.c_li(T2, 7)
-    a.bltu(T1, T2, "call_4ch")
-    a.lbu(A5, S0, 6)
-    a.slli(T2, A5, 3)
-    a.slli(A5, A5, 1)
-    a.add_r(A5, T2, A5)
-
-    a.c_li(T2, 8)
-    a.bltu(T1, T2, "call_4ch")
-    a.lbu(A6, S0, 7)
-
-    a.label("call_4ch")
-    a.sb(ZERO, GP, -1052)
-    a.jal(RA, 0x0001531C)
-    a.j(0x0001276E)
-    return a.build()
-
-
-def build_input_patch(profile: str) -> bytes:
-    a = Asm(0x200037FE)
-    a.auipc_addr(T0, 0x2000DC2C)
-
-    a.c_li(A5, 1)
-    a.sb(A5, T0, 0)
-
-    a.lw(A4, GP, -1116)
-    a.lw(A5, GP, -1120)
-    for idx, (reg, shft) in enumerate([
-        (A4, 0), (A4, 8), (A4, 16), (A4, 24),
-        (A5, 0), (A5, 8), (A5, 16), (A5, 24),
-    ]):
-        if shft == 0:
-            a.sb(reg, T0, 1 + idx)
-        else:
-            a.srli(A6, reg, shft)
-            a.sb(A6, T0, 1 + idx)
-
-    a.andi(A4, A2, 0xFF)
-    a.srli(A5, A2, 8)
-    a.andi(A5, A5, 0xFF)
-
-    a.lui(A6, 0x4000)
-    a.and_r(A6, A0, A6)
-    a.beq(A6, ZERO, "lt_done")
-    a.bne(A4, ZERO, "lt_done")
-    a.addi(A4, ZERO, 255)
-    a.label("lt_done")
-
-    a.lui(A6, 0x8000)
-    a.and_r(A6, A0, A6)
-    a.beq(A6, ZERO, "rt_done")
-    a.bne(A5, ZERO, "rt_done")
-    a.addi(A5, ZERO, 255)
-    a.label("rt_done")
-
-    a.slli(A6, A4, 2)
-    a.srli(A7, A4, 6)
-    a.or_r(A4, A6, A7)
-    a.sb(A4, T0, 9)
-    a.srli(A6, A4, 8)
-    a.sb(A6, T0, 10)
-
-    a.slli(A6, A5, 2)
-    a.srli(A7, A5, 6)
-    a.or_r(A5, A6, A7)
-    a.sb(A5, T0, 11)
-    a.srli(A6, A5, 8)
-    a.sb(A6, T0, 12)
-
-    a.srli(A4, A0, 6)
-    a.andi(A4, A4, 0xF)
-    a.auipc_addr(A5, "hat_lut")
-    a.add_r(A5, A5, A4)
-    a.lbu(A5, A5, 0)
-    a.sb(A5, T0, 13)
-
-    a.c_li(A3, 0)
-    btn_map = [
-        (13, 0), (12, 1), (4, 3), (5, 4), (10, 6), (11, 7),
-        (3, 10), (0, 11), (17, 12), (1, 13), (2, 14),
-    ]
-    for idx, (src_bit, dst_bit) in enumerate(btn_map):
-        lbl = f"btn_{idx}_skip"
-        if src_bit < 11:
-            a.andi(A6, A0, 1 << src_bit)
-        else:
-            a.srli(A6, A0, src_bit)
-            a.andi(A6, A6, 1)
-        a.beq(A6, ZERO, lbl)
-        if dst_bit < 11:
-            a.ori(A3, A3, 1 << dst_bit)
-        else:
-            a.c_li(A7, 1)
-            a.c_slli(A7, dst_bit)
-            a.or_r(A3, A3, A7)
-        a.label(lbl)
-
-    a.c_li(A4, 0)
-    a.andi(A6, A0, 0x09)
-    a.c_li(A7, 0x09)
-    a.bne(A6, A7, "share_done")
-    a.c_li(A4, 1)
-    a.c_li(A7, 3)
-    a.c_slli(A7, 10)
-    a.xor_r(A3, A3, A7)
-    a.label("share_done")
-
-    a.sb(A3, T0, 14)
-    a.srli(A6, A3, 8)
-    a.sb(A6, T0, 15)
-    a.sb(A4, T0, 16)
-
-    if profile == "0b22":
-        a.c_li(A4, 0)
-        paddle_map = [
-            (30, -4,  0x01),
-            (25, -16, 0x02),
-            (21, -8,  0x04),
-            (26, -12, 0x08),
-        ]
-        for idx, (src_bit, remap_off, pmask) in enumerate(paddle_map):
-            lbl = f"pad_{idx}_skip"
-            a.srli(A6, A0, src_bit)
-            a.andi(A6, A6, 1)
-            a.beq(A6, ZERO, lbl)
-            a.lw(A6, T0, remap_off)
-            a.bne(A6, ZERO, lbl)
-            a.ori(A4, A4, pmask)
-            a.label(lbl)
-
-        a.sb(ZERO, T0, 17)
-        a.sb(ZERO, T0, 18)
-        a.sb(A4, T0, 19)
-
-    a.c_ret()
-
-    a.label("hat_lut")
-    a.raw(bytes([0, 3, 7, 0, 5, 4, 6, 0, 1, 2, 8, 0, 0, 0, 0, 0]))
-    code = a.build()
-    assert len(code) <= 614, f"Input builder overflow: {len(code)}B > 614B"
-    return code
 
 
 def select_dat_file(work_dir: Path, script_dir: Path) -> Path:
@@ -592,44 +211,33 @@ def verify_stock_layout(buf: bytearray, tail_needed: int):
 
 def apply_patches(orig_bin: bytes, profile: str):
     cfg = PROFILES[profile]
-    rmap = build_hid_report_map(profile)
-    rumble_handler_off = (RMAP_FILE_OFF + len(rmap) + 3) & ~3
-    rumble_handler_va = FLASH_BASE + rumble_handler_off
-    rumble_handler = build_ble_rumble_4ch_handler(rumble_handler_va)
-
-    tail_end = rumble_handler_off + len(rumble_handler)
-    tail_used = tail_end - RMAP_FILE_OFF
-    assert tail_end <= len(orig_bin) - 4, f"Tail overflow: 0x{tail_end:05x}"
-
-    rumble_entry = build_ble_rumble_entry(rumble_handler_va)
-    input_code = build_input_patch(profile)
-
     buf = bytearray(orig_bin)
-    n_sig = verify_stock_layout(buf, tail_used)
+    n_sig = verify_stock_layout(buf, cfg["tail_used"])
 
     buf[0x33080:0x33087] = cfg["pnp_id"]
     buf[0x330AC] = 0x03
-    buf[RMAP_FILE_OFF:RMAP_FILE_OFF + len(rmap)] = rmap
-    struct.pack_into("<I", buf, 0x32E90, RMAP_VA)
-    struct.pack_into("<H", buf, 0x330BC, len(rmap))
+    struct.pack_into("<I", buf, 0x32E90, cfg["rmap_va"])
+    struct.pack_into("<H", buf, 0x330BC, cfg["rmap_len"])
 
     dedup_hw = encode_c_li_hw(A2, cfg["dedup_len"])
     notify_hw = encode_c_li_hw(A2, cfg["payload_len"])
     for foff, new_hw in [(0x0024AE, dedup_hw), (0x0024CE, dedup_hw), (0x00251E, notify_hw)]:
         struct.pack_into("<H", buf, foff, new_hw)
 
-    buf[0x003802:0x003802 + len(input_code)] = input_code
-    buf[0x0C6FC:0x0C6FC + len(rumble_entry)] = rumble_entry
-    buf[rumble_handler_off:rumble_handler_off + len(rumble_handler)] = rumble_handler
+    for chunk in cfg["chunks"]:
+        off = chunk["file_off"]
+        data = chunk["data"]
+        buf[off : off + len(data)] = data
 
     patched_bin = fix_checksums(bytes(buf))
     meta = {
         "n_sig": n_sig,
-        "rmap_len": len(rmap),
-        "input_len": len(input_code),
-        "rumble_va": rumble_handler_va,
-        "rumble_len": len(rumble_handler),
-        "tail_used": tail_used,
+        "rmap_va": cfg["rmap_va"],
+        "rmap_len": cfg["rmap_len"],
+        "input_len": cfg["input_len"],
+        "rumble_va": cfg["rumble_va"],
+        "rumble_len": cfg["rumble_len"],
+        "tail_used": cfg["tail_used"],
     }
     return patched_bin, meta
 
@@ -666,7 +274,7 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13"):
     UI.section(f"3. Apply {cfg['name']} ({cfg['vid_pid']}) + 4-Ch Rumble Patches")
     UI.log("STEP", f"BLE PnP ID -> {cfg['vid_pid']} ({cfg['name']})", "@ 0x33080 (7B)")
     UI.log("STEP", "GATT Output Report Ref ID: 0x05 -> 0x03", "@ 0x330AC (1B)")
-    UI.log("STEP", f"HID Report Map -> VA 0x{RMAP_VA:08X}", f"({meta['rmap_len']}B + ptr/len)")
+    UI.log("STEP", f"HID Report Map -> VA 0x{meta['rmap_va']:08X}", f"({meta['rmap_len']}B + ptr/len)")
     UI.log(
         "STEP",
         f"BLE Input Report length: 31B -> {cfg['payload_len']}B (dedup 27B -> {cfg['dedup_len']}B)",
