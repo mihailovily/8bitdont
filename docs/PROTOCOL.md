@@ -199,3 +199,20 @@ Execution chain:
   - `0x00010334(mask, on)`: direct GPIO set/clear.
   - `0x000103D6(mask, mode)`: stock preset patterns.
   - `0x00010514(mask, blink_count, duty_pct, period_ticks)`: custom blink patterns (usable for 1..4 profile-selection blinks at boot).
+
+---
+
+## 5. 2.4G Adapter (`Ultimate_3C_Plus_Adapter_r79_V1.02.dat`, WCH CH585)
+
+- **Image & MCU:** WCH CH585 (`r79 v1.02`, `PID = 0x2069`, `base = 0x00006000`, payload `176 640 B` / `0x2B200`, `img_end = 0x2B1F8`, `0 B` free tail).
+- **Memory map:** `.highcode` `0x00004..0x07D78 -> 0x20000000..0x20007D74`, `.data` `0x2ABAC..0x2B1F8 -> 0x20007D74..0x200083C0`, `.bss` `..0x2000D9D8`, `GP = 0x20008A38`, `_start = 0x0000DD78`, `main = 0x200025DA`.
+- **Active radio mode:** `[0x2000827C] == 2` (proprietary 2.4G PHY; the `== 1` BLE `GAPRole`/`GGS` branch is dead SDK template code).
+- **USB modes:**
+  - `2DC8:2069` (active, `0x0002FC0C`, 80 B): `if0` XInput (`EP 0x81` IN 32 B / 1 ms = 1000 Hz, `EP 0x02` OUT 32 B / 2 ms) + `if1` Vendor HID (`Usage Page 0xFFA0`, `IN = 0x02`, `OUT = 0x81`, 64 B).
+  - `2DC8:207D` (idle, `0x0002FC8C`, 41 B): single Vendor HID (`0xFFA0`, `EP 0x83`/`0x03`, 64 B).
+- **RF ↔ USB bridge:**
+  - **Game input (RF type `0x21`, 14 B):** `u32 btns` (same bit layout as gamepad, including raw paddles `21/25/26/30`), `u16 LX/LY`, `u16 RX/RY`, `u8 LT/RT` → converted to 20 B XInput in `0x20003CDA`.
+  - **Rumble (RF ch `2`):** 8 B XInput OUT (`00 08 ...`) forwarded to gamepad (`0x00014DDA -> 0x0001516C`, 2-channel grips).
+  - **USB `if1` local vs 2.4G tunnel (`0x20003BF0`):**
+    - `route = 0x00` (`[0x81, 0x00, cmd, ...]`): handled locally by adapter (`0x20003414`: `0x21`, `0x50` BOOT via `0x5A5AA5A5 @ 0x20017F84`, `0x51..0x5B`, `0x77`).
+    - `route = 0x80` (`[0x81, 0x80, cmd, ...]`): transparently tunneled over 2.4G (ch `3`) to the gamepad (`0x00014DE6` masks `route &= 0x1F` → `0x0001450A`), allowing wireless MultiV2 `ConfigV1` (`0xA0..0xA4`) and `0xAE` dumps through the stock adapter without patching it.

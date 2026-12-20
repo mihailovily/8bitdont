@@ -55,6 +55,9 @@ CMD_RESET_CFG = 0xA3
 CMD_REBOOT = 0xA4
 CMD_READ_MEM = 0xAE
 
+ROUTE_LOCAL = 0x00
+ROUTE_24G_TUNNEL = 0x80
+
 MEM_KIND_ADDRESS = 0
 MEM_KIND_DATAFLASH = 1
 MEM_MAX_CHUNK = 52
@@ -204,13 +207,14 @@ class ConfigV1:
 
 
 class VendorHidClient:
-    def __init__(self, transport: HidTransport):
+    def __init__(self, transport: HidTransport, route: int = ROUTE_LOCAL):
         self.tr = transport
+        self.route = route & 0xFF
 
     def _build_req(self, cmd: int, payload: bytes = b"") -> bytes:
         if len(payload) > self.tr.out_len - 3:
             raise ValueError(f"Vendor payload too large: {len(payload)}")
-        pkt = bytes([self.tr.out_rid & 0xFF, 0x00, cmd & 0xFF]) + payload
+        pkt = bytes([self.tr.out_rid & 0xFF, self.route, cmd & 0xFF]) + payload
         return pkt.ljust(self.tr.out_len, b"\x00")
 
     def _exchange(self, cmd: int, payload: bytes = b"", expect_cmd: int | None = None, timeout_ms: int = 200) -> bytes:
@@ -220,7 +224,7 @@ class VendorHidClient:
             raw = self.tr.read(timeout_ms)
             if not raw:
                 break
-            if len(raw) >= 3 and raw[0] == self.tr.in_rid and raw[1] == 0x00 and raw[2] == want:
+            if len(raw) >= 3 and raw[0] == self.tr.in_rid and (raw[1] & 0x7F) == 0x00 and raw[2] == want:
                 return raw[3:]
         raise TimeoutError(f"No response for USB if1 cmd 0x{cmd:02X}")
 
@@ -328,10 +332,20 @@ def open_runtime_gamepad(
     return open_transport(chosen, trace=trace)
 
 
+def open_24g_adapter(
+    device: str | None = None,
+    trace: Callable[[str, bytes], None] | None = None,
+) -> HidTransport:
+    devs = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2069]
+    chosen = select_device(devs, device, "2.4G adapter (2DC8:2069, USB if1)")
+    return open_transport(chosen, trace=trace)
+
+
 def main():
     parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ MultiV2 USB if1 config tool")
     parser.add_argument("--device", help="Select gamepad by serial number or HID path")
     parser.add_argument("--trace", nargs="?", const="-", help="Log raw HID packets to stderr or file")
+    parser.add_argument("--via-24g", action="store_true", help="Tunnel commands to gamepad wirelessly via 2.4G adapter (2DC8:2069)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info", help="Query MultiV2 firmware info and current ConfigV1")
     p_export = sub.add_parser("export", help="Read ConfigV1 from gamepad and save to JSON")
@@ -351,8 +365,13 @@ def main():
     trace_fn, trace_close = make_trace_logger(args.trace)
     tr = None
     try:
-        tr = open_runtime_gamepad(args.device, trace=trace_fn)
-        cli = VendorHidClient(tr)
+        if args.via_24g:
+            tr = open_24g_adapter(args.device, trace=trace_fn)
+            route = ROUTE_24G_TUNNEL
+        else:
+            tr = open_runtime_gamepad(args.device, trace=trace_fn)
+            route = ROUTE_LOCAL
+        cli = VendorHidClient(tr, route=route)
         if args.cmd == "info":
             info = cli.get_info()
             cfg = cli.read_config()

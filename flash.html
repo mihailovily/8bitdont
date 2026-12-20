@@ -1467,6 +1467,8 @@
     /* WebHID USB if1 Client */
     const hidState = {
       dev: null,
+      route: 0x00,
+      is24g: false,
       inRid: 0x02,
       outRid: 0x81,
       outPayloadLen: 63,
@@ -1511,7 +1513,7 @@
       if (!hidState.dev || !hidState.dev.opened) throw new Error("Устройство не подключено");
       if (payload.length > hidState.outPayloadLen - 2) throw new Error("Слишком длинный payload");
       const out = new Uint8Array(hidState.outPayloadLen);
-      out[0] = 0x00;
+      out[0] = hidState.route;
       out[1] = cmd & 0xFF;
       out.set(payload, 2);
       await hidState.dev.sendReport(hidState.outRid, out);
@@ -1525,7 +1527,7 @@
         const left = Math.max(10, Math.round(deadline - performance.now()));
         const frame = await readNextFrame(left);
         if (!frame) break;
-        if (frame.reportId === hidState.inRid && frame.bytes.length >= 2 && frame.bytes[0] === 0x00 && frame.bytes[1] === expectCmd) {
+        if (frame.reportId === hidState.inRid && frame.bytes.length >= 2 && (frame.bytes[0] & 0x7F) === 0x00 && frame.bytes[1] === expectCmd) {
           return frame.bytes.slice(2);
         }
       }
@@ -1581,7 +1583,7 @@
       document.getElementById("btn-hid-reset").disabled = !canCfg;
       document.getElementById("btn-hid-dump-df").disabled = !canDump;
       document.getElementById("btn-hid-dump-boot").disabled = !canDump;
-      document.getElementById("btn-hid-enter-boot").disabled = !connected || hidState.busy;
+      document.getElementById("btn-hid-enter-boot").disabled = !connected || hidState.is24g || hidState.busy;
 
       if (!connected) {
         dot.className = "hid-dot";
@@ -1608,6 +1610,7 @@
         modeBadge.textContent = "Сток / v1 (нет 0xA0)";
         meta.textContent = hidState.bdAddr ? `MAC ${hidState.bdAddr} • доступен 0x50 BOOT` : "доступен только 0x50 BOOT";
       }
+      if (hidState.is24g) meta.textContent += `${meta.textContent ? " " : ""}• 2.4G туннель`;
     }
 
     async function runHidAction(fn) {
@@ -1651,6 +1654,8 @@
       hidState.dev = null;
       hidState.info = null;
       hidState.isDumper = false;
+      hidState.route = 0x00;
+      hidState.is24g = false;
       hidState.bdAddr = null;
       hidState.queue.length = 0;
       if (hidState.waiter) {
@@ -1669,7 +1674,10 @@
       }
       await runHidAction(async () => {
         const devs = await navigator.hid.requestDevice({
-          filters: [{ vendorId: 0x2DC8, productId: 0x2066, usagePage: 0xFFA0 }],
+          filters: [
+            { vendorId: 0x2DC8, productId: 0x2066, usagePage: 0xFFA0 },
+            { vendorId: 0x2DC8, productId: 0x2069, usagePage: 0xFFA0 },
+          ],
         });
         if (!devs.length) return;
         await disconnectHid(true);
@@ -1678,6 +1686,8 @@
         detectHidReports(dev);
         dev.addEventListener("inputreport", onInputReport);
         hidState.dev = dev;
+        hidState.is24g = (dev.productId === 0x2069);
+        hidState.route = hidState.is24g ? 0x80 : 0x00;
 
         try {
           const bd = await hidExchange(0x1F, new Uint8Array(0), 0x20, 300);

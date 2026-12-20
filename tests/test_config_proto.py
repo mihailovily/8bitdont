@@ -14,6 +14,7 @@ from core.config_proto import (
     PADDLE_BUTTON_BITS,
     PROFILE_0B13,
     PROFILE_0B22,
+    ROUTE_24G_TUNNEL,
     RUMBLE_MERGE_GRIP,
     VendorHidClient,
 )
@@ -231,6 +232,20 @@ def run_all():
         pass
     assert env_dumper.send_usb(0xAE, (0).to_bytes(4, "little") + bytes([16, 2])) == [(0xAE, bytes(4) + b"\x01")]
     print("[PASS] Stock-size 0xAE service dumper (ping/info/DataFlash/Flash/kind=2, stock BLE intact)")
+
+    class Sim24GTunnelTransport(SimVendorTransport):
+        def write(self, data: bytes) -> None:
+            assert len(data) == 64 and data[0] == self.out_rid and data[1] == ROUTE_24G_TUNNEL
+            stripped = bytes([data[0], data[1] & 0x1F]) + data[2:]
+            super().write(stripped)
+
+    env.dataflash[0:32] = bytes(range(32))
+    cli_24g = VendorHidClient(Sim24GTunnelTransport(env), route=ROUTE_24G_TUNNEL)
+    assert cli_24g.ping() is True
+    assert cli_24g.get_info().active_profile == PROFILE_0B13
+    assert cli_24g.read_config() == ConfigV1()
+    assert cli_24g.dump_dataflash(64)[:32] == bytes(range(32))
+    print("[PASS] 2.4G wireless tunnel (route=0x80 -> 0x00) ping/info/read/dump")
 
     print("ALL CONFIG_PROTO <-> V2 FIRMWARE INTEGRATION TESTS PASSED")
 
