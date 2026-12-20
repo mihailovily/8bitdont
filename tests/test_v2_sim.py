@@ -1,0 +1,346 @@
+import struct
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from core.flasher import BootloaderClient, DatSection
+from patch_xbox_ble import apply_v2_patch
+from r79_tool import decrypt_dat, encrypt_dat, load_seed_table
+from tests.test_flasher import MockBootloaderTransport
+from tests.test_patch_sim import (
+    FLASH_BASE,
+    GP_INIT,
+    RV32Sim,
+    SENTINEL,
+    SP_INIT,
+    find_stock_dat,
+    parse_hid_report_map,
+    run_rumble_oscillograms,
+)
+
+CFG_FMT = "<H6B4B4B4IHH"
+CFG_SIZE = struct.calcsize(CFG_FMT)
+assert CFG_SIZE == 36
+
+
+class V2Env:
+    def __init__(self, fw: bytes):
+        self.fw = fw
+        self.sim = RV32Sim(fw)
+        self.dataflash = bytearray(b"\xFF" * 1024)
+        self.bd_addr_src = bytes([0x10, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+        self.gap_calls: list[tuple[int, bytes]] = []
+        self.ggs_calls: list[tuple[int, bytes]] = []
+        self.led_blinks: list[tuple[int, int, int, int]] = []
+        self.led_gpios: list[tuple[int, int]] = []
+        self.usb_rsps: list[tuple[int, bytes]] = []
+        self.reset_called = False
+
+    def crc16_native(self, data: bytes) -> int:
+        va = 0x20010000
+        self.sim.write_bytes(va, data)
+        self.sim.x = [0] * 32
+        self.sim.x[1] = SENTINEL
+        self.sim.x[2] = SP_INIT
+        self.sim.x[3] = GP_INIT
+        self.sim.x[10] = va
+        self.sim.x[11] = len(data)
+        self.sim.run_until(0x20000D1A, {SENTINEL}, max_steps=50000)
+        return self.sim.x[10] & 0xFFFF
+
+    def pack_cfg(
+        self,
+        profile=2,
+        flags=0,
+        rumble_mode=0,
+        led_mode=0,
+        gain=(100, 100, 100, 100),
+        dz=(0, 0, 0, 0),
+        paddles=(0, 0, 0, 0),
+        magic=0x4238,
+        ver=1,
+        size=36,
+    ) -> bytes:
+        body = struct.pack(
+            "<H6B4B4B4IH",
+            magic, ver, size, profile, flags, rumble_mode, led_mode,
+            *gain, *dz, *paddles, 0,
+        )
+        crc = self.crc16_native(body)
+        return body + struct.pack("<H", crc)
+
+    def _run(self, start_va: int, args=(), stop_va: int | None = None, max_steps=50000):
+        mocks = {
+            0x00013864: self._mock_load_bd_addr,
+            0x000141C6: self._mock_df_read,
+            0x000141EE: self._mock_df_erase,
+            0x00014294: self._mock_df_write,
+            0x0001A3D4: self._mock_ggs_set,
+            0x000322D4: self._mock_gaprole_set,
+            0x00010514: self._mock_led_blink,
+            0x00010334: self._mock_led_gpio,
+            0x000144B8: self._mock_vendor_rsp,
+            0x200003F2: self._mock_sys_reset,
+        }
+        end_vas = {SENTINEL, 0x00014562}
+        if stop_va is not None:
+            end_vas.add(stop_va)
+        stops = end_vas | set(mocks)
+        self.sim.x = [0] * 32
+        self.sim.x[1] = SENTINEL
+        self.sim.x[2] = SP_INIT
+        self.sim.x[3] = GP_INIT
+        for i, v in enumerate(args):
+            self.sim.x[10 + i] = v & 0xFFFFFFFF
+
+        pc = start_va
+        for _ in range(200):
+            hit = self.sim.run_until(pc, stops, max_steps=max_steps)
+            if hit in end_vas:
+                return hit
+            if hit == 0x200003F2:
+                self.reset_called = True
+                return hit
+            mocks[hit]()
+            pc = self.sim.x[1]
+        raise RuntimeError(f"Too many mock calls from 0x{start_va:08X}")
+    
+    def _mock_load_bd_addr(self):
+        self.sim.write_bytes(self.sim.x[10], self.bd_addr_src)
+
+    def _mock_df_read(self):
+        off, dst, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
+        self.sim.write_bytes(dst, bytes(self.dataflash[off : off + n]))
+        self.sim.x[10] = 0
+
+    def _mock_df_erase(self):
+        off, n = self.sim.x[10], self.sim.x[11]
+        self.dataflash[off : off + n] = b"\xFF" * n
+        self.sim.x[10] = 0
+
+    def _mock_df_write(self):
+        off, src, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
+        self.dataflash[off : off + n] = self.sim.read_bytes(src, n)
+        self.sim.x[10] = 0
+
+    def _mock_ggs_set(self):
+        param, n, ptr = self.sim.x[10], self.sim.x[11], self.sim.x[12]
+        self.ggs_calls.append((param, self.sim.read_bytes(ptr, n)))
+        self.sim.x[10] = 0
+
+    def _mock_gaprole_set(self):
+        param, n, ptr = self.sim.x[10], self.sim.x[11], self.sim.x[12]
+        self.gap_calls.append((param, self.sim.read_bytes(ptr, n)))
+        self.sim.x[10] = 0
+
+    def _mock_led_blink(self):
+        self.led_blinks.append((self.sim.x[10], self.sim.x[11], self.sim.x[12], self.sim.x[13]))
+
+    def _mock_led_gpio(self):
+        self.led_gpios.append((self.sim.x[10], self.sim.x[11]))
+
+    def _mock_vendor_rsp(self):
+        cmd, ptr, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
+        data = self.sim.read_bytes(ptr, n) if (ptr and n) else b""
+        self.usb_rsps.append((cmd, data))
+
+    def _mock_sys_reset(self):
+        self.reset_called = True
+
+    def boot(self):
+        self.sim.reset_ram()
+        self.gap_calls.clear()
+        self.ggs_calls.clear()
+        self.led_blinks.clear()
+        self.led_gpios.clear()
+        self.reset_called = False
+        self._run(0x00013666, stop_va=0x0001366C)
+        self._run(0x00012A72, args=(0, 19, 0x0003783C), stop_va=0x00012A76)
+
+    def call_input(self, btns, sticks_8b=0x80808080, trig_8b=0, lx=0x8000, ly=0x8000, rx=0x8000, ry=0x8000):
+        self.sim.w32(0x20009AFC, (ly << 16) | lx)
+        self.sim.w32(0x20009AF8, (ry << 16) | rx)
+        self._run(0x200037FE, args=(btns, sticks_8b, trig_8b))
+        return self.sim.read_bytes(0x2000DC2C, 31)
+
+    def send_usb(self, cmd: int, payload: bytes = b"", max_steps=50000):
+        self.usb_rsps.clear()
+        buf_va = 0x20010800
+        pkt = bytes([0x00, cmd]) + payload
+        self.sim.write_bytes(buf_va, pkt.ljust(63, b"\x00"))
+        self.sim.x = [0] * 32
+        self.sim.x[1] = SENTINEL
+        self.sim.x[2] = SP_INIT
+        self.sim.x[3] = GP_INIT
+        self.sim.x[8] = buf_va
+        mocks = {
+            0x000141C6: self._mock_df_read,
+            0x000141EE: self._mock_df_erase,
+            0x00014294: self._mock_df_write,
+            0x000144B8: self._mock_vendor_rsp,
+            0x200003F2: self._mock_sys_reset,
+        }
+        stops = {0x00014562, SENTINEL} | set(mocks)
+        pc = 0x00014590
+        for _ in range(200):
+            hit = self.sim.run_until(pc, stops, max_steps=max_steps)
+            if hit in (0x00014562, SENTINEL):
+                break
+            if hit == 0x200003F2:
+                self.reset_called = True
+                break
+            mocks[hit]()
+            pc = self.sim.x[1]
+        return self.usb_rsps
+
+
+def run_all():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    show_osc = "-q" not in sys.argv
+    stock_dat = find_stock_dat()
+    seed = load_seed_table(str(ROOT / "r79_masks.json"))
+    hdr, orig_bin = decrypt_dat(str(stock_dat), seed)
+    fw, meta = apply_v2_patch(orig_bin)
+    assert len(fw) == 0x34000
+
+    env = V2Env(fw)
+    env.dataflash[0:32] = bytes(range(32))
+
+    # 1. Default boot (empty DataFlash -> defaults to 0B22)
+    env.boot()
+    assert env.sim.read_bytes(0x200097C0, 6) == bytes([0x12, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+    assert env.sim.read_bytes(0x20009774, 7) == bytes.fromhex("025e04220b1305")
+    assert env.sim.r8(0x200097A0) == 0x03
+    rmap_va, rmap_len = env.sim.r32(0x20009584), env.sim.r16(0x200097B0)
+    assert rmap_len == 229
+    assert parse_hid_report_map(env.sim.read_bytes(rmap_va, rmap_len)) == ({1: 19 * 8}, {3: 64})
+    assert env.ggs_calls == [(0, b"Xbox Wireless Controller")]
+    assert len(env.gap_calls) == 2 and env.gap_calls[1][1][2:] == b"Xbox Wireless Controller"
+    assert env.led_blinks == [(1, 3, 50, 200)]
+
+    p_0b22 = env.call_input(1 << 30, lx=0x1234, ly=0x5678, rx=0x9ABC, ry=0xDEF0, trig_8b=0xFF80)
+    assert struct.unpack("<BHHHHHHBHB", p_0b22[:17]) == (1, 0x1234, 0x5678, 0x9ABC, 0xDEF0, 514, 1023, 0, 0, 0)
+    assert p_0b22[17:20] == b"\x00\x00\x01"
+    print("[PASS] Boot defaults -> 0B22 (BD_ADDR+2, 229B RMAP, Xbox name, LED 3x, paddles)")
+
+    # 2. USB if1: ping 0x77, info 0xA0, read 0xA1, write 0xA2 (0B13 + DZ + INV_LY + SHARE_STAR + merge rumble)
+    assert env.send_usb(0x77) == [(0x77, b"")]
+    assert env.send_usb(0xA0) == [(0xA0, bytes([ord("8"), ord("B"), 1, 2, 36, 1]))]
+    rsps = env.send_usb(0xA1)
+    assert len(rsps) == 1 and rsps[0][0] == 0xA1 and len(rsps[0][1]) == 36
+
+    cfg_0b13 = env.pack_cfg(
+        profile=1,
+        flags=0x01 | 0x04 | 0x08,  # INV_LY | SHARE_STAR | SAME_BDADDR
+        rumble_mode=1,             # MERGE_GRIP
+        led_mode=2,                # OFF
+        gain=(50, 100, 100, 100),
+        dz=(10, 0, 20, 0),
+        paddles=(0x2000, 0, 0, 0),
+    )
+    assert env.send_usb(0xA2, cfg_0b13) == [(0xA2, b"\x00")]
+    assert env.dataflash[0:32] == bytes(range(32))
+    page_crc = struct.unpack_from("<H", env.dataflash, 254)[0]
+    assert page_crc == env.crc16_native(bytes(env.dataflash[:254]))
+    assert env.sim.r32(0x2000DC1C) == 0x2000
+
+    # Bad CRC must be rejected
+    bad_cfg = bytearray(cfg_0b13)
+    bad_cfg[-1] ^= 0xFF
+    assert env.send_usb(0xA2, bytes(bad_cfg)) == [(0xA2, b"\x01")]
+    print("[PASS] USB if1 0x77/0xA0/0xA1/0xA2 + DataFlash page CRC preservation")
+
+    # 3. Reboot into 0B13: RAM-assembled 198B RMAP, SAME_BDADDR, LED OFF, DZ + INV_LY + SHARE_STAR
+    env.boot()
+    assert env.sim.read_bytes(0x200097C0, 6) == env.bd_addr_src
+    assert env.sim.read_bytes(0x20009774, 7) == bytes.fromhex("025e04130b0905")
+    rmap_va, rmap_len = env.sim.r32(0x20009584), env.sim.r16(0x200097B0)
+    assert rmap_va == 0x20003808 and rmap_len == 198
+    assert parse_hid_report_map(env.sim.read_bytes(rmap_va, rmap_len)) == ({1: 16 * 8}, {3: 64})
+    assert env.led_gpios == [(7, 0)] and not env.led_blinks
+
+    p_dz = env.call_input(1 << 16, lx=0x8800, ly=0x0000, trig_8b=0x0020)
+    lx16, ly16, _, _, lt10, _ = struct.unpack_from("<HHHHHH", p_dz, 1)
+    assert lx16 == 0x8000 and ly16 == 0xFFFF and lt10 == 0 and p_dz[16] == 1
+    print("[PASS] Profile 0B13 (RAM 198B RMAP, SAME_BDADDR, LED OFF, DZ/INV_LY/SHARE_STAR)")
+
+    # 4. Rumble merge + gain test (LT=80 -> merged into L=80 -> 50% gain = 40; LT=0)
+    env.sim.w8(0x20009B2D, 1)
+    env.sim.write_bytes(0x200097D0, b"\x00\x00\x00\x00")
+    pdata, plen = 0x2000E000, 0x2000E040
+    env.sim.write_bytes(pdata, bytes([0x0C, 80, 60, 0, 0, 5, 0, 0]))
+    env.sim.w16(plen, 8)
+    env.sim.w32(SP_INIT + 44, SENTINEL)
+    env.sim.x = [0] * 32
+    env.sim.x[2], env.sim.x[3] = SP_INIT, GP_INIT
+    env.sim.x[8], env.sim.x[10], env.sim.x[14] = pdata, 3, plen
+    assert env.sim.run_until(0x000126FC, {SENTINEL}) == SENTINEL
+
+    pwm = [0, 0, 0, 0]
+    env.sim.x = [0] * 32
+    env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
+    pc = 0x000151A4
+    for _ in range(16):
+        hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
+        if hit == SENTINEL:
+            break
+        pwm[env.sim.x[10]] = env.sim.x[11]
+        pc = env.sim.x[1]
+    assert tuple(pwm) == (40, 60, 0, 0), f"Unexpected PWM: {pwm}"
+    print("[PASS] Rumble MERGE_GRIP + 50% L-gain (PWM L=40, R=60, LT=0, RT=0)")
+
+    # 5. Profile 0 (DInput) 1:1 parity + stock GAP name + rumble fallback
+    cfg_di = env.pack_cfg(profile=0, led_mode=1)
+    assert env.send_usb(0xA2, cfg_di) == [(0xA2, b"\x00")]
+    env.boot()
+    assert env.sim.read_bytes(0x20009774, 7) == bytes([0x01, 0xC8, 0x2D, 0x67, 0x20, 0x10, 0x01])
+    assert env.sim.r32(0x20009584) == 0x00037850 and env.sim.r16(0x200097B0) == 127
+    assert env.ggs_calls == [(0, b"8BitDo Ultimate 3C+")] and not env.gap_calls
+    p_di = env.call_input((1 << 13) | (1 << 9) | (1 << 25) | (1 << 30), sticks_8b=0x44332211, trig_8b=0x6655)
+    assert p_di[:11] == bytes([0x01, 0x00, 0x11, 0x22, 0x33, 0x44, 0x66, 0x55, 0x05, 0x03, 0x02])
+    assert p_di[14] == 0xE3
+    print("[PASS] Profile 0 DInput (stock PnP/RMAP/name + 1:1 report parity)")
+
+    # 6. Hotkey profile switch (LB+RB+Menu+B -> 0B13 after 120 ticks)
+    for _ in range(119):
+        env.call_input(0x0C01 | 0x1000)
+        assert not env.reset_called
+    env.call_input(0x0C01 | 0x1000)
+    assert env.reset_called
+    assert env.dataflash[32 + 4] == 1
+    print("[PASS] Hotkey LB+RB+Menu+B -> saves 0B13 & calls SYS_ResetExecute")
+
+    # 7. USB 0xAE memory dump (Flash & DataFlash) + 0xA3 factory reset + 0xA4 reboot
+    r_flash = env.send_usb(0xAE, struct.pack("<IBB", 0x0003783C, 19, 0))
+    assert r_flash[0][0] == 0xAE and r_flash[0][1][4:] == b"8BitDo Ultimate 3C+"
+    r_df = env.send_usb(0xAE, struct.pack("<IBB", 0, 16, 1))
+    assert r_df[0][0] == 0xAE and r_df[0][1][4:] == bytes(range(16))
+    assert env.send_usb(0xA3) == [(0xA3, b"\x00")]
+    assert env.dataflash[32 + 4] == 2
+    env.reset_called = False
+    r_reb = env.send_usb(0xA4, max_steps=1_000_000)
+    assert r_reb == [(0xA4, b"\x00")] and env.reset_called
+    print("[PASS] USB if1 0xAE (Flash + DataFlash dump), 0xA3 reset, 0xA4 reboot")
+
+    # 8. Native 4-ch rumble oscillogram regression on v2 defaults (0B22)
+    run_rumble_oscillograms(RV32Sim(fw), show=show_osc)
+    print("[PASS] All 4 rumble oscillograms passed on v2")
+
+    # 9. Flasher simulation with 52-sector (212992 B) v2 .dat
+    hdr_v2 = bytearray(hdr)
+    struct.pack_into("<I", hdr_v2, 8, len(fw))
+    enc_v2 = encrypt_dat(bytes(hdr_v2), fw, seed)
+    sec_v2 = [DatSection(102, 0x6000, len(fw), 0x2066, 0, 79, 0, enc_v2[28:])]
+    tr = MockBootloaderTransport()
+    st = BootloaderClient(tr, sleep_fn=lambda _: None).flash_sections(sec_v2)
+    assert tr.finished and st["written_sectors"] == 52 and st["total_bytes"] == 0x34000
+    print("[PASS] BootloaderClient flashed 52-sector v2 .dat (212992 B)")
+
+    print("\nALL V2 MULTI-PROFILE & USB PROTOCOL TESTS PASSED")
+
+
+if __name__ == "__main__":
+    run_all()

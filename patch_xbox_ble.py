@@ -12,14 +12,48 @@ from r79_tool import decrypt_dat, encrypt_dat, fix_checksums, load_seed_table
 
 DEFAULT_DAT = "Ultimate_3C_Plus_r79_V1.02.dat"
 BLOBS_PATH = Path(__file__).resolve().parent / "patches" / "ble_blobs.json"
-PROFILE_KEYS = ("0b13", "0b22")
+V2_BLOB_PATH = Path(__file__).resolve().parent / "patches" / "ble_v2_blob.json"
+PROFILE_KEYS = ("0b13", "0b22", "v2")
+PROFILE_ALIASES = {
+    "0b13": "0b13", "series": "0b13",
+    "0b22": "0b22", "elite": "0b22",
+    "v2": "v2", "multi": "v2",
+}
 RMAP_FILE_OFF = 0x3322C
 A2 = 12
 
 _PROFILES_CACHE: dict | None = None
 
 
-def load_profiles(path: Path = BLOBS_PATH) -> dict:
+def load_v2_blob(path: Path = V2_BLOB_PATH) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing v2 blob: {path} (run python csrc/build_v2.py)")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    chunks = [
+        {
+            "name": c["name"],
+            "va": int(c["va"], 16),
+            "file_off": int(c["file_off"], 16),
+            "data": bytes.fromhex(c["data"]),
+        }
+        for c in raw["chunks"]
+    ]
+    tail_end = max(c["va"] + len(c["data"]) for c in chunks if c["name"].startswith(".tail_"))
+    return {
+        "format": 2,
+        "name": "Multi-Profile v2",
+        "vid_pid": "DInput / 0B13 / 0B22",
+        "suffix": "_MultiV2",
+        "desc": "3 BLE Profiles + ConfigV1 (DataFlash) + USB if1 (0xA0..0xAE) • 52 sectors",
+        "image_size": raw["image_size"],
+        "tail_used": tail_end - 0x0003922C,
+        "tail_limit": 3536,
+        "symbols": raw.get("symbols", {}),
+        "chunks": chunks,
+    }
+
+
+def load_profiles(path: Path = BLOBS_PATH, v2_path: Path = V2_BLOB_PATH) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"Missing patch blobs: {path} (run python csrc/build.py)")
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -27,6 +61,9 @@ def load_profiles(path: Path = BLOBS_PATH) -> dict:
     for key, p in raw["profiles"].items():
         out[key] = {
             **p,
+            "format": 1,
+            "image_size": 209920,
+            "tail_limit": 464,
             "pnp_id": bytes.fromhex(p["pnp_id"]),
             "rmap_va": int(p["rmap_va"], 16),
             "rumble_va": int(p["rumble_va"], 16),
@@ -40,16 +77,18 @@ def load_profiles(path: Path = BLOBS_PATH) -> dict:
                 for c in p["chunks"]
             ],
         }
+    if v2_path.is_file():
+        out["v2"] = load_v2_blob(v2_path)
     return out
 
 
-def get_profiles(path: Path = BLOBS_PATH) -> dict:
+def get_profiles(path: Path = BLOBS_PATH, v2_path: Path = V2_BLOB_PATH) -> dict:
     global _PROFILES_CACHE
-    if path == BLOBS_PATH:
+    if path == BLOBS_PATH and v2_path == V2_BLOB_PATH:
         if _PROFILES_CACHE is None:
-            _PROFILES_CACHE = load_profiles(path)
+            _PROFILES_CACHE = load_profiles(path, v2_path)
         return _PROFILES_CACHE
-    return load_profiles(path)
+    return load_profiles(path, v2_path)
 
 
 class UI:
@@ -77,7 +116,7 @@ class UI:
     @classmethod
     def banner(cls):
         title = "8BitDo Ultimate 3C+ (r79) ── Xbox BLE Firmware Patcher"
-        sub = "CH585 RV32IMAC • 045E:0B13 / 045E:0B22 • 16-bit TMR Sticks • 4-Ch Rumble"
+        sub = "CH585 RV32IMAC • 045E:0B13 / 045E:0B22 / Multi-Profile v2 • 4-Ch Rumble"
         w = max(72, len(title) + 2, len(sub) + 2)
         line = "─" * w
         print(f"\n{cls.CYAN}╭{line}╮{cls.RESET}")
@@ -171,18 +210,26 @@ def select_dat_file(work_dir: Path, script_dir: Path, profiles: dict) -> Path:
 
 
 def select_profile(profiles: dict) -> str:
+    keys = [k for k in PROFILE_KEYS if k in profiles]
+    default_key = keys[0]
     UI.section("Select Target BLE Profile")
-    for i, key in enumerate(PROFILE_KEYS, 1):
+    for i, key in enumerate(keys, 1):
         cfg = profiles[key]
-        mark = f" {UI.GREEN}[default]{UI.RESET}" if i == 1 else ""
+        mark = f" {UI.GREEN}[default]{UI.RESET}" if key == default_key else ""
         print(f"  {UI.CYAN}{i}.{UI.RESET} {UI.BOLD}{cfg['name']}{UI.RESET} ({cfg['vid_pid']}){mark}")
         print(f"     {UI.DIM}{cfg['desc']}{UI.RESET}")
 
-    raw_in = input(f"\n  {UI.BOLD}Enter{UI.RESET} -> {UI.GREEN}1 (045E:0B13){UI.RESET}, or 1 / 2: ").strip().lower()
-    if not raw_in or raw_in in ("1", "0b13", "series"):
-        return "0b13"
-    if raw_in in ("2", "0b22", "elite"):
-        return "0b22"
+    opts = " / ".join(str(i) for i in range(1, len(keys) + 1))
+    raw_in = input(
+        f"\n  {UI.BOLD}Enter{UI.RESET} -> {UI.GREEN}1 ({profiles[default_key]['name']}){UI.RESET}, or {opts}: "
+    ).strip().lower()
+    if not raw_in:
+        return default_key
+    if raw_in.isdigit() and 1 <= int(raw_in) <= len(keys):
+        return keys[int(raw_in) - 1]
+    mapped = PROFILE_ALIASES.get(raw_in)
+    if mapped and mapped in profiles:
+        return mapped
     raise ValueError(f"Unknown profile selection: {raw_in}")
 
 
@@ -217,8 +264,53 @@ def verify_stock_layout(buf: bytearray, tail_needed: int):
     return len(checks)
 
 
+def _apply_v2_blob(orig_bin: bytes, cfg: dict):
+    buf = bytearray(orig_bin)
+    n_sig = verify_stock_layout(buf, 464)
+
+    v2_checks = [
+        ("Hook boot (0x0D666)", buf[0x0D666:0x0D66C] == bytes.fromhex("13858186ed2a")),
+        ("Hook name (0x0CA72)", buf[0x0CA72:0x0CA76] == bytes.fromhex("ef703016")),
+        ("Hook USB  (0x0E590)", buf[0x0E590:0x0E594] == bytes.fromhex("13077007")),
+    ]
+    failed = [name for name, ok in v2_checks if not ok]
+    if failed:
+        raise ValueError("Stock v1.02 v2-hook signature mismatch: " + ", ".join(failed))
+
+    target_size = cfg["image_size"]
+    buf[len(orig_bin) - 4 : len(orig_bin)] = b"\xFF" * 4
+    if len(buf) < target_size:
+        buf.extend(b"\xFF" * (target_size - len(buf)))
+
+    for chunk in cfg["chunks"]:
+        off = chunk["file_off"]
+        data = chunk["data"]
+        buf[off : off + len(data)] = data
+
+    patched_bin = fix_checksums(bytes(buf))
+    meta = {
+        "format": 2,
+        "n_sig": n_sig + len(v2_checks),
+        "tail_used": cfg["tail_used"],
+        "tail_limit": cfg["tail_limit"],
+        "image_size": target_size,
+        "chunks": len(cfg["chunks"]),
+    }
+    return patched_bin, meta
+
+
+def apply_v2_patch(orig_bin: bytes, blob_path: Path = V2_BLOB_PATH):
+    return _apply_v2_blob(orig_bin, load_v2_blob(blob_path))
+
+
 def apply_patches(orig_bin: bytes, profile: str, profiles: dict | None = None):
-    cfg = (profiles or get_profiles())[profile]
+    profs = profiles or get_profiles()
+    if profile not in profs:
+        raise KeyError(f"Profile {profile!r} not available (build patches first)")
+    cfg = profs[profile]
+    if cfg["format"] == 2:
+        return _apply_v2_blob(orig_bin, cfg)
+
     buf = bytearray(orig_bin)
     n_sig = verify_stock_layout(buf, cfg["tail_used"])
 
@@ -239,6 +331,7 @@ def apply_patches(orig_bin: bytes, profile: str, profiles: dict | None = None):
 
     patched_bin = fix_checksums(bytes(buf))
     meta = {
+        "format": 1,
         "n_sig": n_sig,
         "rmap_va": cfg["rmap_va"],
         "rmap_len": cfg["rmap_len"],
@@ -246,13 +339,18 @@ def apply_patches(orig_bin: bytes, profile: str, profiles: dict | None = None):
         "rumble_va": cfg["rumble_va"],
         "rumble_len": cfg["rumble_len"],
         "tail_used": cfg["tail_used"],
+        "tail_limit": cfg["tail_limit"],
+        "image_size": len(patched_bin),
     }
     return patched_bin, meta
 
 
 def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profiles: dict | None = None):
     profiles = profiles or get_profiles()
+    if profile not in profiles:
+        raise ValueError(f"Profile {profile!r} is not built (run csrc/build.py or csrc/build_v2.py)")
     cfg = profiles[profile]
+
     UI.section("1. Load & Decrypt Stock Firmware")
     raw_orig = dat_path.read_bytes()
     orig_sha = hashlib.sha256(raw_orig).hexdigest()[:16]
@@ -278,42 +376,59 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
     UI.log("OK", f"Pre-patch CS2 (full image - 4B):  0x{cs2_s:08X} == 0x{cs2_c:08X}")
 
     patched_bin, meta = apply_patches(orig_bin, profile, profiles)
-    UI.log("OK", f"Verified all {meta['n_sig']} stock v1.02 binary signatures", f"(tail {meta['tail_used']}/464B)")
-
-    UI.section(f"3. Apply {cfg['name']} ({cfg['vid_pid']}) + 4-Ch Rumble Patches")
-    UI.log("STEP", f"BLE PnP ID -> {cfg['vid_pid']} ({cfg['name']})", "@ 0x33080 (7B)")
-    UI.log("STEP", "GATT Output Report Ref ID: 0x05 -> 0x03", "@ 0x330AC (1B)")
-    UI.log("STEP", f"HID Report Map -> VA 0x{meta['rmap_va']:08X}", f"({meta['rmap_len']}B + ptr/len)")
     UI.log(
-        "STEP",
-        f"BLE Input Report length: 31B -> {cfg['payload_len']}B (dedup 27B -> {cfg['dedup_len']}B)",
-        "@ 0x24AE/24CE/251E",
+        "OK",
+        f"Verified all {meta['n_sig']} stock v1.02 binary signatures",
+        f"(tail {meta['tail_used']}/{meta['tail_limit']}B)",
     )
-    extra_note = " + P1-P4 paddles" if profile == "0b22" else ""
-    UI.log("STEP", f"Input Report builder (16-bit TMR sticks, View+Menu Share{extra_note})", f"@ 0x003802 ({meta['input_len']}B)")
-    UI.log("STEP", f"Native 4-Ch BLE Rumble -> VA 0x{meta['rumble_va']:08X}", f"({meta['rumble_len']}B, USB/2.4G untouched)")
+
+    UI.section(f"3. Apply {cfg['name']} ({cfg['vid_pid']}) Patches")
+    if cfg["format"] == 2:
+        UI.log("STEP", "Boot hook -> ConfigV1 DataFlash loader + BD_ADDR/PnP/RMAP init", "@ 0x0D666 (6B)")
+        UI.log("STEP", "HidEmu_Init hook -> Xbox Wireless Controller name + LED blink", "@ 0x0CA72 (4B)")
+        UI.log("STEP", "BLE Rumble hook -> 4-ch native / merge-to-grips / gain / off", "@ 0x0C6FC (44B)")
+        UI.log("STEP", "USB if1 hook -> ConfigV1 (0xA0..0xA4) + memory dump (0xAE)", "@ 0x0E590 (18B)")
+        UI.log("STEP", "Input trampoline + 3-profile builder (DInput / 0B13 / 0B22)", "@ 0x003802 -> tail")
+        UI.log("STEP", f"Extended flash tail to 52 full sectors ({len(patched_bin)} B)", f"({meta['tail_used']}/{meta['tail_limit']}B used)")
+    else:
+        UI.log("STEP", f"BLE PnP ID -> {cfg['vid_pid']} ({cfg['name']})", "@ 0x33080 (7B)")
+        UI.log("STEP", "GATT Output Report Ref ID: 0x05 -> 0x03", "@ 0x330AC (1B)")
+        UI.log("STEP", f"HID Report Map -> VA 0x{meta['rmap_va']:08X}", f"({meta['rmap_len']}B + ptr/len)")
+        UI.log(
+            "STEP",
+            f"BLE Input Report length: 31B -> {cfg['payload_len']}B (dedup 27B -> {cfg['dedup_len']}B)",
+            "@ 0x24AE/24CE/251E",
+        )
+        extra_note = " + P1-P4 paddles" if profile == "0b22" else ""
+        UI.log("STEP", f"Input Report builder (16-bit TMR sticks, View+Menu Share{extra_note})", f"@ 0x003802 ({meta['input_len']}B)")
+        UI.log("STEP", f"Native 4-Ch BLE Rumble -> VA 0x{meta['rumble_va']:08X}", f"({meta['rumble_len']}B, USB/2.4G untouched)")
 
     UI.section("4. Post-Patch Checksum Recalculation & Verification")
     _, pcs1_s, pcs1_c, pcs2_s, pcs2_c = calc_checksums(patched_bin)
     if pcs1_s != pcs1_c or pcs2_s != pcs2_c:
         raise RuntimeError("Post-patch checksum verification failed")
 
-    changed_bytes = sum(a != b for a, b in zip(orig_bin, patched_bin))
+    changed_bytes = sum(a != b for a, b in zip(orig_bin, patched_bin)) + max(0, len(patched_bin) - len(orig_bin))
     UI.log("OK", f"CS1: 0x{cs1_s:08X} -> 0x{pcs1_s:08X}", "(valid)")
     UI.log("OK", f"CS2: 0x{cs2_s:08X} -> 0x{pcs2_s:08X}", "(valid)")
     UI.log("INFO", f"Modified bytes: {changed_bytes} / {len(patched_bin)}")
 
     UI.section("5. Re-Encrypt & Disk Round-Trip Verification")
+    out_hdr = bytearray(hdr)
+    if len(patched_bin) != len(orig_bin):
+        struct.pack_into("<I", out_hdr, 8, len(patched_bin))
+    out_hdr = bytes(out_hdr)
+
     out_dat = dat_path.with_name(f"{dat_path.stem}{cfg['suffix']}.dat")
     out_bin = dat_path.with_name(f"{dat_path.stem}{cfg['suffix']}.bin")
 
-    encrypted = encrypt_dat(hdr, patched_bin, seed)
+    encrypted = encrypt_dat(out_hdr, patched_bin, seed)
     out_dat.write_bytes(encrypted)
     out_bin.write_bytes(patched_bin)
     UI.log("STEP", f"Wrote {out_dat.name}", f"({len(encrypted)} bytes)")
 
     rt_hdr, rt_bin = decrypt_dat(str(out_dat), seed)
-    if rt_hdr != hdr or rt_bin != patched_bin:
+    if rt_hdr != out_hdr or rt_bin != patched_bin:
         raise RuntimeError("Round-trip mismatch after re-encryption")
     _, rcs1_s, rcs1_c, rcs2_s, rcs2_c = calc_checksums(rt_bin)
     if rcs1_s != rcs1_c or rcs2_s != rcs2_c:
@@ -323,13 +438,18 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
     UI.log("OK", "Disk round-trip decryption matched bit-for-bit")
     UI.log("OK", "Final CS1/CS2 verified on disk", f"(sha256:{out_sha}...)")
 
+    profile_summary = (
+        f"{cfg['name']} ({cfg['vid_pid']}) • {len(patched_bin)} B (52 sectors)"
+        if cfg["format"] == 2
+        else f"{cfg['name']} ({cfg['vid_pid']}) • {cfg['payload_len']}B Input • 4-Ch Rumble"
+    )
     UI.kv_box("Patch Built & Verified", [
         ("Stock .dat:",      f"{dat_path.name} (sha:{orig_sha})"),
         ("Patched .dat:",    f"{out_dat.name} (sha:{out_sha})"),
         ("CS1 before->now:", f"0x{cs1_s:08X} -> 0x{pcs1_s:08X} [OK]"),
         ("CS2 before->now:", f"0x{cs2_s:08X} -> 0x{pcs2_s:08X} [OK]"),
-        ("Flash tail:",      f"{meta['tail_used']}/464 B used ({464 - meta['tail_used']} B free)"),
-        ("BLE Profile:",     f"{cfg['name']} ({cfg['vid_pid']}) • {cfg['payload_len']}B Input • 4-Ch Rumble"),
+        ("Flash tail:",      f"{meta['tail_used']}/{meta['tail_limit']} B used ({meta['tail_limit'] - meta['tail_used']} B free)"),
+        ("BLE Profile:",     profile_summary),
     ])
     return out_dat
 
@@ -337,7 +457,7 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
 def main():
     parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ (r79) Xbox BLE Patcher")
     parser.add_argument("-i", "--input", help="Path to stock .dat firmware")
-    parser.add_argument("-p", "--profile", choices=PROFILE_KEYS, help="Target BLE profile (0b13 or 0b22)")
+    parser.add_argument("-p", "--profile", choices=PROFILE_KEYS, help="Target BLE profile (0b13, 0b22, or v2)")
     args = parser.parse_args()
 
     UI.init()

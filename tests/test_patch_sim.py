@@ -164,6 +164,8 @@ class RV32Sim:
             elif f3 == 5 and f7 == 0x20: self.x[rd] = (sa >> (b & 31)) & 0xFFFFFFFF
             elif f3 == 6 and f7 == 0: self.x[rd] = a | b
             elif f3 == 7 and f7 == 0: self.x[rd] = a & b
+            elif f7 == 0x10 and f3 in (2, 4, 6):
+                self.x[rd] = (((a << (f3 >> 1)) & 0xFFFFFFFF) + b) & 0xFFFFFFFF
             else: raise NotImplementedError(f"op f3={f3} f7={f7}")
         elif ins == 0x78B6700F:
             src, end, dst = self.x[11], self.x[12], self.x[15]

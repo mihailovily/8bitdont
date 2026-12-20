@@ -1,0 +1,580 @@
+#include <stdint.h>
+#include "config_v1.h"
+
+extern void stock_led_gpio(uint32_t mask, uint32_t on);
+extern void stock_led_blink(uint32_t mask, uint32_t count, uint32_t duty, uint32_t period);
+extern void stock_load_bd_addr(uint8_t *dst);
+extern uint8_t stock_df_read(uint32_t off, void *buf, uint32_t len);
+extern uint8_t stock_df_erase(uint32_t off, uint32_t len);
+extern uint8_t stock_df_write(uint32_t off, const void *buf, uint32_t len);
+extern void stock_send_vendor_rsp(uint32_t cmd, const void *data, uint32_t len);
+extern void stock_stop_rumble(void);
+extern void stock_set_rumble_4ch(
+    uint32_t left, uint32_t right, uint32_t lt, uint32_t rt,
+    uint32_t dur_ms, uint32_t delay_ms, uint32_t loop_count
+);
+extern uint32_t stock_ggs_set_param(uint32_t param, uint32_t len, const void *val);
+extern uint32_t stock_gaprole_set_param(uint32_t param, uint32_t len, const void *val);
+
+typedef uint16_t (*crc16_fn_t)(const void *, uint32_t);
+typedef void (*void_fn_t)(void);
+
+#define CALL_CRC16(buf, len) (((crc16_fn_t)0x20000D1Au)((buf), (len)))
+#define CALL_SYS_RESET()     (((void_fn_t)0x200003F2u)())
+
+#define RAM_BD_ADDR     ((volatile uint8_t *)0x200097C0u)
+#define RAM_PNP_ID      ((volatile uint8_t *)0x20009774u)
+#define RAM_OUT_REF     ((volatile uint8_t *)0x200097A0u)
+#define RAM_RMAP_PTR    ((volatile uint32_t *)0x20009584u)
+#define RAM_RMAP_LEN    ((volatile uint16_t *)0x200097B0u)
+#define RAM_REMAP_BASE  ((volatile uint32_t *)0x2000DC1Cu)
+
+#define HK_LEN_DEDUP1   ((volatile uint16_t *)0x200024AAu)
+#define HK_LEN_DEDUP2   ((volatile uint16_t *)0x200024CAu)
+#define HK_LEN_NOTIFY   ((volatile uint16_t *)0x2000251Au)
+
+#define RAM_RMAP_BUF    ((volatile uint8_t *)0x20003808u)
+
+typedef struct {
+    ConfigV1 cfg;
+    uint8_t  active_profile;
+    uint8_t  hotkey_ticks;
+    uint8_t  hotkey_target;
+    uint8_t  pad;
+} V2State;
+
+__attribute__((section(".ram_state"), used))
+V2State g_v2 = {
+    .cfg = {
+        .magic       = CFG_MAGIC,
+        .version     = CFG_VERSION,
+        .size        = sizeof(ConfigV1),
+        .ble_profile = PROFILE_0B22,
+        .flags       = 0u,
+        .rumble_mode = RUMBLE_NATIVE_4CH,
+        .led_mode    = LED_PROFILE_BLINK,
+        .rumble_gain = { 100u, 100u, 100u, 100u },
+        .deadzone    = { 0u, 0u, 0u, 0u },
+        .paddles     = { 0u, 0u, 0u, 0u },
+        .reserved    = 0u,
+        .crc16       = 0u,
+    },
+    .active_profile = PROFILE_0B22,
+    .hotkey_ticks   = 0u,
+    .hotkey_target  = 0xFFu,
+    .pad            = 0u,
+};
+
+__attribute__((section(".rmap_0b22"), used))
+const uint8_t hid_report_map_0b22[229] = {
+    0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xA1, 0x00,
+    0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00, 0x95,
+    0x02, 0x75, 0x10, 0x81, 0x02, 0xC0, 0x09, 0x01, 0xA1, 0x00, 0x09, 0x32,
+    0x09, 0x35, 0x81, 0x02, 0xC0, 0x05, 0x02, 0x09, 0xC5, 0x26, 0xFF, 0x03,
+    0x95, 0x01, 0x75, 0x0A, 0x81, 0x02, 0x25, 0x00, 0x75, 0x06, 0x81, 0x03,
+    0x09, 0xC4, 0x26, 0xFF, 0x03, 0x75, 0x0A, 0x81, 0x02, 0x25, 0x00, 0x75,
+    0x06, 0x81, 0x03, 0x05, 0x01, 0x09, 0x39, 0x15, 0x01, 0x25, 0x08, 0x35,
+    0x00, 0x46, 0x3B, 0x01, 0x66, 0x14, 0x00, 0x75, 0x04, 0x81, 0x42, 0x15,
+    0x00, 0x25, 0x00, 0x45, 0x00, 0x65, 0x00, 0x81, 0x03, 0x05, 0x09, 0x19,
+    0x01, 0x29, 0x0F, 0x25, 0x01, 0x75, 0x01, 0x95, 0x0F, 0x81, 0x02, 0x95,
+    0x01, 0x81, 0x03, 0x05, 0x0C, 0x0A, 0xB2, 0x00, 0x81, 0x02, 0x75, 0x07,
+    0x81, 0x03, 0x09, 0x01, 0xA1, 0x01, 0x0A, 0x85, 0x00, 0x26, 0xFF, 0x00,
+    0x75, 0x08, 0x81, 0x02, 0x0A, 0x99, 0x00, 0x75, 0x04, 0x81, 0x02, 0x81,
+    0x03, 0x0A, 0x81, 0x00, 0x81, 0x02, 0x81, 0x03, 0xC0,
+    0x05, 0x0F, 0x09, 0x21, 0x85, 0x03, 0xA1, 0x02,
+    0x09, 0x97, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x04, 0x91, 0x02,
+    0x75, 0x04, 0x95, 0x01, 0x91, 0x03,
+    0x09, 0x70, 0x25, 0x64, 0x75, 0x08, 0x95, 0x04, 0x91, 0x02,
+    0x09, 0x50, 0x66, 0x01, 0x10, 0x55, 0x0E, 0x26, 0xFF, 0x00, 0x95, 0x01, 0x91, 0x02,
+    0x09, 0xA7, 0x91, 0x02, 0x65, 0x00, 0x55, 0x00, 0x09, 0x7C, 0x91, 0x02,
+    0xC0, 0xC0,
+};
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t pnp_0b13[7] = { 0x02, 0x5E, 0x04, 0x13, 0x0B, 0x09, 0x05 };
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t pnp_0b22[7] = { 0x02, 0x5E, 0x04, 0x22, 0x0B, 0x13, 0x05 };
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t xbox_adv_data[28] = {
+    0x02, 0x01, 0x06,
+    0x03, 0x19, 0xC4, 0x03,
+    0x05, 0x02, 0x12, 0x18, 0x0F, 0x18,
+    0x0E, 0x08, 'X','b','o','x',' ','W','i','r','e','l','e','s','s',
+};
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t xbox_scan_rsp[26] = {
+    0x19, 0x09,
+    'X','b','o','x',' ','W','i','r','e','l','e','s','s',' ',
+    'C','o','n','t','r','o','l','l','e','r',
+};
+
+__attribute__((section(".tail_text"), noinline))
+static void byte_copy(volatile uint8_t *dst, const uint8_t *src, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        dst[i] = src[i];
+    }
+}
+
+__attribute__((section(".tail_text")))
+static uint16_t encode_c_li_a2(uint32_t imm) {
+    return (uint16_t)(0x4601u | ((imm & 0x1Fu) << 2));
+}
+
+__attribute__((section(".tail_text"), noinline))
+static void cfg_set_defaults(ConfigV1 *c) {
+    c->magic       = CFG_MAGIC;
+    c->version     = CFG_VERSION;
+    c->size        = sizeof(ConfigV1);
+    c->ble_profile = PROFILE_0B22;
+    c->flags       = 0u;
+    c->rumble_mode = RUMBLE_NATIVE_4CH;
+    c->led_mode    = LED_PROFILE_BLINK;
+    for (uint32_t i = 0; i < 4u; i++) {
+        c->rumble_gain[i] = 100u;
+        c->deadzone[i]    = 0u;
+        c->paddles[i]     = 0u;
+    }
+    c->reserved = 0u;
+    c->crc16    = CALL_CRC16(c, sizeof(ConfigV1) - 2u);
+}
+
+__attribute__((section(".tail_text"), noinline))
+static int cfg_validate(const ConfigV1 *c) {
+    if (c->magic != CFG_MAGIC || c->version != CFG_VERSION || c->size != sizeof(ConfigV1)) {
+        return 0;
+    }
+    if (c->ble_profile > PROFILE_0B22 || c->rumble_mode > RUMBLE_OFF || c->led_mode > LED_OFF) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < 4u; i++) {
+        if (c->rumble_gain[i] > 100u || c->deadzone[i] > 50u) {
+            return 0;
+        }
+    }
+    return c->crc16 == CALL_CRC16(c, sizeof(ConfigV1) - 2u);
+}
+
+__attribute__((section(".tail_text")))
+static void sync_paddles_to_ram(void) {
+    for (uint32_t i = 0; i < 4u; i++) {
+        if (g_v2.cfg.paddles[i] != 0u) {
+            RAM_REMAP_BASE[i] = g_v2.cfg.paddles[i];
+        }
+    }
+}
+
+__attribute__((section(".tail_text"), noinline))
+static uint8_t cfg_save(void) {
+    uint8_t page[256];
+    g_v2.cfg.magic   = CFG_MAGIC;
+    g_v2.cfg.version = CFG_VERSION;
+    g_v2.cfg.size    = sizeof(ConfigV1);
+    g_v2.cfg.crc16   = CALL_CRC16(&g_v2.cfg, sizeof(ConfigV1) - 2u);
+
+    stock_df_read(0u, page, 256u);
+    byte_copy(page + CFG_DF_OFFSET, (const uint8_t *)&g_v2.cfg, sizeof(ConfigV1));
+
+    uint16_t page_crc = CALL_CRC16(page, 254u);
+    page[254] = (uint8_t)page_crc;
+    page[255] = (uint8_t)(page_crc >> 8);
+
+    stock_df_erase(0u, 256u);
+    return stock_df_write(0u, page, 256u);
+}
+
+__attribute__((section(".tail_text"), used))
+void v2_boot_init(void) {
+    stock_load_bd_addr((uint8_t *)RAM_BD_ADDR);
+
+    ConfigV1 tmp;
+    stock_df_read(CFG_DF_OFFSET, &tmp, sizeof(ConfigV1));
+    if (cfg_validate(&tmp)) {
+        byte_copy((volatile uint8_t *)&g_v2.cfg, (const uint8_t *)&tmp, sizeof(ConfigV1));
+    } else {
+        cfg_set_defaults(&g_v2.cfg);
+    }
+
+    sync_paddles_to_ram();
+
+    uint8_t prof = g_v2.cfg.ble_profile;
+    g_v2.active_profile = prof;
+    if (prof == PROFILE_DINPUT) {
+        return;
+    }
+
+    if (!(g_v2.cfg.flags & CFG_FLAG_SAME_BDADDR)) {
+        RAM_BD_ADDR[0] = (uint8_t)(RAM_BD_ADDR[0] + prof);
+    }
+
+    *RAM_OUT_REF = 0x03u;
+    if (prof == PROFILE_0B13) {
+        byte_copy(RAM_PNP_ID, pnp_0b13, 7u);
+        byte_copy(RAM_RMAP_BUF, hid_report_map_0b22, 134u);
+        byte_copy(RAM_RMAP_BUF + 134u, hid_report_map_0b22 + 165u, 64u);
+        *RAM_RMAP_PTR = (uint32_t)RAM_RMAP_BUF;
+        *RAM_RMAP_LEN = 198u;
+        *HK_LEN_DEDUP1 = encode_c_li_a2(17u);
+        *HK_LEN_DEDUP2 = encode_c_li_a2(17u);
+        *HK_LEN_NOTIFY = encode_c_li_a2(16u);
+    } else {
+        byte_copy(RAM_PNP_ID, pnp_0b22, 7u);
+        *RAM_RMAP_PTR = (uint32_t)hid_report_map_0b22;
+        *RAM_RMAP_LEN = sizeof(hid_report_map_0b22);
+        *HK_LEN_DEDUP1 = encode_c_li_a2(20u);
+        *HK_LEN_DEDUP2 = encode_c_li_a2(20u);
+        *HK_LEN_NOTIFY = encode_c_li_a2(19u);
+    }
+}
+
+__attribute__((section(".tail_text"), used))
+void v2_hidemu_name_hook(uint32_t param, uint32_t len, const void *val) {
+    if (g_v2.active_profile == PROFILE_DINPUT) {
+        stock_ggs_set_param(param, len, val);
+    } else {
+        stock_gaprole_set_param(0x0306u, sizeof(xbox_adv_data), xbox_adv_data);
+        stock_gaprole_set_param(0x0307u, sizeof(xbox_scan_rsp), xbox_scan_rsp);
+        stock_ggs_set_param(0u, 24u, xbox_scan_rsp + 2u);
+    }
+
+    if (g_v2.cfg.led_mode == LED_PROFILE_BLINK) {
+        stock_led_blink(1u, (uint32_t)g_v2.active_profile + 1u, 50u, 200u);
+    } else if (g_v2.cfg.led_mode == LED_OFF) {
+        stock_led_gpio(7u, 0u);
+    }
+}
+
+__attribute__((section(".tail_text"), used))
+void v2_switch_profile_reboot(uint8_t prof) {
+    if (prof > PROFILE_0B22 || prof == g_v2.active_profile) {
+        return;
+    }
+    g_v2.cfg.ble_profile = prof;
+    cfg_save();
+    CALL_SYS_RESET();
+}
+
+__attribute__((section(".tail_text"), used))
+void ble_rumble_handler(const uint8_t *data, uint16_t len) {
+    uint32_t dur = data[5];
+    if (dur == 0u || g_v2.cfg.rumble_mode == RUMBLE_OFF) {
+        stock_stop_rumble();
+        return;
+    }
+
+    uint32_t mask = data[0];
+    uint32_t ch[4];
+    for (uint32_t i = 0; i < 4u; i++) {
+        uint32_t raw = (mask & (1u << i)) ? data[4u - i] : 0u;
+        if (raw > 100u) raw = 100u;
+        ch[i] = raw;
+    }
+
+    uint32_t r  = ch[0];
+    uint32_t l  = ch[1];
+    uint32_t rt = ch[2];
+    uint32_t lt = ch[3];
+
+    if (g_v2.cfg.rumble_mode == RUMBLE_MERGE_GRIP) {
+        if (lt > l) l = lt;
+        if (rt > r) r = rt;
+        lt = 0u;
+        rt = 0u;
+    }
+
+    l  = (l  * g_v2.cfg.rumble_gain[0]) / 100u;
+    r  = (r  * g_v2.cfg.rumble_gain[1]) / 100u;
+    lt = (lt * g_v2.cfg.rumble_gain[2]) / 100u;
+    rt = (rt * g_v2.cfg.rumble_gain[3]) / 100u;
+
+    if ((l | r | lt | rt) == 0u) {
+        stock_stop_rumble();
+        return;
+    }
+
+    uint32_t delay_ms = (len >= 7u) ? (uint32_t)data[6] * 10u : 0u;
+    uint32_t loop_cnt = (len >= 8u) ? (uint32_t)data[7] : 0u;
+
+    uint32_t dur_ms;
+    if (delay_ms == 0u && loop_cnt > 0u) {
+        uint32_t total = dur * (loop_cnt + 1u);
+        if (total < 3200u) {
+            dur_ms = (total + 1u) * 10u;
+            loop_cnt = 0u;
+        } else {
+            loop_cnt = (total - 1u) / 3200u;
+            dur_ms = (total / (loop_cnt + 1u)) * 10u;
+        }
+    } else {
+        if (loop_cnt == 0u) {
+            dur++;
+        }
+        dur_ms = dur * 10u;
+    }
+
+    *(volatile uint8_t *)0x20009B3Cu = 0u;
+    stock_set_rumble_4ch(l, r, lt, rt, dur_ms, delay_ms, loop_cnt);
+}
+
+__attribute__((section(".tail_text"), used))
+void usb_custom_cmd(const uint8_t *buf) {
+    uint8_t cmd = buf[1];
+    uint8_t rsp[60];
+
+    if (cmd == 0x77u) {
+        stock_send_vendor_rsp(0x77u, (const void *)0, 0u);
+        return;
+    }
+
+    if (cmd == 0xA0u) {
+        rsp[0] = '8';
+        rsp[1] = 'B';
+        rsp[2] = CFG_VERSION;
+        rsp[3] = g_v2.active_profile;
+        rsp[4] = sizeof(ConfigV1);
+        rsp[5] = 0x01u;
+        stock_send_vendor_rsp(0xA0u, rsp, 6u);
+        return;
+    }
+
+    if (cmd == 0xA1u) {
+        g_v2.cfg.crc16 = CALL_CRC16(&g_v2.cfg, sizeof(ConfigV1) - 2u);
+        stock_send_vendor_rsp(0xA1u, &g_v2.cfg, sizeof(ConfigV1));
+        return;
+    }
+
+    if (cmd == 0xA2u) {
+        ConfigV1 tmp;
+        byte_copy((volatile uint8_t *)&tmp, buf + 2u, sizeof(ConfigV1));
+        if (!cfg_validate(&tmp)) {
+            rsp[0] = 1u;
+        } else {
+            byte_copy((volatile uint8_t *)&g_v2.cfg, (const uint8_t *)&tmp, sizeof(ConfigV1));
+            for (uint32_t i = 0; i < 4u; i++) {
+                RAM_REMAP_BASE[i] = g_v2.cfg.paddles[i];
+            }
+            rsp[0] = cfg_save() ? 2u : 0u;
+        }
+        stock_send_vendor_rsp(0xA2u, rsp, 1u);
+        return;
+    }
+
+    if (cmd == 0xA3u) {
+        cfg_set_defaults(&g_v2.cfg);
+        for (uint32_t i = 0; i < 4u; i++) {
+            RAM_REMAP_BASE[i] = 0u;
+        }
+        rsp[0] = cfg_save() ? 2u : 0u;
+        stock_send_vendor_rsp(0xA3u, rsp, 1u);
+        return;
+    }
+
+    if (cmd == 0xA4u) {
+        rsp[0] = 0u;
+        stock_send_vendor_rsp(0xA4u, rsp, 1u);
+        for (volatile uint32_t d = 0; d < 120000u; d++) {}
+        CALL_SYS_RESET();
+        return;
+    }
+
+    if (cmd == 0xAEu) {
+        uint32_t addr = (uint32_t)buf[2]
+                      | ((uint32_t)buf[3] << 8)
+                      | ((uint32_t)buf[4] << 16)
+                      | ((uint32_t)buf[5] << 24);
+        uint32_t n = buf[6];
+        uint8_t kind = buf[7];
+        if (n > 56u) n = 56u;
+        rsp[0] = buf[2];
+        rsp[1] = buf[3];
+        rsp[2] = buf[4];
+        rsp[3] = buf[5];
+        if (kind == 1u) {
+            stock_df_read(addr, rsp + 4u, n);
+        } else {
+            byte_copy(rsp + 4u, (const uint8_t *)addr, n);
+        }
+        stock_send_vendor_rsp(0xAEu, rsp, 4u + n);
+    }
+}
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t hat_lut[16] = {
+    0, 3, 7, 0, 5, 4, 6, 0, 1, 2, 8, 0, 0, 0, 0, 0
+};
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t btn_src[11] = {
+    13, 12, 4, 5, 10, 11, 3, 0, 17, 1, 2
+};
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t btn_dst[11] = {
+    0, 1, 3, 4, 6, 7, 10, 11, 12, 13, 14
+};
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t pad_src[4] = { 30, 25, 21, 26 };
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t pad_slot[4] = { 3, 0, 2, 1 };
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t dinput_pad_bit[4] = { 17, 2, 16, 5 };
+
+__attribute__((section(".tail_text"), noinline))
+static uint32_t apply_stick_dz(uint32_t v, uint8_t dz_pct, uint8_t invert) {
+    if (invert) {
+        v = 65535u - v;
+    }
+    if (dz_pct == 0u) {
+        return v;
+    }
+    int32_t s = (int32_t)v - 32768;
+    int32_t th = ((int32_t)dz_pct * 32768) / 100;
+    int32_t a = (s < 0) ? -s : s;
+    if (a <= th) {
+        return 32768u;
+    }
+    int32_t scaled = ((a - th) * 32767) / (32767 - th);
+    if (scaled > 32767) scaled = 32767;
+    return (uint32_t)(32768 + ((s < 0) ? -scaled : scaled));
+}
+
+__attribute__((section(".tail_text"), noinline))
+static uint32_t apply_trig_dz(uint32_t v, uint8_t dz_pct) {
+    if (dz_pct == 0u) {
+        return v;
+    }
+    uint32_t th = ((uint32_t)dz_pct * 255u) / 100u;
+    if (v <= th) {
+        return 0u;
+    }
+    uint32_t scaled = ((v - th) * 255u) / (255u - th);
+    return (scaled > 255u) ? 255u : scaled;
+}
+
+__attribute__((section(".tail_text"), aligned(2), used))
+void build_input_report_v2(uint32_t btns, uint32_t sticks_8b, uint32_t trig_8b) {
+    if ((btns & 0x0C01u) == 0x0C01u) {
+        uint32_t sel = btns & 0x3010u;
+        uint8_t tgt = 0xFFu;
+        if (sel == 0x2000u) tgt = PROFILE_DINPUT;
+        else if (sel == 0x1000u) tgt = PROFILE_0B13;
+        else if (sel == 0x0010u) tgt = PROFILE_0B22;
+        if (tgt != 0xFFu && tgt != g_v2.active_profile) {
+            if (g_v2.hotkey_target == tgt) {
+                if (++g_v2.hotkey_ticks >= 120u) {
+                    v2_switch_profile_reboot(tgt);
+                }
+            } else {
+                g_v2.hotkey_target = tgt;
+                g_v2.hotkey_ticks = 1u;
+            }
+        } else {
+            g_v2.hotkey_ticks = 0u;
+        }
+    } else {
+        g_v2.hotkey_ticks = 0u;
+    }
+
+    volatile uint8_t *buf = (volatile uint8_t *)0x2000DC2Cu;
+    buf[0] = 1u;
+
+    uint32_t lt = trig_8b & 0xFFu;
+    uint32_t rt = (trig_8b >> 8) & 0xFFu;
+    if ((btns & 0x4000u) && lt == 0u) lt = 255u;
+    if ((btns & 0x8000u) && rt == 0u) rt = 255u;
+    lt = apply_trig_dz(lt, g_v2.cfg.deadzone[2]);
+    rt = apply_trig_dz(rt, g_v2.cfg.deadzone[3]);
+
+    uint8_t hat = hat_lut[(btns >> 6) & 0xFu];
+
+    uint32_t out_btns = 0u;
+    for (uint32_t i = 0; i < 11u; i++) {
+        if ((btns >> btn_src[i]) & 1u) {
+            out_btns |= 1u << btn_dst[i];
+        }
+    }
+
+    const volatile uint32_t *remap = RAM_REMAP_BASE;
+
+    if (g_v2.active_profile == PROFILE_DINPUT) {
+        buf[1] = (uint8_t)((hat - 1u) & 0x0Fu);
+        uint32_t lx = apply_stick_dz((sticks_8b & 0xFFu) << 8, g_v2.cfg.deadzone[0], 0u);
+        uint32_t ly = apply_stick_dz(((sticks_8b >> 8) & 0xFFu) << 8, g_v2.cfg.deadzone[0], g_v2.cfg.flags & CFG_FLAG_INV_LY);
+        uint32_t rx = apply_stick_dz(((sticks_8b >> 16) & 0xFFu) << 8, g_v2.cfg.deadzone[1], 0u);
+        uint32_t ry = apply_stick_dz(((sticks_8b >> 24) & 0xFFu) << 8, g_v2.cfg.deadzone[1], g_v2.cfg.flags & CFG_FLAG_INV_RY);
+        buf[2] = (uint8_t)(lx >> 8);
+        buf[3] = (uint8_t)(ly >> 8);
+        buf[4] = (uint8_t)(rx >> 8);
+        buf[5] = (uint8_t)(ry >> 8);
+        buf[6] = (uint8_t)rt;
+        buf[7] = (uint8_t)lt;
+        if (lt > 4u) out_btns |= (1u << 8);
+        if (rt > 4u) out_btns |= (1u << 9);
+        for (uint32_t i = 0; i < 4u; i++) {
+            if (((btns >> pad_src[i]) & 1u) && remap[pad_slot[i]] == 0u) {
+                out_btns |= (1u << dinput_pad_bit[i]);
+            }
+        }
+        buf[8]  = (uint8_t)out_btns;
+        buf[9]  = (uint8_t)(out_btns >> 8);
+        buf[10] = (uint8_t)(out_btns >> 16);
+        for (uint32_t i = 11u; i < 31u; i++) {
+            buf[i] = 0u;
+        }
+        buf[14] = 0xE3u;
+        return;
+    }
+
+    uint32_t lstick = *(const volatile uint32_t *)0x20009AFCu;
+    uint32_t rstick = *(const volatile uint32_t *)0x20009AF8u;
+    uint32_t lx16 = apply_stick_dz(lstick & 0xFFFFu, g_v2.cfg.deadzone[0], 0u);
+    uint32_t ly16 = apply_stick_dz(lstick >> 16, g_v2.cfg.deadzone[0], g_v2.cfg.flags & CFG_FLAG_INV_LY);
+    uint32_t rx16 = apply_stick_dz(rstick & 0xFFFFu, g_v2.cfg.deadzone[1], 0u);
+    uint32_t ry16 = apply_stick_dz(rstick >> 16, g_v2.cfg.deadzone[1], g_v2.cfg.flags & CFG_FLAG_INV_RY);
+
+    buf[1] = (uint8_t)lx16;
+    buf[2] = (uint8_t)(lx16 >> 8);
+    buf[3] = (uint8_t)ly16;
+    buf[4] = (uint8_t)(ly16 >> 8);
+    buf[5] = (uint8_t)rx16;
+    buf[6] = (uint8_t)(rx16 >> 8);
+    buf[7] = (uint8_t)ry16;
+    buf[8] = (uint8_t)(ry16 >> 8);
+
+    uint32_t lt10 = (lt << 2) | (lt >> 6);
+    uint32_t rt10 = (rt << 2) | (rt >> 6);
+    buf[9]  = (uint8_t)lt10;
+    buf[10] = (uint8_t)(lt10 >> 8);
+    buf[11] = (uint8_t)rt10;
+    buf[12] = (uint8_t)(rt10 >> 8);
+    buf[13] = hat;
+
+    uint8_t share = 0u;
+    if (g_v2.cfg.flags & CFG_FLAG_SHARE_STAR) {
+        if (btns & (1u << 16)) share = 1u;
+    } else if ((btns & 0x09u) == 0x09u) {
+        share = 1u;
+        out_btns ^= 0x0C00u;
+    }
+
+    buf[14] = (uint8_t)out_btns;
+    buf[15] = (uint8_t)(out_btns >> 8);
+    buf[16] = share;
+
+    if (g_v2.active_profile == PROFILE_0B22) {
+        uint8_t paddles = 0u;
+        for (uint32_t i = 0; i < 4u; i++) {
+            if (((btns >> pad_src[i]) & 1u) && remap[pad_slot[i]] == 0u) {
+                paddles |= (uint8_t)(1u << i);
+            }
+        }
+        buf[17] = 0u;
+        buf[18] = 0u;
+        buf[19] = paddles;
+    }
+}

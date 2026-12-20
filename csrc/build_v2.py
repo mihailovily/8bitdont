@@ -1,0 +1,146 @@
+import argparse
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+from build import find_gcc, parse_elf
+
+ROOT = Path(__file__).resolve().parent.parent
+CSRC = Path(__file__).resolve().parent
+OUT_JSON = ROOT / "patches" / "ble_v2_blob.json"
+
+V2_SECTIONS = {
+    ".hook_boot":   6,
+    ".hook_name":   4,
+    ".hook_rumble": 44,
+    ".hook_usb":    18,
+    ".tail_rodata": None,
+    ".tail_text":   None,
+    ".ram_state":   None,
+    ".input_slot":  None,
+}
+
+
+def va_to_file_off_v2(va: int) -> int:
+    if 0x20000000 <= va < 0x200092F8:
+        return 4 + (va - 0x20000000)
+    if 0x00006000 <= va < 0x0003A000:
+        return va - 0x00006000
+    raise ValueError(f"Unmapped VA: 0x{va:08X}")
+
+
+def parse_elf_v2(elf_bytes: bytes):
+    import build as bmod
+    old = bmod.ALLOWED_SECTIONS
+    bmod.ALLOWED_SECTIONS = set(V2_SECTIONS)
+    try:
+        return parse_elf(elf_bytes)
+    finally:
+        bmod.ALLOWED_SECTIONS = old
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Compile v2 multi-profile firmware patch")
+    parser.add_argument("--gcc", help="Path to riscv-none-elf-gcc")
+    args = parser.parse_args()
+
+    gcc = find_gcc(args.gcc)
+    ver_line = subprocess.run([gcc, "--version"], capture_output=True, text=True, check=True).stdout.splitlines()[0]
+    print(f"Toolchain: {ver_line}")
+
+    with tempfile.TemporaryDirectory() as td:
+        elf_path = Path(td) / "ble_v2.elf"
+        cmd = [
+            gcc,
+            "-march=rv32imc",
+            "-mabi=ilp32",
+            "-mcmodel=medlow",
+            "-Os",
+            "-falign-functions=2",
+            "-ffreestanding",
+            "-nostdlib",
+            "-fno-builtin",
+            "-fno-tree-loop-distribute-patterns",
+            "-fno-common",
+            "-fno-pic",
+            "-fno-pie",
+            "-mno-relax",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wl,--gc-sections",
+            "-Wl,--print-memory-usage",
+            "-Wl,--no-warn-rwx-segments",
+            "-T", str(CSRC / "link_v2.ld"),
+            str(CSRC / "hooks_v2.S"),
+            str(CSRC / "xbox_ble_v2.c"),
+            "-o", str(elf_path),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"v2 build failed:\n{res.stderr or res.stdout}")
+
+        sections, symbols = parse_elf_v2(elf_path.read_bytes())
+
+    assert symbols.get("hook_boot_entry") == 0x00013666
+    assert symbols.get("hook_name_entry") == 0x00012A72
+    assert symbols.get("hook_rumble_entry") == 0x000126FC
+    assert symbols.get("hook_usb_entry") == 0x00014590
+    assert symbols.get("build_input_report") == 0x200037FE
+    assert symbols.get("g_v2") == 0x20003748
+
+    chunks = []
+    for name, pad_len in V2_SECTIONS.items():
+        if name not in sections:
+            continue
+        va, data = sections[name]
+        if pad_len is not None:
+            assert len(data) <= pad_len and len(data) % 2 == 0, f"{name}: {len(data)} > {pad_len}"
+            data = data + b"\x01\x00" * ((pad_len - len(data)) // 2)
+        chunks.append({
+            "name": name,
+            "va": f"0x{va:08X}",
+            "file_off": f"0x{va_to_file_off_v2(va):08X}",
+            "data": data.hex(),
+        })
+
+    tail_end = max(va + len(data) for n, (va, data) in sections.items() if n.startswith(".tail_"))
+    tail_used = tail_end - 0x0003922C
+    ram_used = len(sections[".ram_state"][1])
+    input_used = len(sections[".input_slot"][1])
+
+    print(f"  tail:       {tail_used}/3536 B (0x0003922C..0x{tail_end:08X})")
+    print(f"  ram_state:  {ram_used}/182 B @ 0x20003748")
+    print(f"  input_slot: {input_used}/614 B @ 0x200037FE")
+    if res.stdout.strip():
+        print(res.stdout.strip())
+
+    out = {
+        "format": 2,
+        "target": "3c_plus_r79_v1.02",
+        "image_size": 0x34000,
+        "toolchain": ver_line,
+        "symbols": {
+            k: f"0x{symbols[k]:08X}"
+            for k in (
+                "g_v2",
+                "hid_report_map_0b22",
+                "v2_boot_init",
+                "v2_hidemu_name_hook",
+                "ble_rumble_handler",
+                "usb_custom_cmd",
+                "build_input_report",
+            )
+        },
+        "chunks": chunks,
+    }
+    OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
+    OUT_JSON.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+    print(f"Wrote {OUT_JSON.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    main()
