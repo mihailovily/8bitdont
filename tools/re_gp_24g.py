@@ -1,0 +1,111 @@
+import struct
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from r79_tool import decrypt_dat, load_seed_table
+
+_, gp = decrypt_dat(ROOT / "firmware" / "Ultimate_3C_Plus_r79_V1.02.dat", load_seed_table())
+FLASH_BASE = 0x00006000
+GP_REG = 0x20009F58
+REGS = [
+    "zero","ra","sp","gp","tp","t0","t1","t2","s0","s1",
+    "a0","a1","a2","a3","a4","a5","a6","a7","s2","s3",
+    "s4","s5","s6","s7","s8","s9","s10","s11","t3","t4","t5","t6",
+]
+
+
+def sext(v: int, b: int) -> int:
+    return v - (1 << b) if (v & (1 << (b - 1))) else v
+
+
+def gp_off(va: int) -> int:
+    if 0x20000000 <= va < 0x200092F8:
+        return 4 + (va - 0x20000000)
+    if FLASH_BASE <= va < FLASH_BASE + len(gp):
+        return va - FLASH_BASE
+    raise ValueError(f"Unmapped GP VA 0x{va:08X}")
+
+
+def dis32(va: int, ins: int) -> str:
+    op, rd, f3, rs1, rs2, f7 = ins & 0x7F, (ins>>7)&31, (ins>>12)&7, (ins>>15)&31, (ins>>20)&31, (ins>>25)&127
+    if op == 0x37: return f"lui {REGS[rd]}, 0x{ins & 0xFFFFF000:08x}"
+    if op == 0x17: return f"auipc {REGS[rd]}, 0x{ins & 0xFFFFF000:08x} # -> 0x{(va + (ins & 0xFFFFF000)) & 0xFFFFFFFF:08x}"
+    if op == 0x6F:
+        imm = sext((((ins>>31)&1)<<20)|(((ins>>12)&0xFF)<<12)|(((ins>>20)&1)<<11)|(((ins>>21)&0x3FF)<<1), 21)
+        return f"jal {REGS[rd]}, 0x{(va + imm) & 0xFFFFFFFF:08x}"
+    if op == 0x67: return f"jalr {REGS[rd]}, {sext(ins>>20,12)}({REGS[rs1]})"
+    if op == 0x63:
+        mn = {0:"beq",1:"bne",4:"blt",5:"bge",6:"bltu",7:"bgeu"}.get(f3, f"br{f3}")
+        imm = sext((((ins>>31)&1)<<12)|(((ins>>7)&1)<<11)|(((ins>>25)&0x3F)<<5)|(((ins>>8)&0xF)<<1), 13)
+        return f"{mn} {REGS[rs1]}, {REGS[rs2]}, 0x{(va + imm) & 0xFFFFFFFF:08x}"
+    if op == 0x03:
+        mn = {0:"lb",1:"lh",2:"lw",4:"lbu",5:"lhu"}.get(f3, f"ld{f3}")
+        imm = sext(ins>>20, 12)
+        note = f" # [0x{(GP_REG + imm) & 0xFFFFFFFF:08x}]" if rs1 == 3 else ""
+        return f"{mn} {REGS[rd]}, {imm}({REGS[rs1]}){note}"
+    if op == 0x23:
+        mn = {0:"sb",1:"sh",2:"sw"}.get(f3, f"st{f3}")
+        imm = sext(((ins>>25)<<5)|rd, 12)
+        note = f" # [0x{(GP_REG + imm) & 0xFFFFFFFF:08x}]" if rs1 == 3 else ""
+        return f"{mn} {REGS[rs2]}, {imm}({REGS[rs1]}){note}"
+    if op == 0x13:
+        imm = sext(ins>>20, 12)
+        if f3 == 1 and f7 == 0x30 and rs2 == 4: return f"sext.b {REGS[rd]}, {REGS[rs1]}"
+        if f3 == 1 and f7 == 0x14: return f"bseti {REGS[rd]}, {REGS[rs1]}, {rs2}"
+        if f3 in (1, 5): return f"{'slli' if f3==1 else ('srai' if f7&0x20 else 'srli')} {REGS[rd]}, {REGS[rs1]}, {rs2}"
+        mn = {0:"addi",2:"slti",3:"sltiu",4:"xori",6:"ori",7:"andi"}.get(f3, f"opI{f3}")
+        return f"{mn} {REGS[rd]}, {REGS[rs1]}, {imm}"
+    if op == 0x33:
+        mn = {(0,0):"add",(0,32):"sub",(4,0):"xor",(6,0):"or",(7,0):"and"}.get((f3,f7), f"r{f3}_{f7}")
+        return f"{mn} {REGS[rd]}, {REGS[rs1]}, {REGS[rs2]}"
+    return f".word 0x{ins:08x}"
+
+
+def dis16(va: int, hw: int) -> str:
+    q, f3 = hw & 3, (hw >> 13) & 7
+    rd, rs2 = (hw >> 7) & 31, (hw >> 2) & 31
+    r1p, r2p = ((hw >> 7) & 7) + 8, ((hw >> 2) & 7) + 8
+    if q == 1 and f3 in (1, 5):
+        imm = sext((((hw>>12)&1)<<11)|(((hw>>8)&1)<<10)|(((hw>>9)&3)<<8)|(((hw>>6)&1)<<7)|
+                   (((hw>>7)&1)<<6)|(((hw>>2)&1)<<5)|(((hw>>11)&1)<<4)|(((hw>>3)&7)<<1), 12)
+        return f"{'c.jal' if f3==1 else 'c.j'} 0x{(va + imm) & 0xFFFFFFFF:08x}"
+    if q == 1 and f3 in (6, 7):
+        imm = sext((((hw>>12)&1)<<8)|(((hw>>10)&3)<<3)|(((hw>>5)&3)<<6)|(((hw>>3)&3)<<1)|(((hw>>2)&1)<<5), 9)
+        return f"{'c.beqz' if f3==6 else 'c.bnez'} {REGS[r1p]}, 0x{(va + imm) & 0xFFFFFFFF:08x}"
+    if q == 1 and f3 == 2: return f"c.li {REGS[rd]}, {sext((((hw>>12)&1)<<5)|rs2, 6)}"
+    if q == 1 and f3 == 0: return "c.nop" if rd == 0 else f"c.addi {REGS[rd]}, {sext((((hw>>12)&1)<<5)|rs2, 6)}"
+    if q == 2 and f3 == 4:
+        b12 = (hw >> 12) & 1
+        if not b12 and rs2 == 0: return "ret" if rd == 1 else f"c.jr {REGS[rd]}"
+        if not b12: return f"c.mv {REGS[rd]}, {REGS[rs2]}"
+        return f"c.jalr {REGS[rd]}" if rs2 == 0 else f"c.add {REGS[rd]}, {REGS[rs2]}"
+    if q == 0 and f3 == 1:
+        imm = (((hw>>12)&1)<<0)|(((hw>>5)&1)<<1)|(((hw>>6)&1)<<2)|(((hw>>10)&3)<<3)
+        return f"xw.lbu {REGS[r2p]}, {imm}({REGS[r1p]})"
+    if q == 0 and f3 == 5:
+        imm = (((hw>>12)&1)<<0)|(((hw>>5)&1)<<1)|(((hw>>6)&1)<<2)|(((hw>>10)&3)<<3)
+        return f"xw.sb {REGS[r2p]}, {imm}({REGS[r1p]})"
+    return f".half 0x{hw:04x}"
+
+
+def dump(title: str, start_va: int, length: int) -> None:
+    print(f"\n=== {title} @ 0x{start_va:08X} ({length}B) ===")
+    buf = gp[gp_off(start_va) : gp_off(start_va) + length]
+    i = 0
+    while i + 2 <= len(buf):
+        va = start_va + i
+        hw = struct.unpack_from("<H", buf, i)[0]
+        if (hw & 3) == 3 and i + 4 <= len(buf):
+            print(f"  {va:08X}: {dis32(va, struct.unpack_from('<I', buf, i)[0])}")
+            i += 4
+        else:
+            print(f"  {va:08X}: {dis16(va, hw)}")
+            i += 2
+
+
+dump("GP: Caller of 0x0001450A (0x00014DE0..0x00014EA0)", 0x00014DE0, 0xC0)
+dump("GP: Rumble callers (0x20004050..0x20004190)", 0x20004050, 0x140)
+dump("GP: Caller of BLE/2.4G input builder (0x200047A0..0x200048A0)", 0x200047A0, 0x100)
