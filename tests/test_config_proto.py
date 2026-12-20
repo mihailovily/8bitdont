@@ -86,7 +86,7 @@ def run_all():
     assert cli.read_config() == custom
     assert env.dataflash[0:32] == bytes(range(32))
 
-    # Multi-chunk 0xAE dump (> 56 bytes) across both Flash and DataFlash
+    # Multi-chunk 0xAE dump (> 55 bytes) across both Flash and DataFlash
     df_dump = cli.dump_dataflash(0x280)
     assert df_dump[:32] == bytes(range(32))
     assert df_dump[0x200:0x280] == bytes((i * 7) & 0xFF for i in range(0x80))
@@ -94,8 +94,39 @@ def run_all():
     flash_dump = cli.read_memory(0x0003783C, 120, kind=0)
     assert flash_dump[:19] == b"8BitDo Ultimate 3C+"
 
+    env.df_read_ret = 1
+    try:
+        cli.dump_dataflash(16)
+        raise AssertionError("Expected explicit 0xAE status rejection in a 64-byte HID report")
+    except OSError:
+        pass
+    finally:
+        env.df_read_ret = 0
+
+    baseline_cfg = cli.read_config()
+    baseline_remaps = tuple(env.sim.r32(0x2000DC1C + 4 * i) for i in range(4))
+    assert baseline_cfg == custom and baseline_remaps == custom.paddles
+
+    for operation in ("write", "reset"):
+        for failure in ("read", "erase", "write"):
+            attr = f"df_{failure}_ret"
+            setattr(env, attr, 1)
+            try:
+                if operation == "write":
+                    cli.write_config(ConfigV1())
+                else:
+                    cli.reset_config()
+                raise AssertionError(f"Expected {operation} {failure}-failure rejection")
+            except OSError:
+                pass
+            finally:
+                setattr(env, attr, 0)
+            assert cli.read_config() == baseline_cfg
+            assert tuple(env.sim.r32(0x2000DC1C + 4 * i) for i in range(4)) == baseline_remaps
+
     cli.reset_config()
     assert cli.read_config() == ConfigV1()
+    assert tuple(env.sim.r32(0x2000DC1C + 4 * i) for i in range(4)) == (0, 0, 0, 0)
 
     class StaticTransport(HidTransport):
         def __init__(self, response: bytes):
@@ -108,12 +139,14 @@ def run_all():
         def read(self, timeout_ms: int = 100) -> bytes:
             return self.response
 
-    short_read = bytes([0x02, 0x00, 0xAE]) + (0x1234).to_bytes(4, "little")
-    try:
-        VendorHidClient(StaticTransport(short_read)).read_memory(0x1234, 1)
-        raise AssertionError("Expected short 0xAE response rejection")
-    except OSError:
-        pass
+    short_header = bytes([0x02, 0x00, 0xAE]) + (0x1234).to_bytes(4, "little")
+    short_payload = short_header + b"\x00"
+    for short_read in (short_header, short_payload):
+        try:
+            VendorHidClient(StaticTransport(short_read)).read_memory(0x1234, 1)
+            raise AssertionError("Expected short 0xAE response rejection")
+        except OSError:
+            pass
     try:
         cli.read_memory(0, 1, kind=99)
         raise AssertionError("Expected invalid memory kind rejection")

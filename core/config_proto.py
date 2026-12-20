@@ -54,7 +54,7 @@ CMD_READ_MEM = 0xAE
 
 MEM_KIND_ADDRESS = 0
 MEM_KIND_DATAFLASH = 1
-MEM_MAX_CHUNK = 56
+MEM_MAX_CHUNK = 55
 
 PADDLE_SLOTS = ("PR", "PL", "L4", "R4")
 PADDLE_BUTTON_BITS = {
@@ -288,12 +288,17 @@ class VendorHidClient:
             n = min(MEM_MAX_CHUNK, length - done)
             cur = (addr + done) & 0xFFFFFFFF
             rsp = self._exchange(CMD_READ_MEM, struct.pack("<IBB", cur, n, kind))
-            if len(rsp) < 4 + n:
-                raise OSError(f"Short 0xAE response at 0x{cur:08x}: {len(rsp)} < {4 + n}")
+            if len(rsp) < 5:
+                raise OSError(f"Short 0xAE header at 0x{cur:08X}: {len(rsp)}B")
             echo_addr = struct.unpack_from("<I", rsp, 0)[0]
+            status = rsp[4]
             if echo_addr != cur:
                 raise OSError(f"0xAE address mismatch: asked 0x{cur:08X}, got 0x{echo_addr:08X}")
-            out.extend(rsp[4 : 4 + n])
+            if status != 0:
+                raise OSError(f"0xAE read failed at 0x{cur:08X} (kind={kind}, status={status})")
+            if len(rsp) < 5 + n:
+                raise OSError(f"Short 0xAE response at 0x{cur:08x}: {len(rsp)} < {5 + n}")
+            out.extend(rsp[5 : 5 + n])
             done += n
             if on_progress:
                 on_progress(done, length)

@@ -171,6 +171,16 @@ def run_tests():
     except TimeoutError:
         pass
 
+    class ZeroAddressAckTransport(MockBootloaderTransport):
+        def _reply(self, opcode: int, status: int = STATUS_OK, addr: int = 0, crc: int = 0, payload: bytes = b""):
+            if opcode in (OP_WRITE, OP_ERASE):
+                addr = 0
+            super()._reply(opcode, status, addr, crc, payload)
+
+    zero_ack = BootloaderClient(ZeroAddressAckTransport(), sleep_fn=lambda _: None)
+    zero_ack.erase_sector(0x6000)
+    zero_ack.write_chunk(0x6000, b"X", 1)
+
     class PermanentBusyTransport(MockBootloaderTransport):
         def write(self, data: bytes) -> None:
             if struct.unpack_from("<H", data, 2)[0] == OP_ERASE:
@@ -189,7 +199,7 @@ def run_tests():
         raise AssertionError("Expected permanent BUSY timeout")
     except TimeoutError:
         pass
-    print("[PASS] Unsafe ranges, overlapping sectors, wrong ACK and permanent BUSY rejected")
+    print("[PASS] Unsafe ranges, overlapping sectors, address/zero ACK and permanent BUSY checks")
 
     print("\nALL FLASHER TESTS PASSED")
 

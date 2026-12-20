@@ -309,6 +309,12 @@ class RumbleOscillogram:
         self.sim.w16(plen_va, len(payload))
         self.sim.w32(SP_INIT + 44, SENTINEL)
         self.sim.x = [0] * 32
+        saved_regs = (8, 9, *range(18, 28))
+        saved_values = {reg: (0xA5A50000 | reg) for reg in saved_regs}
+        for reg, value in saved_values.items():
+            self.sim.x[reg] = value
+        for reg, off in ((8, 40), (9, 36), (18, 32), (19, 28), (20, 24)):
+            self.sim.w32(SP_INIT + off, saved_values[reg])
         self.sim.x[2] = SP_INIT
         self.sim.x[3] = GP_INIT
         self.sim.x[8] = pdata_va
@@ -317,6 +323,7 @@ class RumbleOscillogram:
         hit = self.sim.run_until(0x000126FC, {0x00012728, SENTINEL})
         if hit == SENTINEL:
             assert self.sim.x[10] == 0 and self.sim.x[2] == SP_INIT + 48
+            assert {reg: self.sim.x[reg] for reg in saved_regs} == saved_values
         self.events.append((len(self.samples), self.t_ms, label or f"id={rpt_id} len={len(payload)}"))
         return hit
 

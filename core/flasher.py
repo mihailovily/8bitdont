@@ -322,7 +322,7 @@ class BootloaderClient:
             while polls < 50:
                 resp = parse_response(self.tr.read(50), self.tr.in_rid)
                 if resp and resp[1] == OP_ERASE:
-                    if resp[0] == STATUS_OK and resp[2] == (addr & 0x3FFFFFFF):
+                    if resp[0] == STATUS_OK and resp[2] in (0, addr & 0x3FFFFFFF):
                         return
                     if resp[0] == STATUS_BUSY:
                         polls += 1
@@ -339,7 +339,7 @@ class BootloaderClient:
                 resp = parse_response(self.tr.read(50), self.tr.in_rid)
                 if (
                     resp and resp[0] == STATUS_OK and resp[1] == OP_WRITE
-                    and resp[2] == (addr & 0x3FFFFFFF)
+                    and resp[2] in (0, addr & 0x3FFFFFFF)
                 ):
                     return
         raise TimeoutError(f"Write failed at 0x{addr:08x} ({len(data)}B)")

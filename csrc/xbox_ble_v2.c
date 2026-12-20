@@ -43,6 +43,8 @@ typedef struct {
     uint8_t  pad;
 } V2State;
 
+_Static_assert(sizeof(V2State) == 40, "V2State must be 40 bytes");
+
 __attribute__((section(".ram_state"), used))
 V2State g_v2 = {
     .cfg = {
@@ -167,17 +169,17 @@ static void sync_paddles_to_ram(void) {
 }
 
 __attribute__((section(".tail_text"), noinline))
-static uint8_t cfg_save(void) {
+static uint8_t cfg_save(ConfigV1 *c) {
     uint8_t page[256];
-    g_v2.cfg.magic   = CFG_MAGIC;
-    g_v2.cfg.version = CFG_VERSION;
-    g_v2.cfg.size    = sizeof(ConfigV1);
-    g_v2.cfg.crc16   = CALL_CRC16(&g_v2.cfg, sizeof(ConfigV1) - 2u);
+    c->magic   = CFG_MAGIC;
+    c->version = CFG_VERSION;
+    c->size    = sizeof(ConfigV1);
+    c->crc16   = CALL_CRC16(c, sizeof(ConfigV1) - 2u);
 
     if (stock_df_read(0u, page, 256u, 0u)) {
         return 1u;
     }
-    byte_copy(page + CFG_DF_OFFSET, (const uint8_t *)&g_v2.cfg, sizeof(ConfigV1));
+    byte_copy(page + CFG_DF_OFFSET, (const uint8_t *)c, sizeof(ConfigV1));
 
     uint16_t page_crc = CALL_CRC16(page, 254u);
     page[254] = (uint8_t)page_crc;
@@ -194,14 +196,11 @@ void v2_boot_init(void) {
     stock_load_bd_addr((uint8_t *)RAM_BD_ADDR);
 
     ConfigV1 tmp;
-    stock_df_read(CFG_DF_OFFSET, &tmp, sizeof(ConfigV1), 0u);
-    if (cfg_validate(&tmp)) {
+    if (stock_df_read(CFG_DF_OFFSET, &tmp, sizeof(ConfigV1), 0u) == 0u && cfg_validate(&tmp)) {
         byte_copy((volatile uint8_t *)&g_v2.cfg, (const uint8_t *)&tmp, sizeof(ConfigV1));
     } else {
         cfg_set_defaults(&g_v2.cfg);
     }
-
-    sync_paddles_to_ram();
 
     uint8_t prof = g_v2.cfg.ble_profile;
     g_v2.active_profile = prof;
@@ -235,6 +234,7 @@ void v2_boot_init(void) {
 
 __attribute__((section(".tail_text"), used))
 void v2_hidemu_name_hook(uint32_t param, uint32_t len, const void *val) {
+    sync_paddles_to_ram();
     if (g_v2.active_profile == PROFILE_DINPUT) {
         stock_ggs_set_param(param, len, val);
     } else {
@@ -255,12 +255,13 @@ void v2_switch_profile_reboot(uint8_t prof) {
     if (prof > PROFILE_0B22 || prof == g_v2.active_profile) {
         return;
     }
-    uint8_t old_prof = g_v2.cfg.ble_profile;
-    g_v2.cfg.ble_profile = prof;
-    if (cfg_save()) {
-        g_v2.cfg.ble_profile = old_prof;
+    ConfigV1 tmp;
+    byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_v2.cfg, sizeof(ConfigV1));
+    tmp.ble_profile = prof;
+    if (cfg_save(&tmp)) {
         return;
     }
+    g_v2.cfg.ble_profile = prof;
     CALL_SYS_RESET();
 }
 
@@ -368,23 +369,31 @@ void usb_custom_cmd(const uint8_t *buf) {
         byte_copy((volatile uint8_t *)&tmp, buf + 2u, sizeof(ConfigV1));
         if (!cfg_validate(&tmp)) {
             rsp[0] = 1u;
+        } else if (cfg_save(&tmp)) {
+            rsp[0] = 2u;
         } else {
             byte_copy((volatile uint8_t *)&g_v2.cfg, (const uint8_t *)&tmp, sizeof(ConfigV1));
             for (uint32_t i = 0; i < 4u; i++) {
                 RAM_REMAP_BASE[i] = g_v2.cfg.paddles[i];
             }
-            rsp[0] = cfg_save() ? 2u : 0u;
+            rsp[0] = 0u;
         }
         stock_send_vendor_rsp(0xA2u, rsp, 1u);
         return;
     }
 
     if (cmd == 0xA3u) {
-        cfg_set_defaults(&g_v2.cfg);
-        for (uint32_t i = 0; i < 4u; i++) {
-            RAM_REMAP_BASE[i] = 0u;
+        ConfigV1 tmp;
+        cfg_set_defaults(&tmp);
+        if (cfg_save(&tmp)) {
+            rsp[0] = 2u;
+        } else {
+            byte_copy((volatile uint8_t *)&g_v2.cfg, (const uint8_t *)&tmp, sizeof(ConfigV1));
+            for (uint32_t i = 0; i < 4u; i++) {
+                RAM_REMAP_BASE[i] = 0u;
+            }
+            rsp[0] = 0u;
         }
-        rsp[0] = cfg_save() ? 2u : 0u;
         stock_send_vendor_rsp(0xA3u, rsp, 1u);
         return;
     }
@@ -404,20 +413,22 @@ void usb_custom_cmd(const uint8_t *buf) {
                       | ((uint32_t)buf[5] << 24);
         uint32_t n = buf[6];
         uint8_t kind = buf[7];
-        if (n > 56u) n = 56u;
+        if (n > 55u) n = 55u;
         rsp[0] = buf[2];
         rsp[1] = buf[3];
         rsp[2] = buf[4];
         rsp[3] = buf[5];
-        if (kind == 1u) {
-            if (stock_df_read(addr, rsp + 4u, n, 0u)) {
-                stock_send_vendor_rsp(0xAEu, rsp, 4u);
-                return;
-            }
+        if (kind == 0u) {
+            byte_copy(rsp + 5u, (const uint8_t *)addr, n);
+            rsp[4] = 0u;
+            stock_send_vendor_rsp(0xAEu, rsp, 5u + n);
+        } else if (kind == 1u && stock_df_read(addr, rsp + 5u, n, 0u) == 0u) {
+            rsp[4] = 0u;
+            stock_send_vendor_rsp(0xAEu, rsp, 5u + n);
         } else {
-            byte_copy(rsp + 4u, (const uint8_t *)addr, n);
+            rsp[4] = 1u;
+            stock_send_vendor_rsp(0xAEu, rsp, 5u);
         }
-        stock_send_vendor_rsp(0xAEu, rsp, 4u + n);
     }
 }
 
@@ -490,6 +501,7 @@ void build_input_report_v2(uint32_t btns, uint32_t sticks_8b, uint32_t trig_8b) 
         if (tgt != 0xFFu && tgt != g_v2.active_profile) {
             if (g_v2.hotkey_target == tgt) {
                 if (++g_v2.hotkey_ticks >= 120u) {
+                    g_v2.hotkey_ticks = 0u;
                     v2_switch_profile_reboot(tgt);
                 }
             } else {

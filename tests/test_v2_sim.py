@@ -370,7 +370,12 @@ def run_all():
         assert not env.reset_called
     env.call_input(0x0C01 | 0x1000)
     assert not env.reset_called and env.dataflash[32 + 4] == 0
+    env.call_input(0x0C01 | 0x1000)
+    assert not env.reset_called and env.sim.r8(0x20003A3C + 37) == 1
     env.df_read_ret = 0
+    for _ in range(118):
+        env.call_input(0x0C01 | 0x1000)
+        assert not env.reset_called
     env.call_input(0x0C01 | 0x1000)
     assert env.reset_called
     assert env.dataflash[32 + 4] == 1
@@ -378,13 +383,17 @@ def run_all():
 
     # 7. USB 0xAE memory dump (Flash & DataFlash) + 0xA3 factory reset + 0xA4 reboot
     r_flash = env.send_usb(0xAE, struct.pack("<IBB", 0x0003783C, 19, 0))
-    assert r_flash[0][0] == 0xAE and r_flash[0][1][4:] == b"8BitDo Ultimate 3C+"
+    assert r_flash[0][0] == 0xAE and r_flash[0][1][4] == 0
+    assert r_flash[0][1][5:] == b"8BitDo Ultimate 3C+"
     r_df = env.send_usb(0xAE, struct.pack("<IBB", 0, 16, 1))
-    assert r_df[0][0] == 0xAE and r_df[0][1][4:] == bytes(range(16))
+    assert r_df[0][0] == 0xAE and r_df[0][1][4] == 0
+    assert r_df[0][1][5:] == bytes(range(16))
     env.df_read_ret = 1
     r_df_err = env.send_usb(0xAE, struct.pack("<IBB", 0, 16, 1))
-    assert r_df_err == [(0xAE, bytes(4))]
+    assert r_df_err == [(0xAE, bytes(4) + b"\x01")]
     env.df_read_ret = 0
+    r_bad_kind = env.send_usb(0xAE, struct.pack("<IBB", 0, 16, 2))
+    assert r_bad_kind == [(0xAE, bytes(4) + b"\x01")]
     assert env.send_usb(0xA3) == [(0xA3, b"\x00")]
     assert env.dataflash[32 + 4] == 2
     env.reset_called = False

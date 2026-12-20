@@ -69,7 +69,7 @@ The Python client deliberately adds checks that are not supplied by the image he
 - erase ranges must stay within the half-open interval `[0x6000, 0x3A000)`;
 - section bases must be 4096-byte aligned and payload lengths must match the actual data;
 - sections whose erase sectors overlap are rejected before any HID write;
-- WRITE/ERASE success responses must echo the expected masked address;
+- WRITE/ERASE success responses may echo either zero or the expected masked address; other nonzero addresses are rejected;
 - ERASE has a bounded poll/retry budget even if the device returns `STATUS_BUSY` forever;
 - every rewritten sector is CRC-verified before `OP_FINISH` unless verification was explicitly disabled;
 - a short HID write is an error, not a successful command.
@@ -92,19 +92,12 @@ The stock updater's handling of `BUSY` and the Python client's finite timeout ar
 
 Incoming packets on `if1` (`OUT Report ID 0x81`) are checked for `buf[0] == 0x00`; `buf[1]` is the command ID. Responses are sent via `send_vendor_rsp(cmd, data, len)` at `0x000144B8` (`[0]=0x02, [1]=0x00, [2]=cmd, [3..63]=payload`).
 
-| Cmd (`buf[1]`) | Action                                                                                                                    |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `0x1F`         | Replies with `0x20` + 6-byte `BD_ADDR` from `0x200097C0`                                                            |
-| `0x21`         | If `buf[2] == 0`, replies with `0x22` + 10 bytes (firmware metadata/version)                                          |
-| `0x36`         | Factory / calibration subcommands (`buf[2] = 0..8`)                                                                     |
-| `0x50`         | Posts TMOS event `0x4000` to task `[0x200097C7]` - software entry into BOOT mode (see below)                          |
-| `0x51..0x59`   | Jump table (`0x00037C6C`): includes 4-ch rumble test (`0x00014634` -> `set_rumble_4ch`) and mode control (`0x57`) |
-| `0x77`         | Ping: echoes `0x77` with 0-byte payload                                                                                 |
-| `0xA0..0xAF`   | Unused in stock (dropped at `0x00014594`); MultiV2 implements only the subset documented below                         |
-
 | Cmd (`buf[1]`) | Address | Action |
 | --- | --- | --- |
+| `0x1F` | — | Replies with `0x20` + 6-byte `BD_ADDR` from `0x200097C0` |
+| `0x21` | — | If `buf[2] == 0`, replies with `0x22` + 10 bytes of firmware metadata/version |
 | `0x36` | `0x000147D8..0x0001498B` | Factory calibration & self-test (`buf[2] = 1..8`, jump table at `0x00037C90`; accesses DataFlash block `0x200..0x5FF` + CRC `0x20000D1A` + LED presets) |
+| `0x50` | — | Posts TMOS event `0x4000` to task `[0x200097C7]` — software entry into BOOT mode |
 | `0x51` | `0x000145A2` | Read factory info / calibration (`0x13808`, `0x156A6`), replies 10 B |
 | `0x52` | `0x00014562` | No-op (`ret`) |
 | `0x53` | `0x00014696` | Write `NV ID 26` + reply 10 B |
@@ -114,6 +107,8 @@ Incoming packets on `if1` (`OUT Report ID 0x81`) are checked for `buf[0] == 0x00
 | `0x57` | `0x000145D0` | Runtime / test mode switch (`buf[2] < 7`) |
 | `0x58` | `0x00014634` | 4-ch rumble test (`set_rumble_4ch`, 600 s) |
 | `0x59` | `0x0001471E` | Read / write / reset `NV ID 32` + LED preset |
+| `0x77` | — | Ping: echoes `0x77` with a zero-byte payload |
+| `0xA0..0xAF` | — | Unused in stock; MultiV2 implements only the subset documented below |
 
 ### MultiV2 Custom Vendor Commands
 
@@ -124,7 +119,7 @@ Incoming packets on `if1` (`OUT Report ID 0x81`) are checked for `buf[0] == 0x00
 | `0xA2` | Validate and persist `ConfigV1`; status `0=OK`, `1=bad config`, `2=DataFlash error` |
 | `0xA3` | Reset `ConfigV1` to defaults and persist it |
 | `0xA4` | Reply, then reset the MCU |
-| `0xAE` | Read `{u32 addr, u8 len <= 56, u8 kind}`; `kind=0` address space, `kind=1` DataFlash. Response starts with the echoed address. A DataFlash error returns only that 4-byte address, which the host rejects as a short read. |
+| `0xAE` | Read `{u32 addr, u8 len <= 55, u8 kind}`; `kind=0` address space, `kind=1` DataFlash. Response is `{u32 echoed_addr, u8 status, data...}`. Nonzero status reports DataFlash failure or an invalid kind. |
 
 `ConfigV1` occupies DataFlash bytes `32..67`. Its CRC-16 is the stock `0x20000D1A` algorithm over bytes `0..33`; saving the config also recalculates the page CRC at `254..255` and preserves stock bytes `0..31`.
 
@@ -158,9 +153,9 @@ JSON keys match the field names. `rumble_gain`, `deadzone`, and `paddles` are fo
 | `0xA2` | Exactly 36 ConfigV1 bytes | One status byte: `0=OK`, `1=validation/CRC`, `2=DataFlash` |
 | `0xA3` | None | One status byte: `0=OK`, `2=DataFlash` |
 | `0xA4` | None | One zero status byte, followed by MCU reset |
-| `0xAE` | Six bytes `<IBB`: address, length, kind | Four-byte echoed address plus `length` data bytes; DataFlash failure returns only the address |
+| `0xAE` | Six bytes `<IBB`: address, length, kind | Four-byte echoed address, one zero status byte, then `length` data bytes |
 
-For `0xAE`, `kind=0` reads the MCU address space and `kind=1` reads DataFlash. The host requests at most 56 data bytes per exchange, validates the echoed address, and rejects any response shorter than `4+length`. Callers must request only valid mapped addresses; arbitrary address reads are a service/debug facility, not a memory-safety boundary.
+For `0xAE`, `kind=0` reads the MCU address space and `kind=1` reads DataFlash. The host requests at most 55 data bytes per exchange, validates the echoed address and explicit status, and rejects a successful response shorter than `5+length`. Error responses contain the address and nonzero status without data, so fixed 64-byte HID reports cannot disguise an error as zero-filled data. Other `kind` values return an error rather than dereferencing an address. Callers must request only valid mapped addresses; arbitrary address reads are a service/debug facility, not a memory-safety boundary.
 
 `0xA5..0xAD` and `0xAF` currently have no MultiV2 handler. Do not infer success from a missing response. The host also validates nonempty status responses and minimum lengths for BD_ADDR and info replies.
 

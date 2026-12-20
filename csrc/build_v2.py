@@ -65,6 +65,7 @@ def main():
             "-fno-common",
             "-fno-pic",
             "-fno-pie",
+            "-fno-jump-tables",
             "-mno-relax",
             "-ffunction-sections",
             "-fdata-sections",
