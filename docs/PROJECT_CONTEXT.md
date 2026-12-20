@@ -128,7 +128,7 @@ The linker script is the source of truth: [`csrc/link_v2.ld`](../csrc/link_v2.ld
 | `HOOK_NAME` | `0x00012A72`, 4 B | 4/4 B |
 | `HOOK_RUMBLE` | `0x000126FC`, 44 B | 32/44 B |
 | `HOOK_USB` | `0x00014590`, 18 B | 10/18 B |
-| `TAIL` | `0x0003922C`, 3536 B | **3502/3536 B; 34 B free** |
+| `TAIL` | `0x0003922C`, 3536 B | **3504/3536 B; 32 B free** |
 | `INPUT_SLOT` | `0x200037FE..0x20003A3C`, 574 B | 8-byte far trampoline; 574 B reserved |
 | `RAM_STATE` | `0x20003A3C..0x20003A64`, 40 B | **40/40 B**, `g_v2` |
 
@@ -137,7 +137,7 @@ Additional runtime-only storage inside the replaced input-builder slot:
 - `0x20003808..0x200038CE`: 198-byte `0B13` Report Map assembled in RAM from the common prefix and vibration suffix of the `0B22` descriptor.
 - `0x200037FE`: an eight-byte trampoline to `build_input_report_v2` in flash.
 
-Only 34 bytes remain in the current flash tail. New features must include a memory budget and may require reclamation, a different storage design, or a separately validated larger image. Do not silently extend the image and assume bootloader compatibility.
+Only 32 bytes remain in the current flash tail. New features must include a memory budget and may require reclamation, a different storage design, or a separately validated larger image. Do not silently extend the image and assume bootloader compatibility.
 
 ### Fixed v1 patch slots
 
@@ -238,11 +238,10 @@ These are regression-test requirements, not merely historical notes.
 
 ## 11. Current limitations and open questions
 
-- HID tests must continue to grow from bit totals toward full usage/order semantics and golden descriptors.
 - The simulator is not a complete CH585 IRQ/CSR/concurrency model.
 - Config persistence still needs explicit failure, power-loss, and wear analysis; a failed USB write must not leave misleading runtime state.
-- Multiple attached devices need an explicit selection policy in the user-facing tools.
+- Multiple-device selection still needs validation on physical hardware.
 - Alternative entries into replaced highcode and real interrupt interactions require continued static review and hardware tests.
-- The 34-byte flash-tail margin is an architectural constraint, not a promise that all roadmap items fit.
+- The 32-byte flash-tail margin is an architectural constraint, not a promise that all roadmap items fit.
 
 The immediate priority is therefore controlled hardware validation, not adding a larger feature surface. See [ROADMAP.md](ROADMAP.md).

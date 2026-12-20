@@ -16,6 +16,16 @@ A green simulator run cannot substitute for the second track.
 
 Run commands from the repository root.
 
+### Browser WebHID helper
+
+The repository root contains the single `flash.html` WebHID flasher and ConfigV1 editor. WebHID requires an HTTP origin in Chrome/Edge rather than opening the file through `file://`:
+
+```bash
+python -m http.server 8000
+```
+
+Then open <http://localhost:8000/flash.html>. Stop the local server with `Ctrl+C` when finished. Browser support and physical-device behavior still belong to the hardware validation track.
+
 ## 2. Automated test suites
 
 ```bash
@@ -52,17 +62,18 @@ When adding functionality, add the failure case in the same change. A successful
 
 ## 3. Rebuild and source-to-blob reproducibility
 
-Rebuild both variants:
+Rebuild all blob variants:
 
 ```bash
 python csrc/build.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 python csrc/build_v2.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
+python csrc/build_dumper.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 ```
 
 The current MultiV2 build is expected to report:
 
 ```text
-TAIL:       3502/3536 B (34 B free)
+TAIL:       3504/3536 B (32 B free)
 RAM_STATE:  40/40 B @ 0x20003A3C
 INPUT_SLOT: 8/574 B @ 0x200037FE
 ```
@@ -70,7 +81,7 @@ INPUT_SLOT: 8/574 B @ 0x200037FE
 Compiler version and flags can change the bytes. For a reproducibility check, start from a clean tree, rebuild with the recorded toolchain, and inspect any diff:
 
 ```bash
-git diff --exit-code -- patches/ble_blobs.json patches/ble_v2_blob.json
+python verify.py --check-blobs -q
 ```
 
 A nonzero result means that source/toolchain and the supplied blob must be reconciled; it must not be ignored merely because the old simulator tests still pass. The stronger acceptance criterion is:
@@ -87,6 +98,7 @@ Then run the simulator against that resulting blob.
 python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p 0b13
 python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p 0b22
 python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p v2
+python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p dumper
 ```
 
 The patcher must successfully complete:
@@ -186,7 +198,6 @@ Attach logs rather than paraphrasing them when diagnosing bootloader or HID fail
 
 ## 9. Known verification gaps
 
-- HID descriptor tests still need complete usage/page/order/padding semantics, not only bit totals and golden report lengths.
 - The RV32 simulator does not model the complete CSR/IRQ/concurrency environment.
 - Real DataFlash power loss, failed-write recovery, and wear remain unverified.
 - HID disconnect/reconnect and multiple-device selection need physical tests.

@@ -33,7 +33,7 @@ The stages below are ordered so all host-verifiable work finishes cleanly before
 
 ## Stage 1 — Verification, Core Finalization & Day-1 Safety Prep
 
-*Status: **In progress** (fully actionable before hardware arrives).*
+*Status: **Done** on host/simulator. All five work items and exit criteria are complete, including the stock-size `0xAE` dumper, `--check-blobs`, and explicit device selection. Physical validation remains in Stage 3.*
 
 ### Goals
 
@@ -129,7 +129,7 @@ The stages below are ordered so all host-verifiable work finishes cleanly before
 
 *Status: **Proposed** (gated on Stage 3 bootloader proof).*
 
-Because MultiV2 currently uses `3522/3536 B` of the 52-sector `TAIL` (**14 B free**), any new firmware feature in this stage requires expanding the image beyond 52 sectors (e.g., 53–54+ sectors; >200 KB of free flash remains on CH585) once Stage 3 confirms the bootloader's upper bound.
+Because MultiV2 currently uses `3504/3536 B` of the 52-sector `TAIL` (**32 B free**), any new firmware feature in this stage requires expanding the image beyond 52 sectors (e.g., 53–54+ sectors; >200 KB of free flash remains on CH585) once Stage 3 confirms the bootloader's upper bound.
 
 ### Planned features
 
@@ -195,7 +195,6 @@ Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`).
 
 ## Next actions (in order)
 
-1. **Stage 1:** add semantic HID descriptor golden tests, source-to-blob parity in `verify.py`, explicit device selection in `core/`, and the stock-size `0xAE` dumper image.
-2. **Stage 2:** build the thin PySide6 GUI over `core/` and verify Flasher, Configurator, and Service tabs against `RV32Sim` + `MockBootloaderTransport`.
-3. **Stage 3** (when hardware arrives): run Gates A–C, dump the real bootloader and DataFlash, and verify MultiV2 on real hosts.
-4. **Stages 4 & 5:** expand flash sectors per real bootloader limits for BLE Feature 48, macros, and live battery; then move to 2.4G adapter patches.
+1. **Stage 2:** build the thin PySide6 GUI over `core/` and verify Flasher, Configurator, and Service tabs against `RV32Sim` + `MockBootloaderTransport`.
+2. **Stage 3** (when hardware arrives): run Gates A–C, dump the real bootloader and DataFlash, and verify MultiV2 on real hosts.
+3. **Stages 4 & 5:** expand flash sectors per real bootloader limits for BLE Feature 48, macros, and live battery; then move to 2.4G adapter patches.
