@@ -357,9 +357,12 @@ def open_runtime_gamepad(
 def open_24g_adapter(
     device: str | None = None,
     trace: Callable[[str, bytes], None] | None = None,
+    allow_idle: bool = False,
 ) -> HidTransport:
-    devs = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2069]
-    chosen = select_device(devs, device, "2.4G adapter (2DC8:2069, USB if1)")
+    pids = (0x2069, 0x207D) if allow_idle else (0x2069,)
+    devs = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] in pids]
+    label = "2.4G adapter (2DC8:2069/207D, USB if1)" if allow_idle else "2.4G adapter (2DC8:2069, USB if1)"
+    chosen = select_device(devs, device, label)
     return open_transport(chosen, trace=trace)
 
 
@@ -367,7 +370,9 @@ def main():
     parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ MultiV2 USB if1 config tool")
     parser.add_argument("--device", help="Select gamepad by serial number or HID path")
     parser.add_argument("--trace", nargs="?", const="-", help="Log raw HID packets to stderr or file")
-    parser.add_argument("--via-24g", action="store_true", help="Tunnel commands to gamepad wirelessly via 2.4G adapter (2DC8:2069)")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--via-24g", action="store_true", help="Tunnel commands to gamepad wirelessly via 2.4G adapter (2DC8:2069)")
+    target.add_argument("--adapter", action="store_true", help="Talk directly to 2.4G adapter locally (2DC8:2069/207D, route=0x00)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info", help="Query MultiV2 firmware info and current ConfigV1")
     p_export = sub.add_parser("export", help="Read ConfigV1 from gamepad and save to JSON")
@@ -383,13 +388,18 @@ def main():
     p_bl = sub.add_parser("dump-boot", help="Dump 24 KB bootloader (0x0000..0x5FFF) via 0xAE")
     p_bl.add_argument("out", type=Path)
     args = parser.parse_args()
+    if args.adapter and args.cmd in ("export", "apply", "reset"):
+        raise ValueError(f"Command {args.cmd!r} is for gamepad ConfigV1; use --via-24g or direct USB")
 
     trace_fn, trace_close = make_trace_logger(args.trace)
     tr = None
     try:
         if args.via_24g:
-            tr = open_24g_adapter(args.device, trace=trace_fn)
+            tr = open_24g_adapter(args.device, trace=trace_fn, allow_idle=False)
             route = ROUTE_24G_TUNNEL
+        elif args.adapter:
+            tr = open_24g_adapter(args.device, trace=trace_fn, allow_idle=True)
+            route = ROUTE_LOCAL
         else:
             tr = open_runtime_gamepad(args.device, trace=trace_fn)
             route = ROUTE_LOCAL

@@ -13,6 +13,7 @@ BLOB_FILES = (
     ROOT / "patches" / "ble_blobs.json",
     ROOT / "patches" / "ble_v2_blob.json",
     ROOT / "patches" / "dumper_blob.json",
+    ROOT / "patches" / "ad_dumper_blob.json",
 )
 
 GREEN = "\033[32m"
@@ -97,11 +98,16 @@ def main() -> int:
         build_steps.append(("Build MultiV2 blob", [py, "csrc/build_v2.py", *gcc_args]))
         if not args.v2_only:
             build_steps.append(("Build stock 0xAE dumper", [py, "csrc/build_dumper.py", *gcc_args]))
+            build_steps.append(("Build adapter 0xAE dumper", [py, "csrc/build_ad_dumper.py", *gcc_args]))
 
     steps = list(build_steps)
     profiles = ("v2",) if args.v2_only else ("0b13", "0b22", "v2", "dumper")
     for prof in profiles:
         steps.append((f"Patch firmware ({prof})", [py, "patch_xbox_ble.py", "-i", stock_dat, "-p", prof]))
+
+    ad_dat = ROOT / "firmware" / "Ultimate_3C_Plus_Adapter_r79_V1.02.dat"
+    if not args.v2_only and ad_dat.is_file():
+        steps.append(("Patch adapter (dumper)", [py, "patch_adapter.py", "-i", str(ad_dat)]))
 
     steps.extend([
         ("Test v1 simulator & oscillograms", [py, "tests/test_patch_sim.py", *q_args]),
@@ -109,6 +115,8 @@ def main() -> int:
         ("Test HID bootloader flasher", [py, "tests/test_flasher.py"]),
         ("Test ConfigV1 <-> MultiV2 integration", [py, "tests/test_config_proto.py"]),
     ])
+    if ad_dat.is_file():
+        steps.append(("Test adapter 0xAE dumper simulator", [py, "tests/test_adapter_sim.py"]))
 
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
