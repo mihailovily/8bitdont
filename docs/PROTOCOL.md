@@ -55,12 +55,26 @@ Reverse-engineered documentation for the bootloader HID flashing protocol, USB v
 | -------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `0xC0` | Init / handshake (`OP_INIT = 0x00C0`, `sub_402600`) | Empty payload: `chunk_len = 46` (clamped in `sub_4022C0` from `0x30`), `param_len = 48`, `addr = 0`, `crc16 = 0` | Session start / header check (`sub_403E90`); response carries up to 46 B of device info starting at response byte `18` |
 | `0xC3` | Sector CRC                                              | `u32[3] = {addr, size, 0}` (12 B)                                                                                          | Returns 16-bit CRC of existing 4 KB flash sector; if equal to `.dat` chunk CRC, sector is skipped                        |
-| `0x04` | Erase sector                                            | None (`chunk_len = 4096`)                                                                                                  | Erases 4 KB sector at `addr`; polls until `status == 0` (`status == 0x10` resets timeout)                            |
+| `0x04` | Erase sector                                            | None (`chunk_len = 4096`)                                                                                                  | Erases 4 KB sector at `addr`; the stock updater resets its timeout on `status == 0x10`                               |
 | `0x03` | Write chunk                                             | Up to 46 B raw encrypted `.dat` payload                                                                                    | Writes chunk at `addr` with `param_len = payload_len`                                                                  |
 | `0x02` | Alt write                                               | Same as `0x03` (`sub_402560`, `a5 == 0`)                                                                               | Unused by standard flash loop                                                                                              |
 | `0x07` | Finish / reboot                                         | None                                                                                                                         | Commits update and reboots device                                                                                          |
 
 The updater transmits the raw encrypted payload straight from the `.dat` file in 4096-byte sectors starting at `base_addr` (`0x6000` for CH585); decryption happens inside the bootloader.
+
+### `core/flasher.py` Safety Policy
+
+The Python client deliberately adds checks that are not supplied by the image header:
+
+- erase ranges must stay within the half-open interval `[0x6000, 0x3A000)`;
+- section bases must be 4096-byte aligned and payload lengths must match the actual data;
+- sections whose erase sectors overlap are rejected before any HID write;
+- WRITE/ERASE success responses must echo the expected masked address;
+- ERASE has a bounded poll/retry budget even if the device returns `STATUS_BUSY` forever;
+- every rewritten sector is CRC-verified before `OP_FINISH` unless verification was explicitly disabled;
+- a short HID write is an error, not a successful command.
+
+The stock updater's handling of `BUSY` and the Python client's finite timeout are intentionally different policies.
 
 ---
 
@@ -86,7 +100,7 @@ Incoming packets on `if1` (`OUT Report ID 0x81`) are checked for `buf[0] == 0x00
 | `0x50`         | Posts TMOS event `0x4000` to task `[0x200097C7]` - software entry into BOOT mode (see below)                          |
 | `0x51..0x59`   | Jump table (`0x00037C6C`): includes 4-ch rumble test (`0x00014634` -> `set_rumble_4ch`) and mode control (`0x57`) |
 | `0x77`         | Ping: echoes `0x77` with 0-byte payload                                                                                 |
-| `0xA0..0xAF`   | Unused in stock (dropped at `0x00014594`), reserved for custom config protocol<br />                                    |
+| `0xA0..0xAF`   | Unused in stock (dropped at `0x00014594`); MultiV2 implements only the subset documented below                         |
 
 | Cmd (`buf[1]`) | Address | Action |
 | --- | --- | --- |
@@ -113,6 +127,42 @@ Incoming packets on `if1` (`OUT Report ID 0x81`) are checked for `buf[0] == 0x00
 | `0xAE` | Read `{u32 addr, u8 len <= 56, u8 kind}`; `kind=0` address space, `kind=1` DataFlash. Response starts with the echoed address. A DataFlash error returns only that 4-byte address, which the host rejects as a short read. |
 
 `ConfigV1` occupies DataFlash bytes `32..67`. Its CRC-16 is the stock `0x20000D1A` algorithm over bytes `0..33`; saving the config also recalculates the page CRC at `254..255` and preserves stock bytes `0..31`.
+
+### MultiV2 ConfigV1 binary layout
+
+All multi-byte fields are little-endian. `core/config_proto.py` uses struct format `<H6B4B4B4IHH` (36 bytes).
+
+| Offset | Type | Field | Valid values / default |
+| --- | --- | --- | --- |
+| `0..1` | `u16` | `magic` | `0x4238` |
+| `2` | `u8` | `version` | `1` |
+| `3` | `u8` | `size` | `36` |
+| `4` | `u8` | `ble_profile` | `0=DInput`, `1=0B13`, `2=0B22`; default `2` |
+| `5` | `u8` | `flags` | Bit `0=INV_LY`, `1=INV_RY`, `2=SHARE_STAR`, `3=SAME_BDADDR`; default `0` |
+| `6` | `u8` | `rumble_mode` | `0=native 4ch`, `1=merge triggers to grips`, `2=off`; default `0` |
+| `7` | `u8` | `led_mode` | `0=profile blink+stock`, `1=stock`, `2=off`; default `0` |
+| `8..11` | `u8[4]` | `rumble_gain` | L, R, LT, RT; each `0..100` percent; default `100` |
+| `12..15` | `u8[4]` | `deadzone` | LS, RS, LT, RT; each `0..50` percent; default `0` |
+| `16..31` | `u32[4]` | `paddles` | Hardware masks in PR, PL, L4, R4 order; zero exposes independent P1–P4; default all zero |
+| `32..33` | `u16` | `reserved` | Zero in ConfigV1; do not reinterpret without a versioned migration |
+| `34..35` | `u16` | `crc16` | Stock CRC over bytes `0..33` |
+
+JSON keys match the field names. `rumble_gain`, `deadzone`, and `paddles` are four-element arrays; `flags` is the numeric bitmask, not an object of booleans.
+
+### MultiV2 request and response rules
+
+| Command | Request after `buf[1]` | Successful response payload after response command |
+| --- | --- | --- |
+| `0xA0` | None | Six bytes: ASCII `8B`, version, active profile, config size, feature flags |
+| `0xA1` | None | Exactly 36 ConfigV1 bytes |
+| `0xA2` | Exactly 36 ConfigV1 bytes | One status byte: `0=OK`, `1=validation/CRC`, `2=DataFlash` |
+| `0xA3` | None | One status byte: `0=OK`, `2=DataFlash` |
+| `0xA4` | None | One zero status byte, followed by MCU reset |
+| `0xAE` | Six bytes `<IBB`: address, length, kind | Four-byte echoed address plus `length` data bytes; DataFlash failure returns only the address |
+
+For `0xAE`, `kind=0` reads the MCU address space and `kind=1` reads DataFlash. The host requests at most 56 data bytes per exchange, validates the echoed address, and rejects any response shorter than `4+length`. Callers must request only valid mapped addresses; arbitrary address reads are a service/debug facility, not a memory-safety boundary.
+
+`0xA5..0xAD` and `0xAF` currently have no MultiV2 handler. Do not infer success from a missing response. The host also validates nonempty status responses and minimum lengths for BD_ADDR and info replies.
 
 
 ### Software Entry into BOOT Mode (USB `if1`, cmd `0x50`)

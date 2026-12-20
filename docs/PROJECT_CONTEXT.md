@@ -1,0 +1,248 @@
+# 8bitdont — Project Context
+
+This document is the technical handoff for the 8bitdont project. It describes the current implementation and verification boundary. It is not a claim that the firmware has passed hardware testing.
+
+See [PROTOCOL.md](PROTOCOL.md) for wire formats, [TESTING.md](TESTING.md) for verification procedures, and [ROADMAP.md](ROADMAP.md) for proposed work.
+
+## 1. Goal and target
+
+The project aims to provide an open ecosystem for the **8BitDo Ultimate 3C+**:
+
+- stock DInput, Xbox Series `045E:0B13`, and Xbox Elite Series 2 `045E:0B22` BLE profiles;
+- 16-bit TMR stick axes, 10-bit triggers, independent paddles, and four-channel vibration;
+- persistent runtime configuration without rebuilding the firmware;
+- a cross-platform Python core, CLI tools, and eventually a PySide6 GUI;
+- a separate investigation of the 2.4G adapter.
+
+Target hardware and stock image:
+
+| Item | Current value |
+| --- | --- |
+| MCU | WCH CH585 |
+| CPU | QingKe RISC-V, RV32IMAC plus Zba/Zbs and WCH XW extensions |
+| Stock firmware | `Ultimate_3C_Plus_r79_V1.02.dat` |
+| Version / revision | v1.02 / r79 |
+| Runtime USB VID:PID | `2DC8:2066` |
+| Bootloader USB VID:PID | `2DC8:2065` |
+| Application flash base | `0x00006000` |
+| Stock decrypted payload | `209920` bytes (`0x33400`) |
+| Stock `.dat` size | `209948` bytes: 28-byte header plus payload |
+| MultiV2 decrypted payload | `212992` bytes (`0x34000`, 52 sectors) |
+| MultiV2 `.dat` size | `213020` bytes |
+
+The physical controller has not yet completed the hardware validation procedure. Static reverse engineering and the local RV32 simulator are the present evidence base.
+
+## 2. Repository map
+
+| Path | Responsibility |
+| --- | --- |
+| `r79_tool.py` | r79 decryption/encryption, payload-length validation, and additive checksums |
+| `patch_xbox_ble.py` | Stock identification, signature checks, patch application, output generation, and round-trip verification |
+| `csrc/` | Freestanding C and RISC-V assembly hooks, linker scripts, and blob builders |
+| `patches/` | Precompiled v1 and MultiV2 sections consumed by the patcher |
+| `core/flasher.py` | HID bootloader transport, safe range validation, incremental writes, and post-write CRC verification |
+| `core/config_proto.py` | ConfigV1 serialization, JSON import/export, and MultiV2 USB vendor client |
+| `tests/` | RV32 simulator, stock differential tests, protocol integration, rumble timelines, and failure-path tests |
+| `tools/` | Reverse-engineering helpers; these are not required for normal patching |
+| `firmware/` | Local stock and generated images; ignored by Git |
+
+No proprietary firmware is intentionally distributed by the repository.
+
+## 3. Build and runtime data flow
+
+### Image pipeline
+
+```text
+stock .dat
+  -> validate header and payload length
+  -> r79 decrypt
+  -> verify CS1/CS2 and stock binary signatures
+  -> apply v1 or MultiV2 precompiled sections
+  -> recalculate CS1/CS2
+  -> update payload length and r79 encrypt
+  -> decrypt the generated file and compare it byte-for-byte
+  -> HID bootloader client
+```
+
+The patcher accepts only the identified gamepad image layout. The flasher independently validates the erase ranges; a matching PID alone is not a safety check.
+
+### MultiV2 boot pipeline
+
+```text
+main boot hook
+  -> stock BD_ADDR loader
+  -> read and validate ConfigV1, or use defaults
+  -> synchronize paddle remap slots
+  -> select DInput / 0B13 / 0B22 identity
+  -> patch BLE report lengths and Report Map for Xbox profiles
+
+HidEmu name hook
+  -> preserve stock DInput name, or install Xbox advertising/scan/GAP name
+  -> apply the configured LED behavior
+```
+
+### Runtime paths
+
+- BLE input reports pass through the replacement input builder.
+- Xbox Output Report `0x03` and stock DInput vibration Report `0x05` pass through the MultiV2 rumble handler and return through the **stock epilogue**.
+- USB vendor commands `0xA0..0xA4` and `0xAE` provide configuration and memory-read services.
+- Profile hotkeys save the selected profile and reset only after a successful DataFlash save.
+
+Changing the persisted `ble_profile` does not change the already initialized `active_profile`; a reboot is required to rebuild the BLE identity, name, Report Map, and address. Deadzones, inversion, rumble settings, and paddle slots can affect the running session without reflashing.
+
+## 4. Firmware variants
+
+| Variant | Profiles | Payload | Configuration | Intended role |
+| --- | --- | --- | --- | --- |
+| v1 `0b13` | Fixed Xbox Series | Stock size `0x33400` | Compile-time profile | Smaller first hardware experiment |
+| v1 `0b22` | Fixed Xbox Elite 2 | Stock size `0x33400` | Compile-time profile | Smaller fixed-profile alternative |
+| MultiV2 | DInput / `0B13` / `0B22` | Extended `0x34000` | Persistent ConfigV1 plus USB commands | Main experimental multi-profile image |
+
+The extended MultiV2 image occupies the same final erase sector that the stock image already causes the bootloader to erase. This is a reasoned layout decision, **not proof** that the real bootloader accepts the larger payload. That acceptance remains a hardware gate.
+
+## 5. Stock image and checksum model
+
+Important stock mappings:
+
+| File range | Runtime region |
+| --- | --- |
+| `0x00004..0x092FC` | SRAM `.highcode`, `0x20000000..0x200092F8` |
+| `0x092FC..0x32C04` | Flash XIP text/rodata, mapped with `VA = 0x6000 + file offset` |
+| `0x32C04..0x33228` | SRAM `.data`, `0x200092F8..0x2000991C` |
+
+The image stores `img_end` at file offset `0x14`:
+
+- CS1 is the additive 32-bit byte sum of `bin[:img_end]`, stored at `img_end`.
+- CS2 is the additive 32-bit byte sum of `bin[:-4]`, stored in the final four bytes.
+- r79 encryption operates on complete 512-byte blocks; incomplete input is rejected rather than silently truncated.
+
+The authoritative address calculations live in the patcher and builders. Do not introduce a second, manually maintained address conversion without a regression test.
+
+## 6. Current MultiV2 memory layout
+
+The linker script is the source of truth: [`csrc/link_v2.ld`](../csrc/link_v2.ld).
+
+| Region | Address / size | Current use |
+| --- | --- | --- |
+| `HOOK_BOOT` | `0x00013666`, 6 B | 6/6 B |
+| `HOOK_NAME` | `0x00012A72`, 4 B | 4/4 B |
+| `HOOK_RUMBLE` | `0x000126FC`, 44 B | 32/44 B |
+| `HOOK_USB` | `0x00014590`, 18 B | 10/18 B |
+| `TAIL` | `0x0003922C`, 3536 B | **3502/3536 B; 34 B free** |
+| `INPUT_SLOT` | `0x200037FE..0x20003A3C`, 574 B | 8-byte far trampoline; 574 B reserved |
+| `RAM_STATE` | `0x20003A3C..0x20003A64`, 40 B | **40/40 B**, `g_v2` |
+
+Additional runtime-only storage inside the replaced input-builder slot:
+
+- `0x20003808..0x200038CE`: 198-byte `0B13` Report Map assembled in RAM from the common prefix and vibration suffix of the `0B22` descriptor.
+- `0x200037FE`: an eight-byte trampoline to `build_input_report_v2` in flash.
+
+Only 34 bytes remain in the current flash tail. New features must include a memory budget and may require reclamation, a different storage design, or a separately validated larger image. Do not silently extend the image and assume bootloader compatibility.
+
+### Fixed v1 patch slots
+
+The stock-size v1 variants use the following r79 v1.02 locations:
+
+| File offset | Runtime address | Purpose |
+| --- | --- | --- |
+| `0x33080` | `0x20009774` | Seven-byte BLE PnP ID |
+| `0x330AC` | `0x200097A0` | GATT Output Report Reference ID, `0x05 -> 0x03` |
+| `0x0C6FC` | `0x000126FC` | Rumble callback hook, 44-byte slot |
+| `0x3322C` | `0x0003922C` | Report Map and rumble handler in the 464-byte stock tail |
+| `0x003802` | `0x200037FE` | Replacement input builder in the original 614-byte slot |
+| `0x0024AE`, `0x0024CE`, `0x00251E` | `0x200024AA`, `0x200024CA`, `0x2000251A` | BLE dedup/notify lengths |
+
+### Key r79 v1.02 runtime addresses
+
+These addresses are revision-specific signatures, not a portable CH585 API:
+
+| Address | Meaning |
+| --- | --- |
+| `0x200003F2` | `SYS_ResetExecute` |
+| `0x2000098C` | Stock hardware `memcpy` wrapper |
+| `0x20000D1A` | Stock page/config CRC-16 helper |
+| `0x200036F0..0x20003744` | Stock hardware paddle-remap reader |
+| `0x200037FE` | Original BLE input-builder entry, replaced by MultiV2 trampoline |
+| `0x20009584` | GATT Report Map pointer |
+| `0x20009774` | Seven-byte BLE PnP ID |
+| `0x200097A0` | GATT Output Report Reference ID |
+| `0x200097B0` | GATT Report Map length (`u16`) |
+| `0x200097C0` | Six-byte BD_ADDR |
+| `0x20009AF8` / `0x20009AFC` | Raw 16-bit right/left stick pairs |
+| `0x2000DC1C..0x2000DC28` | Four `u32` hardware paddle-remap slots |
+| `0x2000DC2C` | BLE input-report output buffer |
+
+MultiV2 does not place state at `0x20003748`: that area contains live stock instructions.
+
+## 7. Configuration and persistence
+
+`ConfigV1` is a naturally aligned 36-byte structure stored at DataFlash bytes `32..67`:
+
+- protocol magic, version, and size;
+- BLE profile and behavior flags;
+- rumble mode, LED mode, four rumble gains, and four deadzones;
+- four hardware paddle masks;
+- reserved field and CRC-16.
+
+Saving a configuration performs a read-modify-write of the entire 256-byte page:
+
+1. Read the page; abort on error.
+2. Replace only the ConfigV1 bytes.
+3. Recalculate the page CRC at bytes `254..255`.
+4. Erase the page; abort on error.
+5. Write the complete page and return the driver status.
+
+Stock bytes `0..31` and the factory calibration block at `0x200..0x5FF` must remain intact. DataFlash atomicity, power-loss behavior, and flash-wear strategy remain open engineering topics.
+
+See [PROTOCOL.md](PROTOCOL.md#multiv2-configv1-binary-layout) for the exact byte layout.
+
+## 8. Safety and compatibility invariants
+
+These invariants must survive future changes:
+
+1. **The bootloader region is never patched or erased.** The host flasher currently permits application erase ranges only within `[0x6000, 0x3A000)`.
+2. **Stock service functionality is preserved.** Factory commands and calibration storage are not treated as free space.
+3. **ABI rules are mandatory.** Hooks must preserve stack and callee-saved registers and return through the correct stock continuation or epilogue.
+4. **Patched RAM must be owned by the patch.** A gap between functions is not automatically unused data space.
+5. **DataFlash read-modify-write preserves unrelated bytes and checksums.** Errors must not turn uninitialized stack data into a new page or a USB response.
+6. **The generated blob must match the current C/ASM.** A simulator running an old blob says nothing about a newer source tree.
+7. **Stock comparisons are independent oracles.** DInput parity is checked against the original stock machine code, not only against constants copied from the replacement implementation.
+8. **Simulation is not hardware certification.** Real bootloader, BLE host, USB, radio, timing, and interrupt behavior require separate validation.
+
+## 9. Lessons from the MultiV2 review
+
+Three issues illustrate why the invariants matter:
+
+- The v2 rumble hook originally returned after restoring only `ra` and `sp`, leaving callee-saved registers altered. It now jumps to the stock epilogue at `0x0001276E`.
+- `g_v2` originally occupied `0x20003748`, which was live stock highcode rather than a dead BCD function. It now occupies the reserved 40-byte region at `0x20003A3C`.
+- The DInput branch reused the Xbox hat mapping and converted several simultaneous/opposite D-pad states to neutral. It now uses the stock-derived mapping and is compared with the stock machine code for all 16 hat nibbles and every individual button bit.
+
+These are regression-test requirements, not merely historical notes.
+
+## 10. Verification status
+
+| Capability | Implemented | Simulator-checked | Hardware-verified |
+| --- | --- | --- | --- |
+| r79 round-trip and CS1/CS2 | Yes | Yes, stock/adapter/MultiV2 files | Not applicable to MCU execution |
+| Fixed v1 profiles | Yes | Yes | No |
+| MultiV2 profiles and ConfigV1 | Yes | Yes | No |
+| Stock DInput parity at default transforms | Yes | Yes, differential vectors | No |
+| Four-channel rumble timelines | Yes | Yes, including PWM interception | No |
+| Flasher failure handling | Yes | Yes, mock transport | No |
+| 52-sector real bootloader acceptance | Yes as an image format | Self-consistent mock only | **No** |
+| Windows/Linux/iOS/macOS interoperability | Intended | Descriptor/report checks only | **No** |
+| PySide6 GUI | No | No | No |
+| BLE Feature 48 configuration | No | No | No |
+| Macros | No | No | No |
+| 2.4G adapter patch | No | No | No |
+
+## 11. Current limitations and open questions
+
+- HID tests must continue to grow from bit totals toward full usage/order semantics and golden descriptors.
+- The simulator is not a complete CH585 IRQ/CSR/concurrency model.
+- Config persistence still needs explicit failure, power-loss, and wear analysis; a failed USB write must not leave misleading runtime state.
+- Multiple attached devices need an explicit selection policy in the user-facing tools.
+- Alternative entries into replaced highcode and real interrupt interactions require continued static review and hardware tests.
+- The 34-byte flash-tail margin is an architectural constraint, not a promise that all roadmap items fit.
+
+The immediate priority is therefore controlled hardware validation, not adding a larger feature surface. See [ROADMAP.md](ROADMAP.md).
