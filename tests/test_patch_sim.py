@@ -32,6 +32,8 @@ class RV32Sim:
         self.reset_ram()
         self.x = [0] * 32
         self.pc = 0
+        self.allowed_writes: list[tuple[int, int]] | None = None
+        self.min_sp = SP_INIT
 
     def reset_ram(self):
         self.ram[:] = b"\x00" * RAM_SIZE
@@ -49,6 +51,12 @@ class RV32Sim:
 
     def write_bytes(self, va: int, data: bytes):
         if RAM_BASE <= va and va + len(data) <= RAM_BASE + RAM_SIZE:
+            if self.allowed_writes is not None:
+                end = va + len(data)
+                if not any(lo <= va and end <= hi for lo, hi in self.allowed_writes):
+                    raise AssertionError(
+                        f"Unauthorized RAM write @ 0x{va:08x}..0x{end:08x} (PC=0x{self.pc:08x})"
+                    )
             o = va - RAM_BASE
             self.ram[o : o + len(data)] = data
             return
@@ -68,6 +76,8 @@ class RV32Sim:
         else:
             self._exec16(hw)
         self.x[0] = 0
+        if self.x[2] and self.x[2] < self.min_sp:
+            self.min_sp = self.x[2]
 
     def _exec32(self, ins):
         op = ins & 0x7F
@@ -429,6 +439,130 @@ def parse_hid_report_map(rmap: bytes):
     return in_bits, out_bits
 
 
+def parse_hid_report_map_fields(rmap: bytes):
+    i, depth = 0, 0
+    g = {
+        "page": 0, "log_min": 0, "log_max": 0,
+        "phys_min": 0, "phys_max": 0,
+        "unit_exp": 0, "unit": 0,
+        "rsize": 0, "rid": 0, "rcount": 0,
+    }
+    g_stack: list[dict] = []
+    usages: list[int] = []
+    umin = umax = None
+    reports: dict[tuple[str, int], list[dict]] = {}
+    bit_pos: dict[tuple[str, int], int] = {}
+
+    while i < len(rmap):
+        b = rmap[i]
+        assert b != 0xFE, "Long HID items not supported"
+        sz = 4 if (b & 3) == 3 else (b & 3)
+        assert i + 1 + sz <= len(rmap), f"Truncated HID item at {i}"
+        raw = rmap[i + 1 : i + 1 + sz]
+        uval = int.from_bytes(raw, "little")
+        sval = int.from_bytes(raw, "little", signed=True) if sz else 0
+        itype = (b >> 2) & 3
+        tag = (b >> 4) & 0xF
+        i += 1 + sz
+
+        if itype == 1:
+            if tag == 0x0: g["page"] = uval
+            elif tag == 0x1: g["log_min"] = sval
+            elif tag == 0x2: g["log_max"] = sval if g["log_min"] < 0 else uval
+            elif tag == 0x3: g["phys_min"] = sval
+            elif tag == 0x4: g["phys_max"] = sval if g["phys_min"] < 0 else uval
+            elif tag == 0x5: g["unit_exp"] = sext(uval & 0xF, 4)
+            elif tag == 0x6: g["unit"] = uval
+            elif tag == 0x7: g["rsize"] = uval
+            elif tag == 0x8: g["rid"] = uval
+            elif tag == 0x9: g["rcount"] = uval
+            elif tag == 0xA: g_stack.append(dict(g))
+            elif tag == 0xB: g = g_stack.pop()
+            else: raise AssertionError(f"Unknown Global tag 0x{tag:x}")
+        elif itype == 2:
+            if tag == 0x0: usages.append(uval)
+            elif tag == 0x1: umin = uval
+            elif tag == 0x2: umax = uval
+        elif itype == 0:
+            if tag == 0xA:
+                depth += 1
+            elif tag == 0xC:
+                depth -= 1
+                assert depth >= 0
+            elif tag in (0x8, 0x9, 0xB):
+                kind = {0x8: "input", 0x9: "output", 0xB: "feature"}[tag]
+                key = (kind, g["rid"])
+                pos = bit_pos.get(key, 0)
+                field_usages = list(range(umin, umax + 1)) if (umin is not None and umax is not None) else list(usages)
+                reports.setdefault(key, []).append({
+                    "bit": pos,
+                    "bits": g["rsize"],
+                    "count": g["rcount"],
+                    "const": bool(uval & 1),
+                    "flags": uval,
+                    "page": g["page"],
+                    "usages": field_usages,
+                    "log_min": g["log_min"],
+                    "log_max": g["log_max"],
+                    "phys_min": g["phys_min"],
+                    "phys_max": g["phys_max"],
+                    "unit": g["unit"],
+                    "unit_exp": g["unit_exp"],
+                })
+                bit_pos[key] = pos + g["rsize"] * g["rcount"]
+            usages.clear()
+            umin = umax = None
+        else:
+            raise AssertionError(f"Reserved HID item type {itype}")
+
+    assert depth == 0 and not g_stack, f"Unbalanced HID collections/stack: depth={depth}"
+    return reports, bit_pos
+
+
+def assert_xbox_hid_semantics(rmap: bytes, profile: str):
+    reports, bit_pos = parse_hid_report_map_fields(rmap)
+    assert set(reports) == {("input", 1), ("output", 3)}, f"Unexpected reports: {set(reports)}"
+    exp_in_bits = 152 if profile == "0b22" else 128
+    assert bit_pos[("input", 1)] == exp_in_bits and bit_pos[("output", 3)] == 64
+
+    in_f = reports[("input", 1)]
+    out_f = reports[("output", 3)]
+
+    def chk(f, **want):
+        for k, v in want.items():
+            assert f[k] == v, f"{profile}: field@bit{f['bit']} {k}={f[k]!r}, expected {v!r}"
+
+    chk(in_f[0], bit=0, bits=16, count=2, const=False, page=0x01, usages=[0x30, 0x31], log_min=0, log_max=65535)
+    chk(in_f[1], bit=32, bits=16, count=2, const=False, page=0x01, usages=[0x32, 0x35], log_min=0, log_max=65535)
+    chk(in_f[2], bit=64, bits=10, count=1, const=False, page=0x02, usages=[0xC5], log_min=0, log_max=1023)
+    chk(in_f[3], bit=74, bits=6, count=1, const=True)
+    chk(in_f[4], bit=80, bits=10, count=1, const=False, page=0x02, usages=[0xC4], log_min=0, log_max=1023)
+    chk(in_f[5], bit=90, bits=6, count=1, const=True)
+    chk(in_f[6], bit=96, bits=4, count=1, const=False, page=0x01, usages=[0x39], log_min=1, log_max=8, phys_min=0, phys_max=315, flags=0x42)
+    chk(in_f[7], bit=100, bits=4, count=1, const=True)
+    chk(in_f[8], bit=104, bits=1, count=15, const=False, page=0x09, usages=list(range(1, 16)), log_min=0, log_max=1)
+    chk(in_f[9], bit=119, bits=1, count=1, const=True)
+    chk(in_f[10], bit=120, bits=1, count=1, const=False, page=0x0C, usages=[0xB2], log_min=0, log_max=1)
+    chk(in_f[11], bit=121, bits=7, count=1, const=True)
+    if profile == "0b22":
+        assert len(in_f) == 17
+        chk(in_f[12], bit=128, bits=8, count=1, const=False, page=0x0C, usages=[0x85])
+        chk(in_f[13], bit=136, bits=4, count=1, const=False, page=0x0C, usages=[0x99])
+        chk(in_f[14], bit=140, bits=4, count=1, const=True)
+        chk(in_f[15], bit=144, bits=4, count=1, const=False, page=0x0C, usages=[0x81])
+        chk(in_f[16], bit=148, bits=4, count=1, const=True)
+    else:
+        assert len(in_f) == 12
+
+    assert len(out_f) == 6
+    chk(out_f[0], bit=0, bits=1, count=4, const=False, page=0x0F, usages=[0x97], log_min=0, log_max=1)
+    chk(out_f[1], bit=4, bits=4, count=1, const=True)
+    chk(out_f[2], bit=8, bits=8, count=4, const=False, page=0x0F, usages=[0x70], log_min=0, log_max=100)
+    chk(out_f[3], bit=40, bits=8, count=1, const=False, page=0x0F, usages=[0x50], log_min=0, log_max=255, unit=0x1001, unit_exp=-2)
+    chk(out_f[4], bit=48, bits=8, count=1, const=False, page=0x0F, usages=[0xA7], log_min=0, log_max=255, unit=0x1001, unit_exp=-2)
+    chk(out_f[5], bit=56, bits=8, count=1, const=False, page=0x0F, usages=[0x7C], log_min=0, log_max=255, unit=0, unit_exp=0)
+
+
 def find_stock_dat() -> Path:
     for d in [ROOT / "firmware", ROOT, Path.cwd()]:
         p = d / "Ultimate_3C_Plus_r79_V1.02.dat"
@@ -535,6 +669,7 @@ def test_profile(orig_bin: bytes, hdr: bytes, seed, profile: str, show_osc: bool
     in_bits, out_bits = parse_hid_report_map(fw[rmap_va - FLASH_BASE : rmap_va - FLASH_BASE + rmap_len])
     assert in_bits == {1: cfg["payload_len"] * 8}, f"{profile}: bad Input bits {in_bits}"
     assert out_bits == {3: 64}, f"{profile}: bad Output bits {out_bits}"
+    assert_xbox_hid_semantics(fw[rmap_va - FLASH_BASE : rmap_va - FLASH_BASE + rmap_len], profile)
 
     def run_input(btns, lx=0x8000, ly=0x8000, rx=0x8000, ry=0x8000, lt8=0, rt8=0, remaps=None):
         sim.reset_ram()
@@ -543,16 +678,22 @@ def test_profile(orig_bin: bytes, hdr: bytes, seed, profile: str, show_osc: bool
         if remaps:
             for va, val in remaps.items():
                 sim.w32(va, val)
+        saved_regs = (8, 9, *range(18, 28))
+        saved_vals = {r: (0xA5A50000 | r) for r in saved_regs}
         sim.x = [0] * 32
+        for r, v in saved_vals.items():
+            sim.x[r] = v
         sim.x[1] = SENTINEL
         sim.x[2] = SP_INIT
         sim.x[3] = GP_INIT
-        sim.x[8] = 0x11111111
-        sim.x[9] = 0x22222222
         sim.x[10] = btns
         sim.x[12] = ((rt8 & 0xFF) << 8) | (lt8 & 0xFF)
-        sim.run_until(0x200037FE, {SENTINEL})
-        assert sim.x[2] == SP_INIT and sim.x[8] == 0x11111111 and sim.x[9] == 0x22222222
+        sim.allowed_writes = [(SP_INIT - 0x400, SP_INIT), (0x2000DC2C, 0x2000DC2C + cfg["dedup_len"])]
+        try:
+            sim.run_until(0x200037FE, {SENTINEL})
+        finally:
+            sim.allowed_writes = None
+        assert sim.x[2] == SP_INIT and {r: sim.x[r] for r in saved_regs} == saved_vals
         return sim.read_bytes(0x2000DC2C, cfg["dedup_len"])
 
     pkt = run_input(0, 0x1234, 0x5678, 0x9ABC, 0xDEF0, lt8=0x80, rt8=0xFF)
@@ -581,20 +722,29 @@ def test_profile(orig_bin: bytes, hdr: bytes, seed, profile: str, show_osc: bool
     p_all = run_input(all_src)
     assert struct.unpack_from("<H", p_all, 14)[0] == (all_dst ^ 0x0C00) and p_all[16] == 1
 
-    if profile == "0b22":
-        paddle_cases = [
-            (30, 0x2000DC28, 0x01),
-            (25, 0x2000DC1C, 0x02),
-            (21, 0x2000DC24, 0x04),
-            (26, 0x2000DC20, 0x08),
-        ]
-        all_p_bits = 0
-        for sbit, rva, pmask in paddle_cases:
-            all_p_bits |= 1 << sbit
-            p_free = run_input(1 << sbit)
+    paddle_cases = [
+        (30, 0x2000DC28, 0x01),
+        (25, 0x2000DC1C, 0x02),
+        (21, 0x2000DC24, 0x04),
+        (26, 0x2000DC20, 0x08),
+    ]
+    all_p_bits = 0
+    for sbit, rva, pmask in paddle_cases:
+        all_p_bits |= 1 << sbit
+        p_free = run_input(1 << sbit)
+        if profile == "0b22":
             assert (p_free[17], p_free[18], p_free[19]) == (0, 0, pmask)
-            p_remapped = run_input((1 << sbit) | 0x2000, remaps={rva: 0x2000})
-            assert p_remapped[19] == 0 and (struct.unpack_from("<H", p_remapped, 14)[0] & 1) == 1
+        p_remapped = run_input(1 << sbit, remaps={rva: 0x2000})
+        assert (struct.unpack_from("<H", p_remapped, 14)[0] & 1) == 1
+        if profile == "0b22":
+            assert p_remapped[19] == 0
+
+    p_trigger = run_input(1 << 25, remaps={0x2000DC1C: 0x4000})
+    assert struct.unpack_from("<H", p_trigger, 9)[0] == 1023
+    p_dpad = run_input(1 << 25, remaps={0x2000DC1C: 0x0040})
+    assert p_dpad[13] == 3
+
+    if profile == "0b22":
         p_all_p = run_input(all_p_bits)
         assert (p_all_p[17], p_all_p[18], p_all_p[19]) == (0, 0, 0x0F)
 
@@ -682,6 +832,45 @@ def test_jalr_same_register(orig_bin: bytes):
     sim.step()
     assert sim.pc == code_va + 0x20 and sim.x[1] == code_va + 8
 
+def test_container_and_bounds(hdr: bytes, seed):
+    import tempfile
+    from patch_xbox_ble import _write_chunks
+    from r79_tool import fix_checksums
+
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "bad.dat"
+        for blob in (b"\x00" * 10, hdr + b"\x00" * 512, struct.pack("<7I", 102, 0x6000, 100, 0x2066, 0, 79, 0) + b"\x00" * 100):
+            p.write_bytes(blob)
+            try:
+                decrypt_dat(p, seed)
+                raise AssertionError("Expected decrypt_dat rejection")
+            except ValueError:
+                pass
+    for bad_bin in (b"\x00" * 16, b"\x00" * 512):
+        try:
+            fix_checksums(bad_bin)
+            raise AssertionError("Expected fix_checksums rejection")
+        except ValueError:
+            pass
+    try:
+        encrypt_dat(hdr[:20], b"\x00" * 512, seed)
+        raise AssertionError("Expected short header rejection")
+    except ValueError:
+        pass
+    try:
+        encrypt_dat(hdr, b"\x00" * 100, seed)
+        raise AssertionError("Expected non-512 payload rejection")
+    except ValueError:
+        pass
+    buf = bytearray(512)
+    for bad_chunk in ({"name": "cs2", "file_off": 508, "data": b"\x00" * 4}, {"name": "neg", "file_off": -1, "data": b"\x00"}):
+        try:
+            _write_chunks(buf, [bad_chunk])
+            raise AssertionError("Expected out-of-bounds chunk rejection")
+        except ValueError:
+            pass
+
+
 def run_all_tests():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -697,6 +886,7 @@ def run_all_tests():
     
     test_jalr_same_register(orig_bin)
     test_xw_byte_ops(orig_bin)
+    test_container_and_bounds(hdr, seed)
 
     csv_rows = [] if args.csv else None
     for idx, prof in enumerate(("0b13", "0b22")):

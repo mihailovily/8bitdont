@@ -15,6 +15,7 @@ from tests.test_patch_sim import (
     RV32Sim,
     SENTINEL,
     SP_INIT,
+    assert_xbox_hid_semantics,
     find_stock_dat,
     parse_hid_report_map,
     run_rumble_oscillograms,
@@ -40,6 +41,7 @@ class V2Env:
         self.df_read_ret = 0
         self.df_erase_ret = 0
         self.df_write_ret = 0
+        self.max_stack = 0
 
     def crc16_native(self, data: bytes) -> int:
         va = 0x20010000
@@ -74,7 +76,7 @@ class V2Env:
         crc = self.crc16_native(body)
         return body + struct.pack("<H", crc)
 
-    def _run(self, start_va: int, args=(), stop_va: int | None = None, max_steps=50000):
+    def _run(self, start_va: int, args=(), stop_va: int | None = None, max_steps=50000, allowed_writes=None):
         mocks = {
             0x00013864: self._mock_load_bd_addr,
             0x000141C6: self._mock_df_read,
@@ -87,28 +89,40 @@ class V2Env:
             0x000144B8: self._mock_vendor_rsp,
             0x200003F2: self._mock_sys_reset,
         }
-        end_vas = {SENTINEL, 0x00014562}
+        end_vas = {SENTINEL}
         if stop_va is not None:
             end_vas.add(stop_va)
         stops = end_vas | set(mocks)
+        saved_regs = (8, 9, *range(18, 28))
+        saved_vals = {r: (0xA5A50000 | r) for r in saved_regs}
         self.sim.x = [0] * 32
+        for r, v in saved_vals.items():
+            self.sim.x[r] = v
         self.sim.x[1] = SENTINEL
         self.sim.x[2] = SP_INIT
         self.sim.x[3] = GP_INIT
         for i, v in enumerate(args):
             self.sim.x[10 + i] = v & 0xFFFFFFFF
 
+        self.sim.min_sp = SP_INIT
+        self.sim.allowed_writes = allowed_writes
         pc = start_va
-        for _ in range(200):
-            hit = self.sim.run_until(pc, stops, max_steps=max_steps)
-            if hit in end_vas:
-                return hit
-            if hit == 0x200003F2:
-                self.reset_called = True
-                return hit
-            mocks[hit]()
-            pc = self.sim.x[1]
-        raise RuntimeError(f"Too many mock calls from 0x{start_va:08X}")
+        try:
+            for _ in range(200):
+                hit = self.sim.run_until(pc, stops, max_steps=max_steps)
+                if hit in end_vas:
+                    assert self.sim.x[2] == SP_INIT, f"SP mismatch after 0x{start_va:08X}"
+                    assert {r: self.sim.x[r] for r in saved_regs} == saved_vals, f"ABI clobber in 0x{start_va:08X}"
+                    return hit
+                if hit == 0x200003F2:
+                    self.reset_called = True
+                    return hit
+                mocks[hit]()
+                pc = self.sim.x[1]
+            raise RuntimeError(f"Too many mock calls from 0x{start_va:08X}")
+        finally:
+            self.sim.allowed_writes = None
+            self.max_stack = max(self.max_stack, SP_INIT - self.sim.min_sp)
     
     def _mock_load_bd_addr(self):
         self.sim.write_bytes(self.sim.x[10], self.bd_addr_src)
@@ -171,13 +185,28 @@ class V2Env:
         self.led_blinks.clear()
         self.led_gpios.clear()
         self.reset_called = False
-        self._run(0x00013666, stop_va=0x0001366C)
-        self._run(0x00012A72, args=(0, 19, 0x0003783C), stop_va=0x00012A76)
+        boot_writes = [
+            (SP_INIT - 0x600, SP_INIT),
+            (0x20003A3C, 0x20003A64),
+            (0x20003808, 0x200038CE),
+            (0x200097C0, 0x200097C6),
+            (0x20009774, 0x2000977B),
+            (0x200097A0, 0x200097A1),
+            (0x20009584, 0x20009588),
+            (0x200097B0, 0x200097B2),
+            (0x200024AA, 0x200024AC),
+            (0x200024CA, 0x200024CC),
+            (0x2000251A, 0x2000251C),
+        ]
+        name_writes = [(SP_INIT - 0x600, SP_INIT), (0x2000DC1C, 0x2000DC2C)]
+        self._run(0x00013666, stop_va=0x0001366C, allowed_writes=boot_writes)
+        self._run(0x00012A72, args=(0, 19, 0x0003783C), stop_va=0x00012A76, allowed_writes=name_writes)
 
     def call_input(self, btns, sticks_8b=0x80808080, trig_8b=0, lx=0x8000, ly=0x8000, rx=0x8000, ry=0x8000):
         self.sim.w32(0x20009AFC, (ly << 16) | lx)
         self.sim.w32(0x20009AF8, (ry << 16) | rx)
-        self._run(0x200037FE, args=(btns, sticks_8b, trig_8b))
+        input_writes = [(SP_INIT - 0x600, SP_INIT), (0x20003A3C, 0x20003A64), (0x2000DC2C, 0x2000DC2C + 31)]
+        self._run(0x200037FE, args=(btns, sticks_8b, trig_8b), allowed_writes=input_writes)
         return self.sim.read_bytes(0x2000DC2C, 31)
 
     def send_usb(self, cmd: int, payload: bytes = b"", max_steps=50000):
@@ -185,7 +214,14 @@ class V2Env:
         buf_va = 0x20010800
         pkt = bytes([0x00, cmd]) + payload
         self.sim.write_bytes(buf_va, pkt.ljust(63, b"\x00"))
+        saved_regs = (8, 9, *range(18, 28))
+        saved_vals = {r: (0xA5A50000 | r) for r in saved_regs}
+        self.sim.w32(SP_INIT + 140, SENTINEL)
+        for r, off in ((8, 136), (9, 132), (18, 128), (19, 124)):
+            self.sim.w32(SP_INIT + off, saved_vals[r])
         self.sim.x = [0] * 32
+        for r, v in saved_vals.items():
+            self.sim.x[r] = v
         self.sim.x[1] = SENTINEL
         self.sim.x[2] = SP_INIT
         self.sim.x[3] = GP_INIT
@@ -197,17 +233,25 @@ class V2Env:
             0x000144B8: self._mock_vendor_rsp,
             0x200003F2: self._mock_sys_reset,
         }
-        stops = {0x00014562, SENTINEL} | set(mocks)
+        stops = {SENTINEL} | set(mocks)
+        self.sim.min_sp = SP_INIT
+        self.sim.allowed_writes = [(SP_INIT - 0x600, SP_INIT + 124), (0x20003A3C, 0x20003A64), (0x2000DC1C, 0x2000DC2C)]
         pc = 0x00014590
-        for _ in range(200):
-            hit = self.sim.run_until(pc, stops, max_steps=max_steps)
-            if hit in (0x00014562, SENTINEL):
-                break
-            if hit == 0x200003F2:
-                self.reset_called = True
-                break
-            mocks[hit]()
-            pc = self.sim.x[1]
+        try:
+            for _ in range(200):
+                hit = self.sim.run_until(pc, stops, max_steps=max_steps)
+                if hit == SENTINEL:
+                    assert self.sim.x[2] == SP_INIT + 144, "USB epilogue SP mismatch"
+                    assert {r: self.sim.x[r] for r in saved_regs} == saved_vals, "USB ABI clobber"
+                    break
+                if hit == 0x200003F2:
+                    self.reset_called = True
+                    break
+                mocks[hit]()
+                pc = self.sim.x[1]
+        finally:
+            self.sim.allowed_writes = None
+            self.max_stack = max(self.max_stack, SP_INIT - self.sim.min_sp)
         return self.usb_rsps
 
 
@@ -233,6 +277,7 @@ def run_all():
     rmap_va, rmap_len = env.sim.r32(0x20009584), env.sim.r16(0x200097B0)
     assert rmap_len == 229
     assert parse_hid_report_map(env.sim.read_bytes(rmap_va, rmap_len)) == ({1: 19 * 8}, {3: 64})
+    assert_xbox_hid_semantics(env.sim.read_bytes(rmap_va, rmap_len), "0b22")
     assert env.ggs_calls == [(0, b"Xbox Wireless Controller")]
     assert len(env.gap_calls) == 2 and env.gap_calls[1][1][2:] == b"Xbox Wireless Controller"
     assert env.led_blinks == [(1, 3, 50, 200)]
@@ -240,6 +285,10 @@ def run_all():
     p_0b22 = env.call_input(1 << 30, lx=0x1234, ly=0x5678, rx=0x9ABC, ry=0xDEF0, trig_8b=0xFF80)
     assert struct.unpack("<BHHHHHHBHB", p_0b22[:17]) == (1, 0x1234, 0x5678, 0x9ABC, 0xDEF0, 514, 1023, 0, 0, 0)
     assert p_0b22[17:20] == b"\x00\x00\x01"
+    env.sim.w32(0x2000DC1C, 0x2000)
+    p_0b22_remap = env.call_input(1 << 25)
+    assert struct.unpack_from("<H", p_0b22_remap, 14)[0] & 1 and p_0b22_remap[19] == 0
+    env.sim.w32(0x2000DC1C, 0)
     print("[PASS] Boot defaults -> 0B22 (BD_ADDR+2, 229B RMAP, Xbox name, LED 3x, paddles)")
 
     # 2. USB if1: ping 0x77, info 0xA0, read 0xA1, write 0xA2 (0B13 + DZ + INV_LY + SHARE_STAR + merge rumble)
@@ -287,6 +336,7 @@ def run_all():
     rmap_va, rmap_len = env.sim.r32(0x20009584), env.sim.r16(0x200097B0)
     assert rmap_va == 0x20003808 and rmap_len == 198
     assert parse_hid_report_map(env.sim.read_bytes(rmap_va, rmap_len)) == ({1: 16 * 8}, {3: 64})
+    assert_xbox_hid_semantics(env.sim.read_bytes(rmap_va, rmap_len), "0b13")
     assert env.led_gpios == [(7, 0)] and not env.led_blinks
 
     p_dz = env.call_input(1 << 16, lx=0x8800, ly=0x0000, trig_8b=0x0020)
@@ -294,6 +344,8 @@ def run_all():
     assert lx16 == 0x8000 and ly16 == 0xFFFF and lt10 == 0 and p_dz[16] == 1
     p_negative = env.call_input(0, lx=0, ly=0x8000, rx=0x8000, ry=0x8000)
     assert struct.unpack_from("<H", p_negative, 1)[0] == 0x0000
+    p_0b13_remap = env.call_input(1 << 25)
+    assert struct.unpack_from("<H", p_0b13_remap, 14)[0] & 1
     print("[PASS] Profile 0B13 (RAM 198B RMAP, SAME_BDADDR, LED OFF, DZ/INV_LY/SHARE_STAR)")
 
     # 4. Rumble merge + gain test (LT=80 -> merged into L=80 -> 50% gain = 40; LT=0)
@@ -330,29 +382,42 @@ def run_all():
     print("[PASS] Rumble MERGE_GRIP + 50% L-gain (PWM L=40, R=60, LT=0, RT=0)")
 
     # 5. Profile 0 (DInput) 1:1 parity + stock GAP name + BLE rumble
-    cfg_di = env.pack_cfg(profile=0, led_mode=1)
+    cfg_di = env.pack_cfg(profile=0, led_mode=1, paddles=(0x2000, 0, 0, 0))
     assert env.send_usb(0xA2, cfg_di) == [(0xA2, b"\x00")]
     env.boot()
     assert env.sim.read_bytes(0x20009774, 7) == bytes([0x01, 0xC8, 0x2D, 0x67, 0x20, 0x10, 0x01])
     assert env.sim.r32(0x20009584) == 0x00037850 and env.sim.r16(0x200097B0) == 127
     assert env.ggs_calls == [(0, b"8BitDo Ultimate 3C+")] and not env.gap_calls
+    assert not env.led_blinks and not env.led_gpios
     p_di = env.call_input((1 << 13) | (1 << 9) | (1 << 25) | (1 << 30), sticks_8b=0x44332211, trig_8b=0x6655)
-    assert p_di[:11] == bytes([0x01, 0x00, 0x11, 0x22, 0x33, 0x44, 0x66, 0x55, 0x05, 0x03, 0x02])
+    assert p_di[:11] == bytes([0x01, 0x00, 0x11, 0x22, 0x33, 0x44, 0x66, 0x55, 0x01, 0x03, 0x02])
     assert p_di[14] == 0xE3
+    p_di_remap = env.call_input(1 << 25)
+    assert struct.unpack_from("<I", p_di_remap, 8)[0] == 1
     stock_sim = RV32Sim(orig_bin)
 
-    def call_stock_dinput(btns, sticks_8b=0x80808080, trig_8b=0):
+    def call_stock_dinput(btns, sticks_8b=0x80808080, trig_8b=0, remaps=None):
         stock_sim.reset_ram()
+        if remaps:
+            for rva, mask in remaps.items():
+                stock_sim.w32(rva, mask)
         stock_sim.x = [0] * 32
         stock_sim.x[1], stock_sim.x[2], stock_sim.x[3] = SENTINEL, SP_INIT, GP_INIT
         stock_sim.x[10], stock_sim.x[11], stock_sim.x[12] = btns, sticks_8b, trig_8b
         stock_sim.run_until(0x200037FE, {SENTINEL}, max_steps=3000)
         return stock_sim.read_bytes(0x2000DC2C, 31)
 
-    for btns in [n << 6 for n in range(16)] + [1 << n for n in range(32)]:
-        expected = call_stock_dinput(btns, sticks_8b=0x44332211, trig_8b=0x6655)
-        actual = env.call_input(btns, sticks_8b=0x44332211, trig_8b=0x6655)
-        assert actual == expected, f"DInput stock mismatch for btns=0x{btns:08X}"
+    remap_map = {0x2000DC28: 0x2000, 0x2000DC1C: 0x0040, 0x2000DC24: 0x4000, 0x2000DC20: 0x8000}
+    for rva, mask in remap_map.items():
+        env.sim.w32(rva, mask)
+    test_btns = [n << 6 for n in range(16)] + [1 << n for n in range(32)] + [0x4000, 0x8000, 0xC000]
+    for trig in (0x0000, 0x0404, 0x0505, 0x6655, 0xFFFF):
+        for btns in test_btns:
+            expected = call_stock_dinput(btns, sticks_8b=0x44332211, trig_8b=trig, remaps=remap_map)
+            actual = env.call_input(btns, sticks_8b=0x44332211, trig_8b=trig)
+            assert actual == expected, f"DInput stock mismatch btns=0x{btns:08X} trig=0x{trig:04X}: actual={actual.hex()} expected={expected.hex()}"
+    for rva in remap_map:
+        env.sim.w32(rva, 0)
     env.sim.w8(0x20009B2D, 1)
     env.sim.write_bytes(0x200097D0, b"\x00\x00\x00\x00")
     env.sim.write_bytes(pdata, bytes([255, 128, 0, 0]))
@@ -413,6 +478,75 @@ def run_all():
     r_reb = env.send_usb(0xA4, max_steps=1_000_000)
     assert r_reb == [(0xA4, b"\x00")] and env.reset_called
     print("[PASS] USB if1 0xAE (Flash + DataFlash dump), 0xA3 reset, 0xA4 reboot")
+
+    # 7b. Edge cases: RUMBLE_OFF, gain=0, DInput rumble guards, INV_RY + 50% DZ, hotkeys, 0xAE bounds
+    def inject_rumble_v2(rpt_id: int, payload: bytes):
+        env.sim.w8(0x20009B2D, 1)
+        env.sim.write_bytes(0x200097D0, b"\x00\x00\x00\x00")
+        env.sim.write_bytes(pdata, payload)
+        env.sim.w16(plen, len(payload))
+        env.sim.w32(SP_INIT + 44, SENTINEL)
+        saved_regs = (8, 9, *range(18, 28))
+        saved_vals = {r: (0xA5A50000 | r) for r in saved_regs}
+        env.sim.x = [0] * 32
+        for r, v in saved_vals.items():
+            env.sim.x[r] = v
+        for r, off in ((8, 40), (9, 36), (18, 32), (19, 28), (20, 24)):
+            env.sim.w32(SP_INIT + off, saved_vals[r])
+        env.sim.x[2], env.sim.x[3] = SP_INIT, GP_INIT
+        env.sim.x[8], env.sim.x[10], env.sim.x[14] = pdata, rpt_id, plen
+        assert env.sim.run_until(0x000126FC, {SENTINEL}) == SENTINEL
+        assert env.sim.x[2] == SP_INIT + 48 and env.sim.x[10] == 0
+        assert {r: env.sim.x[r] for r in saved_regs} == saved_vals
+        out_pwm = [0, 0, 0, 0]
+        env.sim.x = [0] * 32
+        env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
+        pc = 0x000151A4
+        for _ in range(16):
+            hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
+            if hit == SENTINEL:
+                break
+            out_pwm[env.sim.x[10]] = env.sim.x[11]
+            pc = env.sim.x[1]
+        return tuple(out_pwm)
+
+    cfg_off = env.pack_cfg(profile=1, flags=0x02, rumble_mode=2, led_mode=1, dz=(50, 50, 50, 50))
+    assert env.send_usb(0xA2, cfg_off) == [(0xA2, b"\x00")]
+    env.boot()
+    assert inject_rumble_v2(3, bytes([0x0F, 80, 80, 80, 80, 10, 0, 0])) == (0, 0, 0, 0)
+    assert inject_rumble_v2(5, bytes([255, 255])) == (0, 0, 0, 0)
+
+    p_dz50 = env.call_input(0, lx=0xA000, ly=0x0000, rx=0x0000, ry=0x0000, trig_8b=0xFF7F)
+    lx16, ly16, rx16, ry16, lt10, rt10 = struct.unpack_from("<HHHHHH", p_dz50, 1)
+    assert (lx16, ly16, rx16, ry16, lt10, rt10) == (0x8000, 0x0000, 0x0000, 0xFFFF, 0, 1023)
+
+    cfg_zero_gain = env.pack_cfg(profile=0, flags=0x03, rumble_mode=0, led_mode=1, gain=(0, 0, 0, 0), dz=(50, 50, 50, 50))
+    assert env.send_usb(0xA2, cfg_zero_gain) == [(0xA2, b"\x00")]
+    env.boot()
+    assert inject_rumble_v2(3, bytes([0x0F, 90, 90, 90, 90, 10, 0, 0])) == (0, 0, 0, 0)
+    assert inject_rumble_v2(5, bytes([255])) == (0, 0, 0, 0)
+    assert inject_rumble_v2(5, bytes([0, 0])) == (0, 0, 0, 0)
+    p_di_dz = env.call_input(0, sticks_8b=0xFF008000, trig_8b=0xFF7F)
+    assert p_di_dz[2:8] == bytes([0x00, 0x80, 0x00, 0x00, 0xFF, 0x00])
+
+    for _ in range(50):
+        env.call_input(0x0C01 | 0x1000)
+    assert env.sim.r8(0x20003A3C + 37) == 50
+    env.call_input(0x0C01 | 0x3000)
+    assert env.sim.r8(0x20003A3C + 37) == 0
+    for _ in range(10):
+        env.call_input(0x0C01 | 0x1000)
+    env.call_input(0x0C01 | 0x0010)
+    assert env.sim.r8(0x20003A3C + 37) == 1 and env.sim.r8(0x20003A3C + 38) == 2
+    env.call_input(0x0C01 | 0x2000)
+    assert env.sim.r8(0x20003A3C + 37) == 0
+
+    r_ae0 = env.send_usb(0xAE, struct.pack("<IBB", 0x0003783C, 0, 0))
+    assert r_ae0 == [(0xAE, struct.pack("<IB", 0x0003783C, 0))]
+    r_ae200 = env.send_usb(0xAE, struct.pack("<IBB", 0x0003783C, 200, 0))
+    assert len(r_ae200) == 1 and r_ae200[0][1][4] == 0 and len(r_ae200[0][1]) == 60
+    assert env.max_stack < 512, f"Stack too deep: {env.max_stack}B"
+    print(f"[PASS] Edge cases (RUMBLE_OFF/gain=0, INV_RY/50% DZ, hotkeys, 0xAE bounds, max_stack={env.max_stack}B)")
 
     # 8. Native 4-ch rumble oscillogram regression on v2 defaults (0B22)
     run_rumble_oscillograms(RV32Sim(fw), show=show_osc)

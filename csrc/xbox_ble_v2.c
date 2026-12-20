@@ -516,13 +516,28 @@ void build_input_report_v2(uint32_t btns, uint32_t sticks_8b, uint32_t trig_8b) 
         g_v2.hotkey_ticks = 0u;
     }
 
+    const volatile uint32_t *remap = RAM_REMAP_BASE;
+    uint32_t stock_btns = btns;
+    uint8_t paddles = 0u;
+    for (uint32_t i = 0; i < 4u; i++) {
+        if ((btns >> pad_src[i]) & 1u) {
+            uint32_t m = remap[pad_slot[i]];
+            if (m != 0u) {
+                btns |= m;
+            } else {
+                paddles |= (uint8_t)(1u << i);
+            }
+        }
+    }
+
     volatile uint8_t *buf = (volatile uint8_t *)0x2000DC2Cu;
     buf[0] = 1u;
 
     uint32_t lt = trig_8b & 0xFFu;
     uint32_t rt = (trig_8b >> 8) & 0xFFu;
-    if ((btns & 0x4000u) && lt == 0u) lt = 255u;
-    if ((btns & 0x8000u) && rt == 0u) rt = 255u;
+    uint32_t trig_btns = (g_v2.active_profile == PROFILE_DINPUT) ? stock_btns : btns;
+    if ((trig_btns & 0x4000u) && lt == 0u) lt = 255u;
+    if ((trig_btns & 0x8000u) && rt == 0u) rt = 255u;
     lt = apply_trig_dz(lt, g_v2.cfg.deadzone[2]);
     rt = apply_trig_dz(rt, g_v2.cfg.deadzone[3]);
 
@@ -535,8 +550,6 @@ void build_input_report_v2(uint32_t btns, uint32_t sticks_8b, uint32_t trig_8b) 
             out_btns |= 1u << btn_dst[i];
         }
     }
-
-    const volatile uint32_t *remap = RAM_REMAP_BASE;
 
     if (g_v2.active_profile == PROFILE_DINPUT) {
         buf[1] = hats >> 4;
@@ -551,7 +564,7 @@ void build_input_report_v2(uint32_t btns, uint32_t sticks_8b, uint32_t trig_8b) 
         if (lt > 4u) out_btns |= (1u << 8);
         if (rt > 4u) out_btns |= (1u << 9);
         for (uint32_t i = 0; i < 4u; i++) {
-            if (((btns >> pad_src[i]) & 1u) && remap[pad_slot[i]] == 0u) {
+            if (paddles & (1u << i)) {
                 out_btns |= (1u << dinput_pad_bit[i]);
             }
         }
@@ -602,12 +615,6 @@ void build_input_report_v2(uint32_t btns, uint32_t sticks_8b, uint32_t trig_8b) 
     buf[16] = share;
 
     if (g_v2.active_profile == PROFILE_0B22) {
-        uint8_t paddles = 0u;
-        for (uint32_t i = 0; i < 4u; i++) {
-            if (((btns >> pad_src[i]) & 1u) && remap[pad_slot[i]] == 0u) {
-                paddles |= (uint8_t)(1u << i);
-            }
-        }
         buf[17] = 0u;
         buf[18] = 0u;
         buf[19] = paddles;

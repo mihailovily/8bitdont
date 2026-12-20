@@ -1,6 +1,6 @@
 # Project Roadmap
 
-This roadmap records the intended evolution of the firmware and its ecosystem. Items here are **proposed work**, not claims about current functionality. There are no fixed dates; progression is controlled by verification gates.
+This roadmap records the intended evolution of the firmware and its ecosystem in linear execution order. Items here are **proposed work**, not claims about current functionality. There are no fixed dates; progression is controlled by verification gates.
 
 For the present implementation, see [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). For acceptance procedures, see [TESTING.md](TESTING.md).
 
@@ -14,142 +14,138 @@ For the present implementation, see [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). Fo
 
 ## Current position
 
-Already implemented and simulator-checked:
+Already implemented and simulator-checked (**Done** on host/simulator):
 
-- fixed v1 `0B13` and `0B22` patches;
-- MultiV2 DInput/`0B13`/`0B22`, persistent ConfigV1, USB configuration, and service reads;
-- four-channel rumble handling, paddles, Share, deadzones, inversion, and LED controls;
-- r79 container tools, a safety-constrained HID flasher, and Python protocol integration.
+- fixed stock-size v1 `0B13` and `0B22` patches;
+- MultiV2 (`0x34000`, 52 full sectors): DInput / `0B13` / `0B22`, persistent `ConfigV1`, USB `if1` (`0xA0..0xA4`, `0xAE` with explicit status byte), atomic `0xA2`/`0xA3` RAM rollback on DataFlash failures, and DataFlash failure-matrix tests;
+- four-channel BLE rumble (Xbox `0x03` and DInput `0x05`), paddles, Share, deadzones, Y inversion, profile hotkeys, and LED controls;
+- `r79` container tools, safety-constrained HID flasher (`core/flasher.py`), `ConfigV1` host protocol (`core/config_proto.py`), and unified build/patch/test runner (`verify.py`).
 
-Still hardware-unverified:
+Still hardware-unverified (**Blocked by hardware**):
 
-- real recovery, fixed v1 behavior, and especially the extended 52-sector MultiV2 image;
-- BLE interoperability and rumble timing on supported hosts;
-- wired/2.4G non-regression and real DataFlash behavior.
+- real stock recovery, v1 behavior, and bootloader acceptance of the extended 52-sector MultiV2 image;
+- real bootloader binary (`0x0000..0x5FFF`) and exact HID trace parity with mock assumptions;
+- BLE interoperability, rumble timing, wired/2.4G non-regression, and real DataFlash behavior on hardware.
 
-The immediate strategy is **validate before expanding**. GUI work, new firmware features, and adapter patches must not hide unresolved boot or memory-safety risks.
+The stages below are ordered so all host-verifiable work finishes cleanly before hardware bring-up, and all risky firmware expansions wait for real bootloader proof.
 
-## Stage 1 — Device safety and bootloader truth
+---
+
+## Stage 1 — Verification, Core Finalization & Day-1 Safety Prep
+
+*Status: **In progress** (fully actionable before hardware arrives).*
 
 ### Goals
 
-- Establish a repeatable stock recovery path.
-- Validate one stock-size v1 profile before an extended image.
-- Determine whether the physical bootloader accepts the MultiV2 `0x34000` payload.
-- Compare real bootloader behavior with the mock protocol implementation.
+- Close remaining simulator, descriptor, and host-tool robustness gaps.
+- Stabilize `core/` APIs so CLI and GUI share one implementation without rework.
+- Prepare a stock-size recovery/dump fallback before touching real hardware.
 
 ### Work items
 
-1. Run Gates A–C from [TESTING.md](TESTING.md).
-2. Capture exact HID opcode/address/status traces on any failure.
-3. Dump the bootloader through the service path when available and use it to correct protocol assumptions.
-4. Dump and preserve DataFlash before and after configuration operations; verify stock fields and calibration.
-5. Record all image hashes and rollback outcomes.
+1. **HID descriptor semantics:** add full semantic validation (Usage Page, Usage order, Logical/Physical Min/Max, field flags, padding, bit offsets, and Output fields) with independent golden checks across all four Report Maps (v1 `0B13`/`0B22`, v2 RAM-assembled `0B13`, and v2 `0B22`).
+2. **Source-to-blob parity:** add a verification mode (in `verify.py` / CI) that compiles `csrc/` into fresh ELF sections and verifies byte-for-byte parity against `patches/ble_blobs.json` and `patches/ble_v2_blob.json`.
+3. **Simulator & flasher hardening:**
+   - expand fixed RV32/WCH instruction vectors using vendor/LLVM-derived encodings rather than encoder/decoder self-oracles;
+   - model additional callback continuations and investigate IRQ-safety checks for USB config, BLE rumble, and hotkeys;
+   - cover short HID reads/writes, stale/wrong ACK frames, disconnects, and `OP_FINISH` early-reboot behavior.
+4. **Core API & device selection:**
+   - add explicit device selection by stable path/serial identifier in `core/flasher.py` and `core/config_proto.py`; never silently pick `devs[0]` when multiple compatible devices are present;
+   - expose structured progress, error, and device-info results suitable for nonblocking background workers.
+5. **Stock-size `0xAE` service dumper (`209 920 B`):** build a minimal stock-size image (stock firmware + only the `0xAE` read hook) so the real bootloader (`0x0000..0x5FFF`) and DataFlash can be dumped on Day 1 even if the bootloader rejects the 52-sector MultiV2 image.
 
 ### Exit criteria
 
-- Stock restore is repeatable.
-- v1 operates on hardware or its failure is understood and fixed.
-- MultiV2 acceptance is explicitly answered, including final-sector behavior.
-- No unresolved memory-overwrite or ABI blocker remains.
+- Checked JSON blobs are demonstrably identical to freshly compiled source.
+- All four HID Report Maps pass semantic golden checks.
+- Device selection and error handling in `core/` are deterministic and worker-ready.
+- A stock-size `0xAE` dumper image is built and verified in `RV32Sim`.
 
-## Stage 2 — Verification and robustness
+---
 
-### Firmware tests
+## Stage 2 — Cross-Platform Desktop GUI (PySide6)
 
-- Add full HID descriptor semantics: usage page, usage order, report offsets, padding, and Output fields; keep independent golden descriptors where appropriate.
-- Expand fixed RV32/WCH instruction vectors using vendor/LLVM-derived encodings rather than encoder/decoder self-oracles.
-- Model additional callback continuations and ABI paths; investigate an interrupt-injection strategy for USB configuration, BLE rumble, and profile hotkeys.
-- Add DataFlash read/erase/write failure matrices, out-of-bounds cases, and repeated/partial operations.
+*Status: **Proposed** (actionable before hardware arrives; validated against `RV32Sim` and `MockBootloaderTransport`).*
 
-### Persistence design
+### Goals
 
-- Specify behavior after a failed `0xA2`/`0xA3`: persistent bytes, RAM configuration, paddle slots, host-visible status, and next reboot must agree.
-- Investigate rollback of RAM state on failed writes and prevention of misleading success.
-- Evaluate power-loss recovery, page integrity, commit ordering, and DataFlash wear.
-- If a journal or dual-slot configuration is introduced, prove that it does not overwrite stock fields or calibration.
+- Build a thin PySide6 desktop application strictly on top of `core/` (zero duplicated protocol or crypto logic).
+- Verify all user workflows end-to-end against emulated/mock transports before running on physical hardware.
 
-### Host tools and CI
+### Planned work areas
 
-- Rebuild C/ASM in CI and compare fresh ELF sections byte-for-byte with supplied JSON blobs before simulation.
-- Provide one discoverable test entry point while retaining the existing script-mode diagnostics and oscillograms.
-- Test short HID reads/writes, wrong/stale responses, permanent BUSY, disconnects, and finish/reboot behavior.
-- Add explicit device selection by stable path/serial identifier; never silently choose `devs[0]` when several compatible devices are present.
-
-### Exit criteria
-
-- The checked binary is demonstrably built from the checked source.
-- Critical failure paths have independent assertions and cannot report false success.
-- Device selection and config-failure semantics are deterministic.
-
-## Stage 3 — Cross-platform core and desktop GUI
-
-### Core consolidation
-
-- Keep firmware patching, HID transport, ConfigV1 serialization, and service operations in reusable modules.
-- CLI and GUI must call the same public operations rather than duplicating protocol rules.
-- Define structured progress, error, and device-info results suitable for background workers.
-- Preserve backward compatibility for ConfigV1 JSON and document any migration.
-
-### PySide6 application
-
-Planned work areas:
-
-1. **Flasher:** detect runtime/BOOT devices, select the exact target, build v1/v2 from stock, copy input images, auto-boot, display sector progress, and support rollback instructions.
-2. **Configurator:** profile selection, paddle remaps, inversion/Share/BD_ADDR flags, rumble mode and four gains, four deadzones, LED mode, JSON import/export, and explicit reboot when identity changes require it.
-3. **Service:** DataFlash and bootloader dumps with progress, output-path selection, hashes, and cancellation/disconnect handling.
+1. **Flasher tab:** detect runtime/BOOT devices, select the exact target device, build v1 / MultiV2 / stock-dumper `.dat` from stock, copy input files to backup folder, trigger `--auto-boot`, show sector progress, and display clear rollback instructions.
+2. **Configurator tab (`ConfigV1`):** BLE profile selection, paddle remaps (`PR`/`PL`/`L4`/`R4`), flags (`INV_LY`, `INV_RY`, `SHARE_STAR`, `SAME_BDADDR`), rumble mode and 4 channel gains, 4 deadzones, LED mode, JSON import/export, and explicit reboot prompt when BLE identity changes.
+3. **Service tab:** DataFlash (`0..0x1000`, including calibration `0x200..0x5FF`) and 24 KB bootloader (`0x0000..0x5FFF`) dumps via `0xAE` with progress, output path selection, SHA-256 display, and cancellation/disconnect handling.
+4. **Simulator/mock test harness:** run GUI worker integration tests directly against `V2Env` (`RV32Sim`) and `MockBootloaderTransport`.
 
 ### GUI safety requirements
 
-- HID and flashing work must run in nonblocking workers, not the GUI thread.
-- Destructive actions require clear target/image identification and confirmation.
-- A timeout, disconnect, or worker exception must produce an actionable error and must not be rendered as success.
-- The GUI must distinguish an input-file copy from an actual device readback.
+- All HID, crypto, and flashing operations run in nonblocking worker threads, never on the GUI thread.
+- Destructive actions (flash, reset, reboot) require explicit target/image identification and confirmation.
+- Timeouts, disconnects, or worker exceptions must surface actionable errors and never appear as success.
+- The UI must clearly distinguish an input `.dat` copy from an actual device flash readback.
 
 ### Exit criteria
 
-- The GUI uses `core/` without a second protocol implementation.
-- The same operations pass CLI and GUI integration tests.
-- Users can recover from common disconnect and invalid-image errors without command-line repair.
+- CLI and GUI execute the same `core/` operations with no second protocol implementation.
+- End-to-end GUI worker tests pass on emulated MultiV2 and mock bootloader transports.
+- Common failure cases (disconnect, wrong PID, invalid JSON, bad CRC) recover cleanly without CLI intervention.
 
-## Stage 4 — Firmware feature development
+---
 
-These items are intentionally after hardware and memory-safety gates.
+## Stage 3 — Hardware Bring-Up & Bootloader Truth
 
-### BLE Feature 48 configuration
+*Status: **Blocked by hardware**.*
 
-- Investigate the stock GATT Feature Report `48` path as an alternative or supplement to USB configuration.
-- Define request authentication/framing, maximum lengths, error handling, concurrency with USB writes, and behavior on unsupported stock/v1 firmware.
-- Preserve a recovery mechanism if BLE configuration writes malformed or unavailable data.
+### Goals
 
-**Gate:** MultiV2 USB configuration and persistence are proven on hardware.
+- Prove repeatable stock recovery before any custom firmware experiment.
+- Dump the real bootloader and DataFlash to replace remaining assumptions with facts.
+- Confirm whether the physical bootloader accepts the extended 52-sector MultiV2 image (`0x34000`).
 
-### Macros and extended remapping
+### Work items
 
-Design before implementation:
+1. **Gate A (Stock recovery):** verify repeatable stock restore in BOOT mode with both `8BitDo_Update_Gamepad.exe` and `core/flasher.py` (including software `cmd 0x50` entry); record exact HID traces on any anomaly.
+2. **Gate B (v1 + Bootloader/DataFlash dump):**
+   - test one stock-size v1 profile (`0B13` or `0B22`) on real hosts;
+   - flash the stock-size `0xAE` dumper (or use MultiV2 if Gate C succeeds immediately), dump the 24 KB bootloader (`0x0000..0x5FFF`) and stock DataFlash (`0x0000..0x0FFF`), and inspect real bootloader size limits, `CS2` checks, and `OP_ERASE`/`OP_WRITE` ACK rules.
+3. **Gate C (MultiV2 & interoperability):**
+   - test 52-sector MultiV2 (`212 992 B`) acceptance on the real bootloader;
+   - verify BLE pairing, Y-axis polarity, 4-channel rumble timing, paddles, and hotkeys across Windows, Linux, and iOS/macOS;
+   - verify wired USB and 2.4G non-regression;
+   - dump DataFlash before and after `0xA2`/`0xA3` writes to confirm stock fields (`0..31`) and factory calibration (`0x200..0x5FF`) remain intact.
+4. Record all image hashes, hardware traces, and rollback outcomes in test logs.
 
-- macro storage format, event model, maximum count/length, timing unit, and termination behavior;
-- interaction with hardware paddle remap, independent P1–P4 reporting, and all transport modes;
-- persistent versioning, validation, and safe global disable;
-- host editor and import/export format;
-- tests for stuck outputs, reboot while active, invalid sequences, and memory exhaustion.
+### Exit criteria
 
-**Gate:** a documented design and memory budget exist; no macro engine is squeezed into the remaining 34 flash-tail bytes without reclamation.
+- Stock restore is proven repeatable.
+- Real bootloader behavior, size ceiling, and `CS2` rules are documented from the actual dump.
+- MultiV2 acceptance is answered definitively, with no unresolved memory-overwrite, IRQ, or ABI blockers.
 
-### Live DInput battery level
+---
 
-- Replace the current constant `0xE3` with the stock helper at `0x20002FD4` after confirming its ABI, initialization prerequisites, and return format.
-- Compare against stock reports across charging and discharge states on hardware.
+## Stage 4 — Flash Expansion & Extended Firmware Features
 
-### Configuration evolution
+*Status: **Proposed** (gated on Stage 3 bootloader proof).*
 
-- Keep ConfigV1 readers compatible.
-- Introduce a versioned ConfigV2 or another explicit migration only when new fields justify it; never silently reinterpret reserved bytes or change field offsets.
-- Define how older firmware responds to newer JSON and how newer host tools handle older devices.
+Because MultiV2 currently uses `3522/3536 B` of the 52-sector `TAIL` (**14 B free**), any new firmware feature in this stage requires expanding the image beyond 52 sectors (e.g., 53–54+ sectors; >200 KB of free flash remains on CH585) once Stage 3 confirms the bootloader's upper bound.
 
-### Memory strategy
+### Planned features
 
-For every firmware feature, record:
+1. **Flash layout expansion:** extend `TAIL` cleanly to 53–54+ sectors in `link_v2.ld` / `build_v2.py` / `core/flasher.py` according to the real bootloader rules discovered in Stage 3, with a dedicated hardware acceptance check.
+2. **BLE Feature Report 48 (`0x30`) configuration:** expose `ConfigV1` over the stock GATT Feature Report `48` path so settings can be changed wirelessly without USB, including framing for >32 B payloads, error handling, concurrency with USB writes, and recovery on malformed data.
+3. **Macros & extended remapping:**
+   - design storage format, event model, timing units, max count/length, and safe global disable before coding;
+   - place macro storage in a verified empty DataFlash page identified from the Stage 3 dump (never colliding with `0..255` or `0x200..0x5FF`);
+   - define interaction with hardware paddle remaps, independent `P1–P4` reporting, and all transport modes;
+   - add host editor (CLI + PySide6 GUI) and tests for stuck outputs, mid-macro reboot, and invalid sequences.
+4. **Live DInput battery level:** replace the constant `0xE3` in `build_input_report_v2` with the stock helper (`0x20002FD4`) after confirming its ABI and comparing charging/discharging reports on hardware.
+5. **Persistence & ConfigV2 evolution:**
+   - evaluate power-loss recovery, page wear, and optional dual-slot journaling if write frequency increases;
+   - keep `ConfigV1` readers compatible; introduce versioned `ConfigV2` only when new fields justify it, and never silently reinterpret `reserved`.
+
+### Memory budget record (required per feature)
 
 ```text
 Flash bytes added/reclaimed:
@@ -160,42 +156,46 @@ Bootloader size/range impact:
 Regression tests:
 ```
 
-Reclaiming stock factory functionality is not the default space-saving strategy. Any larger image requires a new real-bootloader acceptance test.
+Reclaiming stock factory commands (`0x36`, `0x51..0x59`) is not the default space-saving strategy.
 
-## Stage 5 — 2.4G adapter research and patches
+---
 
-Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat`.
+## Stage 5 — 2.4G Adapter Research & Patches
+
+*Status: **Proposed** (read-only static RE can happen anytime; flashing/patching is gated on Stage 3).*
+
+Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`).
 
 ### Research order
 
-1. Validate container/checksum handling and establish a separate stock recovery path.
+1. Validate container/checksum handling and establish a separate stock recovery path for the adapter (`2DC8:2069`).
 2. Recover the adapter memory map, MCU/bootloader details, HID interfaces, and firmware signatures.
 3. Reverse the controller↔adapter radio reports, timing, pairing, and vibration path.
-4. Only then design patches for four-channel vibration, independent paddles, configuration, and the desired 1000 Hz behavior.
+4. Design patches for four-channel vibration, independent `P1–P4` paddles, wireless configuration sync, and 1000 Hz behavior.
 
 ### Constraints
 
-- Do not reuse gamepad addresses or hooks by analogy.
-- Treat adapter and gamepad configuration versions explicitly; define synchronization and recovery if only one side is patched.
-- Test wired USB, BLE, and stock 2.4G fallback after every adapter experiment.
+- Never reuse gamepad addresses or hooks by analogy.
+- Track adapter and gamepad protocol versions explicitly; define fallback when only one side is patched.
+- Re-verify wired USB, BLE, and stock 2.4G fallback after every adapter change.
 
 ### Exit criteria
 
 - Stock adapter recovery is repeatable.
-- Radio behavior is documented independently of the gamepad BLE implementation.
-- New features have latency, reliability, and rollback measurements on hardware.
+- Radio protocol is documented independently of gamepad BLE.
+- Latency, reliability, and rollback are measured on hardware.
 
-## Deferred until the foundations are proven
+---
 
-- Broad promises of Windows/Linux/iOS/macOS compatibility without a test matrix.
-- A polished GUI as a substitute for unsafe flashing or unclear protocol errors.
-- Large new configuration/macro formats without migration and power-loss semantics.
-- Adapter patches before the gamepad and adapter recovery paths are independently understood.
+## Deferred until foundations are proven
 
-## Recommended next actions
+- Broad claims of Windows/Linux/iOS/macOS compatibility without a physical test matrix.
+- Large macro or configuration formats without versioned migration and power-loss semantics.
+- Adapter patches before gamepad and adapter recovery paths are independently proven.
 
-1. Complete hardware Gates A–C and publish the resulting logs in the project’s test records.
-2. Add CI source-to-blob parity and semantic descriptor checks.
-3. Close configuration failure/rollback semantics and explicit device selection.
-4. Start the thin PySide6 GUI over the stabilized `core/` API.
-5. Re-evaluate BLE Feature 48, macros, battery reporting, and the adapter with actual memory and hardware evidence.
+## Next actions (in order)
+
+1. **Stage 1:** add semantic HID descriptor golden tests, source-to-blob parity in `verify.py`, explicit device selection in `core/`, and the stock-size `0xAE` dumper image.
+2. **Stage 2:** build the thin PySide6 GUI over `core/` and verify Flasher, Configurator, and Service tabs against `RV32Sim` + `MockBootloaderTransport`.
+3. **Stage 3** (when hardware arrives): run Gates A–C, dump the real bootloader and DataFlash, and verify MultiV2 on real hosts.
+4. **Stages 4 & 5:** expand flash sectors per real bootloader limits for BLE Feature 48, macros, and live battery; then move to 2.4G adapter patches.

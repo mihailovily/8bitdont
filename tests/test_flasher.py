@@ -207,6 +207,69 @@ def run_tests():
         pass
     print("[PASS] Unsafe ranges, overlapping sectors, address/zero ACK and permanent BUSY checks")
 
+    class EarlyRebootFinishTransport(MockBootloaderTransport):
+        def read(self, timeout_ms: int = 100) -> bytes:
+            if self.finished:
+                raise OSError("Device disconnected on reboot")
+            return super().read(timeout_ms)
+
+    tr_reb = EarlyRebootFinishTransport()
+    BootloaderClient(tr_reb, sleep_fn=lambda _: None).finish()
+    assert tr_reb.finished
+
+    class NoisyBusyRetryTransport(MockBootloaderTransport):
+        def __init__(self):
+            super().__init__(busy_polls=1)
+            self.crc_err_once = True
+            self.write_busy_once = True
+            self.write_err_once = True
+
+        def write(self, data: bytes) -> None:
+            op = struct.unpack_from("<H", data, 2)[0]
+            addr = struct.unpack_from("<I", data, 14)[0]
+            self._reply(OP_INIT, STATUS_OK)
+            if op == OP_CRC and self.crc_err_once:
+                self.crc_err_once = False
+                self._reply(OP_CRC, 0x0001, addr)
+                return
+            if op == OP_WRITE and self.write_busy_once:
+                self.write_busy_once = False
+                self._reply(OP_WRITE, STATUS_BUSY, addr)
+                super().write(data)
+                return
+            if op == OP_WRITE and self.write_err_once:
+                self.write_err_once = False
+                self._reply(OP_WRITE, 0x0002, addr)
+                return
+            super().write(data)
+
+    tr_noisy = NoisyBusyRetryTransport()
+    c_noisy = BootloaderClient(tr_noisy, sleep_fn=lambda _: None)
+    tiny = [DatSection(102, 0x6000, 128, 0x2066, 0, 79, 0, bytes(range(128)))]
+    st_n = c_noisy.flash_sections(tiny)
+    assert tr_noisy.finished and st_n["written_sectors"] == 1
+    assert bytes(tr_noisy.flash[0x6000 : 0x6080]) == bytes(range(128))
+
+    class DisconnectMidWriteTransport(MockBootloaderTransport):
+        def __init__(self):
+            super().__init__()
+            self.writes = 0
+
+        def write(self, data: bytes) -> None:
+            if struct.unpack_from("<H", data, 2)[0] == OP_WRITE:
+                self.writes += 1
+                if self.writes == 2:
+                    raise OSError("USB disconnected")
+            super().write(data)
+
+    tr_disc = DisconnectMidWriteTransport()
+    try:
+        BootloaderClient(tr_disc, sleep_fn=lambda _: None).flash_sections(tiny)
+        raise AssertionError("Expected mid-write OSError")
+    except OSError:
+        assert not tr_disc.finished
+    print("[PASS] Early-reboot finish, noisy/BUSY/retry ACKs, and mid-write disconnect")
+
     print("\nALL FLASHER TESTS PASSED")
 
 

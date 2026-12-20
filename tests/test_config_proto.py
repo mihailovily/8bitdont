@@ -178,6 +178,31 @@ def run_all():
     except ValueError:
         pass
 
+    class QueuedTransport(HidTransport):
+        def __init__(self, frames: list[bytes]):
+            super().__init__()
+            self.frames = list(frames)
+
+        def write(self, data: bytes) -> None:
+            pass
+
+        def read(self, timeout_ms: int = 100) -> bytes:
+            return self.frames.pop(0) if self.frames else b""
+
+    bd = bytes([0x10, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+    noisy_tr = QueuedTransport([
+        bytes([0x02, 0x00, 0x77]).ljust(64, b"\x00"),
+        (bytes([0x02, 0x00, 0x20]) + bd).ljust(64, b"\x00"),
+    ])
+    assert VendorHidClient(noisy_tr).read_bd_addr() == bd
+
+    for bad_info in (bytes([0x02, 0x00, 0xA0, 0x00, 0x00]), (bytes([0x02, 0x00, 0xA0]) + b"XX1234").ljust(64, b"\x00")):
+        try:
+            VendorHidClient(StaticTransport(bad_info)).get_info()
+            raise AssertionError("Expected invalid 0xA0 info rejection")
+        except (OSError, ValueError):
+            pass
+
     env.reset_called = False
     cli.reboot()
     assert env.reset_called is True

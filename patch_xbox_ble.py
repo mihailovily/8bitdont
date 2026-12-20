@@ -266,6 +266,19 @@ def verify_stock_layout(buf: bytearray, tail_needed: int):
     return len(checks)
 
 
+def _write_chunks(buf: bytearray, chunks: list[dict]) -> None:
+    limit = len(buf) - 4
+    for chunk in chunks:
+        off = chunk["file_off"]
+        data = chunk["data"]
+        end = off + len(data)
+        if off < 0 or end > limit:
+            raise ValueError(
+                f"Chunk {chunk['name']} out of bounds: 0x{off:x}..0x{end:x} (limit 0x{limit:x})"
+            )
+        buf[off:end] = data
+
+
 def _apply_v2_blob(orig_bin: bytes, cfg: dict):
     buf = bytearray(orig_bin)
     n_sig = verify_stock_layout(buf, 464)
@@ -284,10 +297,7 @@ def _apply_v2_blob(orig_bin: bytes, cfg: dict):
     if len(buf) < target_size:
         buf.extend(b"\xFF" * (target_size - len(buf)))
 
-    for chunk in cfg["chunks"]:
-        off = chunk["file_off"]
-        data = chunk["data"]
-        buf[off : off + len(data)] = data
+    _write_chunks(buf, cfg["chunks"])
 
     patched_bin = fix_checksums(bytes(buf))
     meta = {
@@ -326,10 +336,7 @@ def apply_patches(orig_bin: bytes, profile: str, profiles: dict | None = None):
     for foff, new_hw in [(0x0024AE, dedup_hw), (0x0024CE, dedup_hw), (0x00251E, notify_hw)]:
         struct.pack_into("<H", buf, foff, new_hw)
 
-    for chunk in cfg["chunks"]:
-        off = chunk["file_off"]
-        data = chunk["data"]
-        buf[off : off + len(data)] = data
+    _write_chunks(buf, cfg["chunks"])
 
     patched_bin = fix_checksums(bytes(buf))
     meta = {
