@@ -278,6 +278,7 @@ def run_all():
     assert rmap_len == 229
     assert parse_hid_report_map(env.sim.read_bytes(rmap_va, rmap_len)) == ({1: 19 * 8}, {3: 64})
     assert_xbox_hid_semantics(env.sim.read_bytes(rmap_va, rmap_len), "0b22")
+    assert (env.sim.r16(0x200024AA), env.sim.r16(0x200024CA), env.sim.r16(0x2000251A)) == (0x4651, 0x4651, 0x464D)
     assert env.ggs_calls == [(0, b"Xbox Wireless Controller")]
     assert len(env.gap_calls) == 2 and env.gap_calls[1][1][2:] == b"Xbox Wireless Controller"
     assert env.led_blinks == [(1, 3, 50, 200)]
@@ -337,6 +338,7 @@ def run_all():
     assert rmap_va == 0x20003808 and rmap_len == 198
     assert parse_hid_report_map(env.sim.read_bytes(rmap_va, rmap_len)) == ({1: 16 * 8}, {3: 64})
     assert_xbox_hid_semantics(env.sim.read_bytes(rmap_va, rmap_len), "0b13")
+    assert (env.sim.r16(0x200024AA), env.sim.r16(0x200024CA), env.sim.r16(0x2000251A)) == (0x4645, 0x4645, 0x4641)
     assert env.led_gpios == [(7, 0)] and not env.led_blinks
 
     p_dz = env.call_input(1 << 16, lx=0x8800, ly=0x0000, trig_8b=0x0020)
@@ -389,6 +391,7 @@ def run_all():
     assert env.sim.r32(0x20009584) == 0x00037850 and env.sim.r16(0x200097B0) == 127
     assert env.ggs_calls == [(0, b"8BitDo Ultimate 3C+")] and not env.gap_calls
     assert not env.led_blinks and not env.led_gpios
+    assert (env.sim.r16(0x200024AA), env.sim.r16(0x200024CA), env.sim.r16(0x2000251A)) == (0x466D, 0x466D, 0x467D)
     p_di = env.call_input((1 << 13) | (1 << 9) | (1 << 25) | (1 << 30), sticks_8b=0x44332211, trig_8b=0x6655)
     assert p_di[:11] == bytes([0x01, 0x00, 0x11, 0x22, 0x33, 0x44, 0x66, 0x55, 0x01, 0x03, 0x02])
     assert p_di[14] == 0xE3

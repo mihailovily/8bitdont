@@ -1,0 +1,2145 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>8bitdont — Памятка и конструктор ConfigV1 (Ultimate 3C+ MultiV2)</title>
+  <style>
+    /* =====================================================================
+       Дизайн-токены: тёмная инженерная тема без внешних зависимостей
+       ===================================================================== */
+    :root {
+      --bg-body: #0b0f14;
+      --bg-surface: #121821;
+      --bg-card: #161e29;
+      --bg-card-hover: #1b2533;
+      --bg-input: #0d1219;
+      --border: #243041;
+      --border-strong: #32435b;
+      --text-main: #e6edf5;
+      --text-muted: #93a4b8;
+      --text-dim: #64748b;
+
+      --accent-cyan: #22d3ee;
+      --accent-cyan-bg: rgba(34, 211, 238, 0.12);
+      --accent-emerald: #10b981;
+      --accent-emerald-bg: rgba(16, 185, 129, 0.14);
+      --accent-amber: #f59e0b;
+      --accent-amber-bg: rgba(245, 158, 11, 0.14);
+      --accent-rose: #f43f5e;
+      --accent-rose-bg: rgba(244, 63, 94, 0.14);
+      --accent-violet: #a78bfa;
+      --accent-violet-bg: rgba(167, 139, 250, 0.14);
+
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 16px;
+      --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+      --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.28);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-body);
+      color: var(--text-main);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    /* =====================================================================
+       Шапка и навигация по вкладкам
+       ===================================================================== */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(11, 15, 20, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 14px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, rgba(34, 211, 238, 0.2), rgba(16, 185, 129, 0.2));
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      display: grid;
+      place-items: center;
+      color: var(--accent-cyan);
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: #fff;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      background: var(--bg-surface);
+      padding: 4px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+    }
+
+    .tab-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--text-main);
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    .tab-btn.active {
+      background: var(--accent-cyan-bg);
+      color: var(--accent-cyan);
+      border-color: rgba(34, 211, 238, 0.35);
+    }
+
+    /* =====================================================================
+       Контейнер и общие компоненты
+       ===================================================================== */
+    .container {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 22px 20px 64px;
+    }
+
+    .tab-panel {
+      display: none;
+    }
+
+    .tab-panel.active {
+      display: block;
+      animation: fadeIn 0.18s ease;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-card);
+    }
+
+    .card-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .card-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0;
+    }
+
+    .code-tag {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--accent-cyan);
+      background: var(--accent-cyan-bg);
+      padding: 2px 7px;
+      border-radius: 6px;
+      border: 1px solid rgba(34, 211, 238, 0.25);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 3px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .badge-live {
+      color: var(--accent-emerald);
+      background: var(--accent-emerald-bg);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+
+    .badge-reboot {
+      color: var(--accent-amber);
+      background: var(--accent-amber-bg);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+    }
+
+    .badge-danger {
+      color: var(--accent-rose);
+      background: var(--accent-rose-bg);
+      border: 1px solid rgba(244, 63, 94, 0.3);
+    }
+
+    .badge-info {
+      color: var(--accent-cyan);
+      background: var(--accent-cyan-bg);
+      border: 1px solid rgba(34, 211, 238, 0.3);
+    }
+
+    .hint {
+      color: var(--text-muted);
+      font-size: 13px;
+      margin: 0 0 14px;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+    }
+
+    /* =====================================================================
+       Вкладка 1: Двухколоночный конструктор
+       ===================================================================== */
+    .builder-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(340px, 0.95fr);
+      gap: 20px;
+      align-items: start;
+    }
+
+    .builder-left {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .builder-right {
+      position: sticky;
+      top: 84px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* Карточки выбора профиля */
+    .profile-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .profile-card {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 12px;
+      cursor: pointer;
+      transition: all 0.16s ease;
+      text-align: left;
+      color: var(--text-main);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .profile-card:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-card-hover);
+    }
+
+    .profile-card.active {
+      border-color: var(--accent-cyan);
+      background: rgba(34, 211, 238, 0.08);
+      box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.25);
+    }
+
+    .profile-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .profile-id {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--accent-cyan);
+      font-weight: 700;
+    }
+
+    .profile-name {
+      font-weight: 700;
+      font-size: 14px;
+      color: #fff;
+    }
+
+    .profile-meta {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .profile-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+
+    /* Переключатели flags */
+    .flags-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .flag-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 11px 12px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      user-select: none;
+    }
+
+    .flag-item:hover {
+      border-color: var(--border-strong);
+    }
+
+    .flag-item.active {
+      border-color: var(--accent-emerald);
+      background: rgba(16, 185, 129, 0.08);
+    }
+
+    .flag-item input[type="checkbox"] {
+      margin-top: 3px;
+      width: 16px;
+      height: 16px;
+      accent-color: var(--accent-emerald);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .flag-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 3px;
+    }
+
+    .flag-name {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 12px;
+      color: #fff;
+    }
+
+    .flag-val {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--accent-cyan);
+    }
+
+    .flag-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .formula-bar {
+      margin-top: 12px;
+      padding: 10px 12px;
+      background: var(--bg-input);
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-sm);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-main);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* Сегментные кнопки */
+    .seg-group {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .seg-btn {
+      appearance: none;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      border-radius: var(--radius-sm);
+      padding: 10px 10px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      text-align: left;
+    }
+
+    .seg-btn:hover {
+      border-color: var(--border-strong);
+      color: var(--text-main);
+    }
+
+    .seg-btn.active {
+      border-color: var(--accent-cyan);
+      background: var(--accent-cyan-bg);
+      color: #fff;
+    }
+
+    .seg-btn small {
+      display: block;
+      margin-top: 3px;
+      font-weight: 400;
+      color: var(--text-muted);
+      font-size: 11px;
+    }
+
+    /* Слайдеры и пресеты */
+    .presets-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .chip-btn {
+      appearance: none;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .chip-btn:hover {
+      border-color: var(--accent-cyan);
+      color: var(--accent-cyan);
+    }
+
+    .sliders-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .slider-box {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+    }
+
+    .slider-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-size: 12px;
+    }
+
+    .slider-label {
+      font-weight: 600;
+      color: var(--text-main);
+    }
+
+    .slider-val {
+      font-family: var(--font-mono);
+      color: var(--accent-cyan);
+      font-weight: 700;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent-cyan);
+      cursor: pointer;
+    }
+
+    /* Визуализация мёртвых зон */
+    .dz-viz-row {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .dz-viz-card {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dz-viz-title {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .stick-ring {
+      width: 64px;
+      height: 64px;
+      border-radius: 50%;
+      border: 2px solid var(--border-strong);
+      background: radial-gradient(circle, rgba(34, 211, 238, 0.06), transparent 70%);
+      position: relative;
+      display: grid;
+      place-items: center;
+    }
+
+    .stick-ring::before, .stick-ring::after {
+      content: "";
+      position: absolute;
+      background: rgba(148, 163, 184, 0.2);
+    }
+
+    .stick-ring::before { width: 100%; height: 1px; }
+    .stick-ring::after { height: 100%; width: 1px; }
+
+    .stick-dz {
+      border-radius: 50%;
+      background: rgba(245, 158, 11, 0.28);
+      border: 1px solid var(--accent-amber);
+      transition: width 0.12s ease, height 0.12s ease;
+    }
+
+    .trig-bar-wrap {
+      width: 100%;
+      height: 64px;
+      display: flex;
+      align-items: center;
+    }
+
+    .trig-track {
+      width: 100%;
+      height: 16px;
+      border-radius: 999px;
+      background: rgba(34, 211, 238, 0.16);
+      border: 1px solid var(--border-strong);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .trig-dz {
+      height: 100%;
+      background: rgba(245, 158, 11, 0.55);
+      border-right: 2px solid var(--accent-amber);
+      transition: width 0.12s ease;
+    }
+
+    /* Лепестки */
+    .paddles-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .paddle-row {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 12px;
+    }
+
+    .paddle-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .paddle-info {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .paddle-title {
+      font-weight: 700;
+      color: #fff;
+      font-size: 13px;
+    }
+
+    .paddle-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .paddle-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    select.select-input, input.text-input {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      color: var(--text-main);
+      border-radius: var(--radius-sm);
+      padding: 7px 10px;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      outline: none;
+    }
+
+    select.select-input:focus, input.text-input:focus {
+      border-color: var(--accent-cyan);
+    }
+
+    .paddle-mask-pill {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      color: var(--accent-emerald);
+      min-width: 110px;
+      text-align: center;
+    }
+
+    .combo-grid {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+      gap: 6px;
+    }
+
+    .combo-chip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .combo-chip.active {
+      border-color: var(--accent-cyan);
+      background: var(--accent-cyan-bg);
+      color: #fff;
+    }
+
+    .combo-chip input {
+      accent-color: var(--accent-cyan);
+      margin: 0;
+    }
+
+    /* =====================================================================
+       Правая панель: JSON, кнопки, CLI и 36-байтный бинарник
+       ===================================================================== */
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-main);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 8px 12px;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .btn:hover {
+      border-color: var(--accent-cyan);
+      color: #fff;
+    }
+
+    .btn-primary {
+      background: var(--accent-cyan-bg);
+      border-color: rgba(34, 211, 238, 0.45);
+      color: var(--accent-cyan);
+    }
+
+    .btn-primary:hover {
+      background: rgba(34, 211, 238, 0.22);
+    }
+
+    .btn-danger {
+      border-color: rgba(244, 63, 94, 0.35);
+      color: var(--accent-rose);
+    }
+
+    .btn-danger:hover {
+      background: var(--accent-rose-bg);
+    }
+
+    pre.code-block {
+      margin: 0;
+      padding: 12px 14px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.5;
+      color: #dbeafe;
+      overflow-x: auto;
+    }
+
+    .cmd-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 9px 12px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--accent-emerald);
+    }
+
+    .cmd-box code {
+      word-break: break-all;
+    }
+
+    /* 36-байтный бинарный дамп */
+    .hex-grid {
+      display: grid;
+      grid-template-columns: repeat(9, minmax(0, 1fr));
+      gap: 4px;
+      margin-top: 8px;
+    }
+
+    .hex-byte {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      text-align: center;
+      padding: 5px 2px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      cursor: default;
+      transition: transform 0.1s ease, filter 0.1s ease;
+    }
+
+    .hex-byte:hover {
+      transform: translateY(-1px);
+      filter: brightness(1.25);
+    }
+
+    .hb-hdr  { background: rgba(34, 211, 238, 0.15); border-color: rgba(34, 211, 238, 0.35); color: #67e8f9; }
+    .hb-mode { background: rgba(16, 185, 129, 0.15); border-color: rgba(16, 185, 129, 0.35); color: #6ee7b7; }
+    .hb-gain { background: rgba(245, 158, 11, 0.15); border-color: rgba(245, 158, 11, 0.35); color: #fcd34d; }
+    .hb-dz   { background: rgba(167, 139, 250, 0.15); border-color: rgba(167, 139, 250, 0.35); color: #c4b5fd; }
+    .hb-pad  { background: rgba(56, 189, 248, 0.15); border-color: rgba(56, 189, 248, 0.35); color: #7dd3fc; }
+    .hb-rsv  { background: rgba(148, 163, 184, 0.12); border-color: rgba(148, 163, 184, 0.3); color: #94a3b8; }
+    .hb-crc  { background: rgba(244, 63, 94, 0.18); border-color: rgba(244, 63, 94, 0.45); color: #fda4af; }
+
+    .hex-tooltip {
+      margin-top: 8px;
+      padding: 7px 10px;
+      border-radius: 6px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      min-height: 32px;
+      display: flex;
+      align-items: center;
+    }
+
+    /* =====================================================================
+       Вкладки 2, 3, 4: сетки, таблицы, хоткеи, карты памяти
+       ===================================================================== */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .hotkey-card {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .kbd-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    kbd {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 9px;
+      border-radius: 6px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 2px 0 #070a0e;
+      color: #fff;
+    }
+
+    .plus {
+      color: var(--text-dim);
+      font-weight: 700;
+    }
+
+    .callout {
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      background: rgba(245, 158, 11, 0.08);
+      color: #fde68a;
+      font-size: 13px;
+    }
+
+    .callout-info {
+      border-color: rgba(34, 211, 238, 0.35);
+      background: rgba(34, 211, 238, 0.08);
+      color: #cffafe;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    th, td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+
+    th {
+      background: var(--bg-input);
+      color: var(--text-muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      font-weight: 700;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    tr:hover td {
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    .cli-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .cli-item {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+    }
+
+    .cli-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+
+    .df-bar {
+      display: flex;
+      width: 100%;
+      height: 36px;
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      border: 1px solid var(--border-strong);
+      margin: 12px 0;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .df-seg {
+      display: grid;
+      place-items: center;
+      white-space: nowrap;
+      overflow: hidden;
+      padding: 0 4px;
+    }
+
+    /* Модальное окно загрузки JSON и тост */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      backdrop-filter: blur(4px);
+      display: none;
+      place-items: center;
+      z-index: 100;
+      padding: 20px;
+    }
+
+    .modal-backdrop.open {
+      display: grid;
+    }
+
+    .modal {
+      width: 100%;
+      max-width: 540px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      padding: 20px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+    }
+
+    textarea.json-area {
+      width: 100%;
+      min-height: 220px;
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      color: var(--text-main);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      padding: 12px;
+      resize: vertical;
+      margin: 10px 0;
+    }
+
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 120;
+      background: #0f172a;
+      color: #fff;
+      border: 1px solid var(--accent-emerald);
+      padding: 10px 16px;
+      border-radius: var(--radius-sm);
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      transform: translateY(12px);
+      pointer-events: none;
+      transition: all 0.2s ease;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .toast.err {
+      border-color: var(--accent-rose);
+      color: #fecdd3;
+    }
+
+    /* =====================================================================
+       Адаптивность
+       ===================================================================== */
+    @media (max-width: 1040px) {
+      .builder-grid {
+        grid-template-columns: 1fr;
+      }
+      .builder-right {
+        position: static;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .profile-grid, .flags-grid, .seg-group, .sliders-grid, .grid-2, .grid-3 {
+        grid-template-columns: 1fr;
+      }
+      .dz-viz-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .hex-grid {
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- Шапка и вкладки -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-icon">8B</div>
+        <div>
+          <div class="brand-title">8bitdont — Памятка и конструктор ConfigV1</div>
+          <div class="brand-sub">8BitDo Ultimate 3C+ • MultiV2 • WCH CH585 (r79 v1.02)</div>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="builder">Конструктор ConfigV1</button>
+        <button class="tab-btn" data-tab="hotkeys">Хоткеи и профили</button>
+        <button class="tab-btn" data-tab="cli">Шпаргалка CLI</button>
+        <button class="tab-btn" data-tab="memory">Карта памяти и битов</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ===================================================================
+         ВКЛАДКА 1: КОНСТРУКТОР ConfigV1
+         =================================================================== -->
+    <section id="tab-builder" class="tab-panel active">
+      <div class="builder-grid">
+        <!-- Левая колонка: настройки -->
+        <div class="builder-left">
+          <!-- 1. ble_profile -->
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">BLE-профиль <span class="code-tag">ble_profile</span></h2>
+              <span class="badge badge-reboot">Нужен ребут</span>
+            </div>
+            <p class="hint">Определяет, каким контроллером геймпад представляется по Bluetooth (имя, VID:PID, HID Report Map и сдвиг MAC-адреса). Проводной USB и 2.4G не затрагиваются.</p>
+            <div class="profile-grid" id="profile-cards">
+              <button type="button" class="profile-card" data-profile="0">
+                <div class="profile-top">
+                  <span class="profile-id">ble_profile = 0</span>
+                  <span class="badge badge-info">1 мигание</span>
+                </div>
+                <div class="profile-name">DInput (Stock)</div>
+                <div class="profile-meta">2DC8:2067 • 31 Б • BD_ADDR +0</div>
+                <div class="profile-desc">Имя «8BitDo Ultimate 3C+». Полная совместимость со стоком + работают DZ, инверсия Y, ремапы и гейн вибры.</div>
+              </button>
+              <button type="button" class="profile-card" data-profile="1">
+                <div class="profile-top">
+                  <span class="profile-id">ble_profile = 1</span>
+                  <span class="badge badge-info">2 мигания</span>
+                </div>
+                <div class="profile-name">Xbox Series X|S</div>
+                <div class="profile-meta">045E:0B13 • 16 Б • BD_ADDR +1</div>
+                <div class="profile-desc">«Xbox Wireless Controller». 16-бит стики, 10-бит курки + стопперы, Share, 4-кан. вибра. Нативно для Win / iOS / macOS / Linux.</div>
+              </button>
+              <button type="button" class="profile-card active" data-profile="2">
+                <div class="profile-top">
+                  <span class="profile-id">ble_profile = 2</span>
+                  <span class="badge badge-info">3 мигания</span>
+                </div>
+                <div class="profile-name">Xbox Elite Series 2</div>
+                <div class="profile-meta">045E:0B22 • 19 Б • BD_ADDR +2</div>
+                <div class="profile-desc">Дефолт. Всё из 0B13 + независимые лепестки P1–P4 (в Steam Input с Xbox Extended Feature Support Driver).</div>
+              </button>
+            </div>
+          </div>
+
+          <!-- 2. flags -->
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Флаги поведения <span class="code-tag">flags</span></h2>
+              <span class="badge badge-live">Битовая маска (сумма)</span>
+            </div>
+            <p class="hint">Одно число от 0 до 15, получаемое сложением активных опций. Например, инверсия левого Y (1) + Share на Star (4) дают <span class="mono">flags = 5</span>.</p>
+            <div class="flags-grid" id="flags-grid">
+              <label class="flag-item" data-bit="1">
+                <input type="checkbox" id="flag-1" value="1">
+                <div>
+                  <div class="flag-head">
+                    <span class="flag-name">INV_LY</span>
+                    <span class="flag-val">бит 0 • +1 (0x01)</span>
+                    <span class="badge badge-live">На лету</span>
+                  </div>
+                  <div class="flag-desc">Инверсия оси Y левого стика.</div>
+                </div>
+              </label>
+              <label class="flag-item" data-bit="2">
+                <input type="checkbox" id="flag-2" value="2">
+                <div>
+                  <div class="flag-head">
+                    <span class="flag-name">INV_RY</span>
+                    <span class="flag-val">бит 1 • +2 (0x02)</span>
+                    <span class="badge badge-live">На лету</span>
+                  </div>
+                  <div class="flag-desc">Инверсия оси Y правого стика.</div>
+                </div>
+              </label>
+              <label class="flag-item" data-bit="4">
+                <input type="checkbox" id="flag-4" value="4">
+                <div>
+                  <div class="flag-head">
+                    <span class="flag-name">SHARE_STAR</span>
+                    <span class="flag-val">бит 2 • +4 (0x04)</span>
+                    <span class="badge badge-live">На лету</span>
+                  </div>
+                  <div class="flag-desc">Кнопка Share переносится с комбо View+Menu на отдельную кнопку Star.</div>
+                </div>
+              </label>
+              <label class="flag-item" data-bit="8">
+                <input type="checkbox" id="flag-8" value="8">
+                <div>
+                  <div class="flag-head">
+                    <span class="flag-name">SAME_BDADDR</span>
+                    <span class="flag-val">бит 3 • +8 (0x08)</span>
+                    <span class="badge badge-reboot">Нужен ребут</span>
+                  </div>
+                  <div class="flag-desc">Не сдвигать Bluetooth MAC-адрес (<span class="mono">BD_ADDR[0]</span>) по номеру профиля.</div>
+                </div>
+              </label>
+            </div>
+            <div class="formula-bar">
+              <span>Итоговая формула:</span>
+              <span id="flags-formula" style="color: var(--accent-cyan);">0 = 0 (0x00)</span>
+            </div>
+          </div>
+
+          <!-- 3. rumble_mode + rumble_gain -->
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Вибрация <span class="code-tag">rumble_mode</span> <span class="code-tag">rumble_gain</span></h2>
+              <span class="badge badge-live">На лету</span>
+            </div>
+            <p class="hint">Управление 4-канальной виброотдачей (рукояти L/R и импульсные курки LT/RT). Усиление задаётся в процентах от 0 до 100.</p>
+            <div class="seg-group" id="rumble-mode-group">
+              <button type="button" class="seg-btn active" data-rmode="0">
+                0 — Нативная 4-кан.
+                <small>Раздельные L, R, LT, RT</small>
+              </button>
+              <button type="button" class="seg-btn" data-rmode="1">
+                1 — Свести в рукояти
+                <small>L=max(L,LT), R=max(R,RT), курки 0</small>
+              </button>
+              <button type="button" class="seg-btn" data-rmode="2">
+                2 — Выкл
+                <small>Глушит Xbox 0x03 и DInput 0x05</small>
+              </button>
+            </div>
+            <div class="presets-row">
+              <button type="button" class="chip-btn" data-gain-preset="100,100,100,100">Пресет: 100% все</button>
+              <button type="button" class="chip-btn" data-gain-preset="100,100,40,40">Мягкие курки 100/100/40/40</button>
+              <button type="button" class="chip-btn" data-gain-preset="100,100,0,0">Только рукояти 100/100/0/0</button>
+              <button type="button" class="chip-btn" data-gain-preset="60,60,60,60">Тихий 60%</button>
+            </div>
+            <div class="sliders-grid">
+              <div class="slider-box">
+                <div class="slider-top"><span class="slider-label">L (Левая рукоять)</span><span class="slider-val" id="val-gain-0">100%</span></div>
+                <input type="range" min="0" max="100" value="100" id="gain-0">
+              </div>
+              <div class="slider-box">
+                <div class="slider-top"><span class="slider-label">R (Правая рукоять)</span><span class="slider-val" id="val-gain-1">100%</span></div>
+                <input type="range" min="0" max="100" value="100" id="gain-1">
+              </div>
+              <div class="slider-box">
+                <div class="slider-top"><span class="slider-label">LT (Левый курок)</span><span class="slider-val" id="val-gain-2">100%</span></div>
+                <input type="range" min="0" max="100" value="100" id="gain-2">
+              </div>
+              <div class="slider-box">
+                <div class="slider-top"><span class="slider-label">RT (Правый курок)</span><span class="slider-val" id="val-gain-3">100%</span></div>
+                <input type="range" min="0" max="100" value="100" id="gain-3">
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. led_mode -->
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Индикация LED <span class="code-tag">led_mode</span></h2>
+              <span class="badge badge-reboot">Нужен ребут</span>
+            </div>
+            <p class="hint">Поведение светодиодов (PB14, PA8, PA12) при инициализации BLE-стека.</p>
+            <div class="seg-group" id="led-mode-group" style="margin-bottom: 0;">
+              <button type="button" class="seg-btn active" data-lmode="0">
+                0 — Мигнуть профилем + сток
+                <small>1/2/3 мигания при старте</small>
+              </button>
+              <button type="button" class="seg-btn" data-lmode="1">
+                1 — Чистый сток
+                <small>Без доп. индикации профиля</small>
+              </button>
+              <button type="button" class="seg-btn" data-lmode="2">
+                2 — Все диоды выкл
+                <small>Гасит PB14, PA8 и PA12</small>
+              </button>
+            </div>
+          </div>
+
+          <!-- 5. deadzone -->
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Мёртвые зоны <span class="code-tag">deadzone</span></h2>
+              <span class="badge badge-live">На лету</span>
+            </div>
+            <p class="hint">Диапазон <span class="mono">0..50%</span> в порядке <span class="mono">[LS, RS, LT, RT]</span>. Всё внутри порога обнуляется (центр 32768 для стиков, 0 для курков), а оставшийся ход <strong>линейно растягивается</strong> до полного максимума без рывка.</p>
+            <div class="sliders-grid">
+              <div class="slider-box">
+                <div class="slider-top"><span class="slider-label">LS (Левый стик)</span><span class="slider-val" id="val-dz-0">0%</span></div>
+                <input type="range" min="0" max="50" value="0" id="dz-0">
+              </div>
+              <div class="slider-box">
+                <div class="slider-top"><span class="slider-label">RS (Правый стик)</span><span class="slider-val" id="val-dz-1">0%</span></div>
+                <input type="range" min="0" max="50" value="0" id="dz-1">
+              </div>
+              <div class="slider-box">
+                <div class="slider-top"><span class="slider-label">LT (Левый курок)</span><span class="slider-val" id="val-dz-2">0%</span></div>
+                <input type="range" min="0" max="50" value="0" id="dz-2">
+              </div>
+              <div class="slider-box">
+                <div class="slider-top"><span class="slider-label">RT (Правый курок)</span><span class="slider-val" id="val-dz-3">0%</span></div>
+                <input type="range" min="0" max="50" value="0" id="dz-3">
+              </div>
+            </div>
+            <div class="dz-viz-row">
+              <div class="dz-viz-card">
+                <div class="dz-viz-title">LS</div>
+                <div class="stick-ring"><div class="stick-dz" id="viz-dz-0"></div></div>
+              </div>
+              <div class="dz-viz-card">
+                <div class="dz-viz-title">RS</div>
+                <div class="stick-ring"><div class="stick-dz" id="viz-dz-1"></div></div>
+              </div>
+              <div class="dz-viz-card">
+                <div class="dz-viz-title">LT</div>
+                <div class="trig-bar-wrap"><div class="trig-track"><div class="trig-dz" id="viz-dz-2"></div></div></div>
+              </div>
+              <div class="dz-viz-card">
+                <div class="dz-viz-title">RT</div>
+                <div class="trig-bar-wrap"><div class="trig-track"><div class="trig-dz" id="viz-dz-3"></div></div></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 6. paddles -->
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Лепестки и доп. бамперы <span class="code-tag">paddles</span></h2>
+              <span class="badge badge-live">На лету</span>
+            </div>
+            <p class="hint">4 битовые маски <span class="mono">u32</span> строго в порядке <span class="mono">[PR, PL, L4, R4]</span>. При значении <span class="mono">0</span> лепесток в профиле <span class="mono">0B22</span> работает как независимый <span class="mono">P1–P4</span>. Если назначена маска ≠ 0 — срабатывает аппаратный ремап, а независимый бит P1–P4 подавляется.</p>
+            <div class="paddles-list" id="paddles-list"></div>
+          </div>
+        </div>
+
+        <!-- Правая колонка: закреплённый результат -->
+        <aside class="builder-right">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Готовый <span class="code-tag">cfg.json</span></h2>
+              <span id="reboot-status-badge" class="badge badge-live">Применится на лету</span>
+            </div>
+            <pre class="code-block" id="json-output"></pre>
+            <div class="btn-row" style="margin-top: 12px;">
+              <button type="button" class="btn btn-primary" id="btn-copy-json">Копировать JSON</button>
+              <button type="button" class="btn" id="btn-download-json">Скачать cfg.json</button>
+              <button type="button" class="btn" id="btn-load-json">Загрузить JSON</button>
+              <button type="button" class="btn btn-danger" id="btn-reset-cfg">Сбросить</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Команда применения</h2>
+            </div>
+            <div class="cmd-box">
+              <code id="apply-cmd">python -m core.config_proto apply cfg.json</code>
+              <button type="button" class="btn" id="btn-copy-apply" style="padding: 5px 10px;">Копировать</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Бинарный <span class="code-tag">ConfigV1</span> (36 Б)</h2>
+              <span class="mono" style="font-size: 11px; color: var(--accent-rose);" id="crc-display">CRC: 0x0000</span>
+            </div>
+            <p class="hint" style="margin-bottom: 6px; font-size: 12px;">Формат <span class="mono">&lt;H6B4B4B4IHH</span> (little-endian), DataFlash <span class="mono">32..67</span>. Наведи на любой байт для расшифровки.</p>
+            <div class="hex-grid" id="hex-grid"></div>
+            <div class="hex-tooltip" id="hex-tooltip">Наведите курсор на байт выше, чтобы увидеть поле структуры ConfigV1.</div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         ВКЛАДКА 2: ХОТКЕИ И ПРОФИЛИ
+         =================================================================== -->
+    <section id="tab-hotkeys" class="tab-panel">
+      <div class="stack">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Хоткеи на геймпаде (MultiV2)</h2>
+          </div>
+          <div class="grid-3">
+            <div class="hotkey-card">
+              <div class="kbd-row">
+                <kbd>LB</kbd><span class="plus">+</span><kbd>RB</kbd><span class="plus">+</span><kbd>Menu</kbd><span class="plus">+</span><kbd>A</kbd>
+              </div>
+              <div><strong>Профиль 0 — DInput (Stock)</strong></div>
+              <div class="hint" style="margin:0;">Держать ~1–1.5 сек (120 тиков). Автосохранение в DataFlash и автоматический ребут.</div>
+            </div>
+            <div class="hotkey-card">
+              <div class="kbd-row">
+                <kbd>LB</kbd><span class="plus">+</span><kbd>RB</kbd><span class="plus">+</span><kbd>Menu</kbd><span class="plus">+</span><kbd>B</kbd>
+              </div>
+              <div><strong>Профиль 1 — Xbox Series (0B13)</strong></div>
+              <div class="hint" style="margin:0;">Держать ~1–1.5 сек (120 тиков). Автосохранение в DataFlash и автоматический ребут.</div>
+            </div>
+            <div class="hotkey-card">
+              <div class="kbd-row">
+                <kbd>LB</kbd><span class="plus">+</span><kbd>RB</kbd><span class="plus">+</span><kbd>Menu</kbd><span class="plus">+</span><kbd>X</kbd>
+              </div>
+              <div><strong>Профиль 2 — Xbox Elite 2 (0B22)</strong></div>
+              <div class="hint" style="margin:0;">Держать ~1–1.5 сек (120 тиков). Автосохранение в DataFlash и автоматический ребут.</div>
+            </div>
+          </div>
+
+          <div class="grid-2" style="margin-top: 14px;">
+            <div class="hotkey-card">
+              <div class="kbd-row">
+                <kbd>View</kbd><span class="plus">+</span><kbd>Menu</kbd>
+                <span class="badge badge-info">flags &amp; 4 == 0</span>
+              </div>
+              <div><strong>Кнопка Share (по умолчанию в 0B13 / 0B22)</strong></div>
+              <div class="hint" style="margin:0;">Отправляет Consumer Record (<span class="mono">0x00B2</span>) и глушит сами View и Menu, пока зажаты.</div>
+            </div>
+            <div class="hotkey-card">
+              <div class="kbd-row">
+                <kbd>Star (★)</kbd>
+                <span class="badge badge-live">flags &amp; 4 != 0</span>
+              </div>
+              <div><strong>Кнопка Share на отдельной Star</strong></div>
+              <div class="hint" style="margin:0;">При включённом <span class="mono">SHARE_STAR</span> кнопка Star работает как Share, а View+Menu остаются обычными кнопками.</div>
+            </div>
+          </div>
+
+          <div class="callout" style="margin-top: 14px;">
+            <strong>Важно знать:</strong> проверка хоткеев смены профиля живёт внутри BLE-сборщика отчётов (<span class="mono">build_input_report_v2</span>), поэтому на железе она может требовать активного BLE-соединения. Если геймпад не спарен — профиль всегда можно сменить по USB командой <span class="mono">0xA2</span>. После смены профиля обязательно удаляй старую пару геймпада в настройках Bluetooth ОС (особенно при <span class="mono">SAME_BDADDR</span>).
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Сравнение трёх BLE-профилей</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Профиль</th>
+                  <th>VID:PID</th>
+                  <th>Имя по BLE</th>
+                  <th>Репорт</th>
+                  <th>Стики / Курки</th>
+                  <th>Лепестки</th>
+                  <th>LED</th>
+                  <th>BD_ADDR</th>
+                  <th>ОС / Совместимость</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>0 — DInput</strong></td>
+                  <td class="mono">2DC8:2067</td>
+                  <td>8BitDo Ultimate 3C+</td>
+                  <td class="mono">31 Б</td>
+                  <td>8-бит / 8-бит</td>
+                  <td>Сток DInput / ремапы</td>
+                  <td>1×</td>
+                  <td class="mono">+0</td>
+                  <td>Сток (Android / старые игры)</td>
+                </tr>
+                <tr>
+                  <td><strong>1 — Xbox Series</strong></td>
+                  <td class="mono">045E:0B13</td>
+                  <td>Xbox Wireless Controller</td>
+                  <td class="mono">16 Б</td>
+                  <td>16-бит TMR / 10-бит</td>
+                  <td>Аппаратные ремапы</td>
+                  <td>2×</td>
+                  <td class="mono">+1</td>
+                  <td>Нативно Win / iOS / macOS / Linux</td>
+                </tr>
+                <tr>
+                  <td><strong>2 — Xbox Elite 2</strong></td>
+                  <td class="mono">045E:0B22</td>
+                  <td>Xbox Wireless Controller</td>
+                  <td class="mono">19 Б</td>
+                  <td>16-бит TMR / 10-бит</td>
+                  <td>Независимые P1–P4 + ремапы</td>
+                  <td>3×</td>
+                  <td class="mono">+2</td>
+                  <td>Win + Steam Input (P1–P4) / Linux</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">На лету vs Нужен ребут</h2>
+            </div>
+            <p><span class="badge badge-live">Применяется сразу (на лету)</span></p>
+            <ul style="margin: 6px 0 14px 18px; color: var(--text-muted);">
+              <li><span class="mono">deadzone</span> (LS, RS, LT, RT)</li>
+              <li><span class="mono">rumble_mode</span> и <span class="mono">rumble_gain</span></li>
+              <li><span class="mono">paddles</span> (слоты PR, PL, L4, R4 сразу пишутся в RAM)</li>
+              <li>Флаги <span class="mono">INV_LY</span>, <span class="mono">INV_RY</span>, <span class="mono">SHARE_STAR</span></li>
+            </ul>
+            <p><span class="badge badge-reboot">Требуется перезагрузка (0xA4)</span></p>
+            <ul style="margin: 6px 0 0 18px; color: var(--text-muted);">
+              <li><span class="mono">ble_profile</span> (пересборка PnP ID, Report Map, имени и длин пакетов)</li>
+              <li>Флаг <span class="mono">SAME_BDADDR</span> (пересчёт MAC-адреса при старте)</li>
+              <li><span class="mono">led_mode</span> (применяется в <span class="mono">HidEmu_Init</span> при загрузке)</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Два разных ребута: 0x50 vs 0xA4</h2>
+            </div>
+            <div class="callout-info callout" style="margin-bottom: 12px;">
+              <strong><span class="mono">cmd 0x50</span> — вход в BOOT-режим (<span class="mono">2DC8:2065</span>)</strong><br>
+              Команда <span class="mono">python -m core.flasher boot</span>. Пишет магик <span class="mono">0x5A5AA5A5</span> в RAM и прыгает в загрузчик. Нужна только для прошивки <span class="mono">.dat</span>. Работает и на стоке.
+            </div>
+            <div class="callout" style="border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.08); color: #d1fae5;">
+              <strong><span class="mono">cmd 0xA4</span> — обычный софт-ребут (<span class="mono">2DC8:2066</span>)</strong><br>
+              Команда <span class="mono">python -m core.config_proto reboot</span> (или флаг <span class="mono">--reboot</span> у <span class="mono">apply</span>). Вызывает <span class="mono">SYS_ResetExecute</span> и перезапускает рабочую прошивку, чтобы применился новый BLE-профиль.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         ВКЛАДКА 3: ШПАРГАЛКА CLI
+         =================================================================== -->
+    <section id="tab-cli" class="tab-panel">
+      <div class="stack">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">1. Сборка, патчинг и тесты</h2></div>
+            <div class="cli-list" id="cli-build"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">2. Прошивка и BOOT (core.flasher)</h2></div>
+            <div class="cli-list" id="cli-flasher"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2 class="card-title">3. Конфигурация и дампы по USB (core.config_proto)</h2></div>
+          <div class="cli-list" id="cli-config"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Чеклист безопасного первого запуска на железе</h2>
+            <span class="badge badge-danger">Строго по порядку</span>
+          </div>
+          <div class="grid-3">
+            <div class="hotkey-card">
+              <span class="badge badge-live" style="align-self: flex-start;">Gate A — Откат стока</span>
+              <div><strong>Доказать повторяемый возврат на сток</strong></div>
+              <div class="hint" style="margin:0;">Войти в BOOT (<span class="mono">2DC8:2065</span>), прошить оригинальный <span class="mono">Ultimate_3C_Plus_r79_V1.02.dat</span> и убедиться, что геймпад нормально стартует. Пока откат не проверен — дальше не идём.</div>
+            </div>
+            <div class="hotkey-card">
+              <span class="badge badge-info" style="align-self: flex-start;">Gate B — Сток-размер v1</span>
+              <div><strong>Проверить v1 (209 920 Б)</strong></div>
+              <div class="hint" style="margin:0;">Залить <span class="mono">0b13</span> или <span class="mono">0b22</span>, удалить старую пару в ОС, проверить оси, курки, Share, лепестки и 4-кан. вибру. Откатиться обратно на сток.</div>
+            </div>
+            <div class="hotkey-card">
+              <span class="badge badge-reboot" style="align-self: flex-start;">Gate C — MultiV2 + Дампы</span>
+              <div><strong>52 сектора (212 992 Б) и дампы</strong></div>
+              <div class="hint" style="margin:0;">Прошить MultiV2, проверить <span class="mono">config_proto info</span>, сразу снять <span class="mono">dump-boot</span> (24 КБ бутлоадер) и <span class="mono">dump-df</span> (DataFlash + калибровки <span class="mono">0x200..0x5FF</span>).</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         ВКЛАДКА 4: КАРТА ПАМЯТИ И БИТОВ
+         =================================================================== -->
+    <section id="tab-memory" class="tab-panel">
+      <div class="stack">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Карта DataFlash (WCH CH585)</h2>
+            <span class="badge badge-info">Страница 0 = 256 Б</span>
+          </div>
+          <p class="hint">При каждом сохранении <span class="mono">ConfigV1</span> прошивка читает всю 256-байтную страницу 0, меняет только байты <span class="mono">32..67</span>, пересчитывает <span class="mono">CRC-16/MODBUS</span> на <span class="mono">254..255</span> и перезаписывает страницу. Блок заводских калибровок <span class="mono">0x200..0x5FF</span> не затрагивается.</p>
+          <div class="df-bar">
+            <div class="df-seg" style="width: 14%; background: rgba(148,163,184,0.22); color: #e2e8f0;" title="0..31 (32 Б): сток NV (BD_ADDR, ID 26..33)">0..31 Сток</div>
+            <div class="df-seg" style="width: 18%; background: rgba(34,211,238,0.25); color: #67e8f9;" title="32..67 (36 Б): наш ConfigV1">32..67 ConfigV1</div>
+            <div class="df-seg" style="width: 60%; background: rgba(16,185,129,0.14); color: #6ee7b7;" title="68..253 (186 Б): свободно">68..253 Свободно (186 Б)</div>
+            <div class="df-seg" style="width: 8%; background: rgba(244,63,94,0.28); color: #fda4af;" title="254..255 (2 Б): CRC-16/MODBUS страницы">CRC</div>
+          </div>
+          <div class="callout-info callout">
+            <strong>Заводские калибровки:</strong> смещение <span class="mono">0x200..0x5FF</span> (1024 Б) — калибровка стиков/курков и фабричный тест (<span class="mono">cmd 0x36</span>). Никогда не стираем и всегда сохраняем через <span class="mono">dump-df</span>.
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Команды USB <span class="code-tag">if1</span> (Usage Page 0xFFA0)</h2>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Cmd</th><th>Источник</th><th>Назначение</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td class="mono">0x50</td><td>Сток</td><td>Программный вход в BOOT-режим (<span class="mono">2DC8:2065</span>)</td></tr>
+                  <tr><td class="mono">0x77</td><td>Сток / v2</td><td>Ping (эхо 0x77)</td></tr>
+                  <tr><td class="mono">0xA0</td><td>MultiV2</td><td>Info: <span class="mono">"8B"</span>, версия, активный профиль, размер конфига</td></tr>
+                  <tr><td class="mono">0xA1</td><td>MultiV2</td><td>Чтение 36 байт <span class="mono">ConfigV1</span></td></tr>
+                  <tr><td class="mono">0xA2</td><td>MultiV2</td><td>Атомарная запись <span class="mono">ConfigV1</span> (<span class="mono">0=OK, 1=CRC/val, 2=DF</span>)</td></tr>
+                  <tr><td class="mono">0xA3</td><td>MultiV2</td><td>Атомарный сброс <span class="mono">ConfigV1</span> к дефолтам</td></tr>
+                  <tr><td class="mono">0xA4</td><td>MultiV2</td><td>Ответ + софт-ребут MCU (<span class="mono">SYS_ResetExecute</span>)</td></tr>
+                  <tr><td class="mono">0xAE</td><td>MultiV2</td><td>Чтение памяти/DataFlash (<span class="mono">&lt;IBB</span> → <span class="mono">&lt;IB</span> + до 55 Б)</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Таблица <span class="code-tag">PADDLE_BUTTON_BITS</span></h2>
+              <input type="text" class="text-input" id="bits-search" placeholder="Поиск кнопки или бита...">
+            </div>
+            <div class="table-wrap" style="max-height: 360px; overflow-y: auto;">
+              <table>
+                <thead>
+                  <tr><th>Кнопка</th><th>Бит</th><th>HEX</th><th>DEC</th></tr>
+                </thead>
+                <tbody id="bits-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Модальное окно загрузки JSON -->
+  <div class="modal-backdrop" id="load-modal">
+    <div class="modal">
+      <div class="card-header" style="margin-bottom: 4px;">
+        <h3 class="card-title">Загрузить JSON в конструктор</h3>
+        <button type="button" class="btn" id="btn-close-modal" style="padding: 4px 10px;">✕</button>
+      </div>
+      <p class="hint" style="margin-bottom: 6px;">Вставь содержимое <span class="mono">cfg.json</span> (например, из <span class="mono">config_proto export</span>):</p>
+      <textarea class="json-area" id="load-json-input" placeholder='{"ble_profile": 2, "flags": 0, ...}'></textarea>
+      <div class="btn-row" style="justify-content: flex-end;">
+        <button type="button" class="btn" id="btn-cancel-modal">Отмена</button>
+        <button type="button" class="btn btn-primary" id="btn-apply-modal">Применить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Тост-уведомление -->
+  <div class="toast" id="toast"></div>
+
+  <script>
+    /* =======================================================================
+       1. Константы протокола ConfigV1 (1:1 с core/config_proto.py)
+       ======================================================================= */
+    const PADDLE_SLOTS = [
+      { idx: 0, name: "PR", desc: "Правый задний лепесток", pName: "P2" },
+      { idx: 1, name: "PL", desc: "Левый задний лепесток",  pName: "P4" },
+      { idx: 2, name: "L4", desc: "Левый доп. бампер",      pName: "P3" },
+      { idx: 3, name: "R4", desc: "Правый доп. бампер",     pName: "P1" },
+    ];
+
+    const PADDLE_BUTTONS = [
+      { name: "None (P1-P4)", bit: null, mask: 0 },
+      { name: "A",            bit: 13,   mask: 1 << 13 },
+      { name: "B",            bit: 12,   mask: 1 << 12 },
+      { name: "X",            bit: 4,    mask: 1 << 4  },
+      { name: "Y",            bit: 5,    mask: 1 << 5  },
+      { name: "LB",           bit: 10,   mask: 1 << 10 },
+      { name: "RB",           bit: 11,   mask: 1 << 11 },
+      { name: "LT",           bit: 14,   mask: 1 << 14 },
+      { name: "RT",           bit: 15,   mask: 1 << 15 },
+      { name: "View",         bit: 3,    mask: 1 << 3  },
+      { name: "Menu",         bit: 0,    mask: 1 << 0  },
+      { name: "L3",           bit: 1,    mask: 1 << 1  },
+      { name: "R3",           bit: 2,    mask: 1 << 2  },
+      { name: "Home",         bit: 17,   mask: 1 << 17 },
+      { name: "D-Pad Up",     bit: 9,    mask: 1 << 9  },
+      { name: "D-Pad Down",   bit: 8,    mask: 1 << 8  },
+      { name: "D-Pad Left",   bit: 7,    mask: 1 << 7  },
+      { name: "D-Pad Right",  bit: 6,    mask: 1 << 6  },
+    ];
+
+    const DEFAULT_CFG = {
+      ble_profile: 2,
+      flags: 0,
+      rumble_mode: 0,
+      led_mode: 0,
+      rumble_gain: [100, 100, 100, 100],
+      deadzone: [0, 0, 0, 0],
+      paddles: [0, 0, 0, 0],
+    };
+
+    const state = JSON.parse(JSON.stringify(DEFAULT_CFG));
+    const comboMode = [false, false, false, false];
+
+    /* =======================================================================
+       2. Утилиты: CRC-16/MODBUS, копирование, тост
+       ======================================================================= */
+    function crc16Modbus(bytes) {
+      let crc = 0xFFFF;
+      for (let i = 0; i < bytes.length; i++) {
+        crc ^= bytes[i];
+        for (let b = 0; b < 8; b++) {
+          crc = (crc & 1) ? ((crc >>> 1) ^ 0xA001) : (crc >>> 1);
+        }
+      }
+      return crc & 0xFFFF;
+    }
+
+    let toastTimer = null;
+    function showToast(msg, isErr = false) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.className = "toast show" + (isErr ? " err" : "");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+    }
+
+    function copyText(text, okMsg = "Скопировано в буфер обмена") {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        showToast(okMsg);
+      } catch (e) {
+        showToast("Не удалось скопировать", true);
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+
+    function toHex(val, width) {
+      return "0x" + (val >>> 0).toString(16).toUpperCase().padStart(width, "0");
+    }
+
+    /* =======================================================================
+       3. Сборка 36-байтного бинарного ConfigV1 (<H6B4B4B4IHH)
+       ======================================================================= */
+    function buildBinaryConfig(cfg) {
+      const buf = new Uint8Array(36);
+      const dv = new DataView(buf.buffer);
+      dv.setUint16(0, 0x4238, true); // magic
+      buf[2] = 1;                    // version
+      buf[3] = 36;                   // size
+      buf[4] = cfg.ble_profile;
+      buf[5] = cfg.flags;
+      buf[6] = cfg.rumble_mode;
+      buf[7] = cfg.led_mode;
+      for (let i = 0; i < 4; i++) buf[8 + i] = cfg.rumble_gain[i];
+      for (let i = 0; i < 4; i++) buf[12 + i] = cfg.deadzone[i];
+      for (let i = 0; i < 4; i++) dv.setUint32(16 + i * 4, cfg.paddles[i] >>> 0, true);
+      dv.setUint16(32, 0, true);     // reserved
+      const crc = crc16Modbus(buf.subarray(0, 34));
+      dv.setUint16(34, crc, true);
+      return { buf, crc };
+    }
+
+    function byteMeta(idx, cfg, crc) {
+      if (idx <= 1) return { cls: "hb-hdr",  label: `offset ${idx}: magic = 0x4238 ("8B")` };
+      if (idx === 2) return { cls: "hb-hdr",  label: `offset 2: version = 1` };
+      if (idx === 3) return { cls: "hb-hdr",  label: `offset 3: size = 36 (0x24)` };
+      if (idx === 4) return { cls: "hb-mode", label: `offset 4: ble_profile = ${cfg.ble_profile}` };
+      if (idx === 5) return { cls: "hb-mode", label: `offset 5: flags = ${cfg.flags} (${toHex(cfg.flags, 2)})` };
+      if (idx === 6) return { cls: "hb-mode", label: `offset 6: rumble_mode = ${cfg.rumble_mode}` };
+      if (idx === 7) return { cls: "hb-mode", label: `offset 7: led_mode = ${cfg.led_mode}` };
+      if (idx >= 8 && idx <= 11) {
+        const ch = ["L", "R", "LT", "RT"][idx - 8];
+        return { cls: "hb-gain", label: `offset ${idx}: rumble_gain[${idx - 8}] (${ch}) = ${cfg.rumble_gain[idx - 8]}%` };
+      }
+      if (idx >= 12 && idx <= 15) {
+        const ch = ["LS", "RS", "LT", "RT"][idx - 12];
+        return { cls: "hb-dz", label: `offset ${idx}: deadzone[${idx - 12}] (${ch}) = ${cfg.deadzone[idx - 12]}%` };
+      }
+      if (idx >= 16 && idx <= 31) {
+        const slot = Math.floor((idx - 16) / 4);
+        const sName = PADDLE_SLOTS[slot].name;
+        return { cls: "hb-pad", label: `offset ${idx}: paddles[${slot}] (${sName}) = ${cfg.paddles[slot]} (${toHex(cfg.paddles[slot], 8)})` };
+      }
+      if (idx <= 33) return { cls: "hb-rsv", label: `offset ${idx}: reserved = 0x0000 (должно быть 0)` };
+      return { cls: "hb-crc", label: `offset ${idx}: crc16 (CRC-16/MODBUS) = ${toHex(crc, 4)}` };
+    }
+
+    /* =======================================================================
+       4. Рендер лепестков и синхронизация всего UI
+       ======================================================================= */
+    function renderPaddles() {
+      const host = document.getElementById("paddles-list");
+      host.innerHTML = "";
+      PADDLE_SLOTS.forEach((slot) => {
+        const mask = state.paddles[slot.idx] >>> 0;
+        const isCombo = comboMode[slot.idx] || !PADDLE_BUTTONS.some((b) => b.mask === mask);
+        comboMode[slot.idx] = isCombo;
+
+        const row = document.createElement("div");
+        row.className = "paddle-row";
+
+        const singleOptions = PADDLE_BUTTONS.map((b) => {
+          const sel = (!isCombo && b.mask === mask) ? "selected" : "";
+          const label = b.mask === 0 ? `None (независимый ${slot.pName})` : `${b.name} (${b.mask})`;
+          return `<option value="${b.mask}" ${sel}>${label}</option>`;
+        }).join("");
+
+        row.innerHTML = `
+          <div class="paddle-top">
+            <div class="paddle-info">
+              <div class="paddle-title">Индекс ${slot.idx}: ${slot.name} <span class="code-tag">0 → ${slot.pName}</span></div>
+              <div class="paddle-sub">${slot.desc}</div>
+            </div>
+            <div class="paddle-controls">
+              ${isCombo ? "" : `<select class="select-input" data-paddle-select="${slot.idx}">${singleOptions}</select>`}
+              <label class="combo-chip ${isCombo ? "active" : ""}">
+                <input type="checkbox" data-paddle-combo="${slot.idx}" ${isCombo ? "checked" : ""}>
+                Комбо
+              </label>
+              <span class="paddle-mask-pill">${mask} (${toHex(mask, 4)})</span>
+            </div>
+          </div>
+          ${isCombo ? `<div class="combo-grid" data-combo-grid="${slot.idx}"></div>` : ""}
+        `;
+
+        if (isCombo) {
+          const grid = row.querySelector(`[data-combo-grid="${slot.idx}"]`);
+          PADDLE_BUTTONS.filter((b) => b.mask !== 0).forEach((b) => {
+            const on = (mask & b.mask) !== 0;
+            const lbl = document.createElement("label");
+            lbl.className = "combo-chip" + (on ? " active" : "");
+            lbl.innerHTML = `<input type="checkbox" ${on ? "checked" : ""}> ${b.name}`;
+            lbl.querySelector("input").addEventListener("change", (e) => {
+              if (e.target.checked) state.paddles[slot.idx] = (state.paddles[slot.idx] | b.mask) >>> 0;
+              else state.paddles[slot.idx] = (state.paddles[slot.idx] & ~b.mask) >>> 0;
+              syncUI();
+            });
+            grid.appendChild(lbl);
+          });
+        } else {
+          row.querySelector(`[data-paddle-select="${slot.idx}"]`).addEventListener("change", (e) => {
+            state.paddles[slot.idx] = Number(e.target.value) >>> 0;
+            syncUI();
+          });
+        }
+
+        row.querySelector(`[data-paddle-combo="${slot.idx}"]`).addEventListener("change", (e) => {
+          comboMode[slot.idx] = e.target.checked;
+          if (!e.target.checked && !PADDLE_BUTTONS.some((b) => b.mask === state.paddles[slot.idx])) {
+            state.paddles[slot.idx] = 0;
+          }
+          syncUI();
+        });
+
+        host.appendChild(row);
+      });
+    }
+
+    function syncUI() {
+      // Профили
+      document.querySelectorAll("#profile-cards .profile-card").forEach((btn) => {
+        btn.classList.toggle("active", Number(btn.dataset.profile) === state.ble_profile);
+      });
+
+      // Флаги
+      const activeBits = [];
+      [1, 2, 4, 8].forEach((bit) => {
+        const cb = document.getElementById(`flag-${bit}`);
+        const on = (state.flags & bit) !== 0;
+        cb.checked = on;
+        cb.closest(".flag-item").classList.toggle("active", on);
+        if (on) activeBits.push(bit);
+      });
+      const formula = activeBits.length
+        ? `${activeBits.join(" + ")} = ${state.flags} (${toHex(state.flags, 2)})`
+        : `0 = 0 (0x00)`;
+      document.getElementById("flags-formula").textContent = formula;
+
+      // Rumble & LED
+      document.querySelectorAll("#rumble-mode-group .seg-btn").forEach((btn) => {
+        btn.classList.toggle("active", Number(btn.dataset.rmode) === state.rumble_mode);
+      });
+      document.querySelectorAll("#led-mode-group .seg-btn").forEach((btn) => {
+        btn.classList.toggle("active", Number(btn.dataset.lmode) === state.led_mode);
+      });
+
+      for (let i = 0; i < 4; i++) {
+        document.getElementById(`gain-${i}`).value = state.rumble_gain[i];
+        document.getElementById(`val-gain-${i}`).textContent = `${state.rumble_gain[i]}%`;
+        document.getElementById(`dz-${i}`).value = state.deadzone[i];
+        document.getElementById(`val-dz-${i}`).textContent = `${state.deadzone[i]}%`;
+      }
+
+      // Визуализация мёртвых зон
+      [0, 1].forEach((i) => {
+        const px = Math.max(4, Math.round((state.deadzone[i] / 50) * 56));
+        const el = document.getElementById(`viz-dz-${i}`);
+        el.style.width = `${px}px`;
+        el.style.height = `${px}px`;
+      });
+      [2, 3].forEach((i) => {
+        const el = document.getElementById(`viz-dz-${i}`);
+        el.style.width = `${state.deadzone[i]}%`;
+      });
+
+      // Лепестки
+      renderPaddles();
+
+      // JSON
+      document.getElementById("json-output").textContent = JSON.stringify(state, null, 2);
+
+      // Статус ребута и команда
+      const needsReboot =
+        state.ble_profile !== DEFAULT_CFG.ble_profile ||
+        ((state.flags & 8) !== (DEFAULT_CFG.flags & 8)) ||
+        state.led_mode !== DEFAULT_CFG.led_mode;
+
+      const badge = document.getElementById("reboot-status-badge");
+      badge.className = "badge " + (needsReboot ? "badge-reboot" : "badge-live");
+      badge.textContent = needsReboot ? "Нужен --reboot" : "Применится на лету";
+
+      document.getElementById("apply-cmd").textContent = needsReboot
+        ? "python -m core.config_proto apply cfg.json --reboot"
+        : "python -m core.config_proto apply cfg.json";
+
+      // 36-байтный бинарный дамп
+      const { buf, crc } = buildBinaryConfig(state);
+      document.getElementById("crc-display").textContent = `CRC: ${toHex(crc, 4)}`;
+      const hexGrid = document.getElementById("hex-grid");
+      const tooltip = document.getElementById("hex-tooltip");
+      hexGrid.innerHTML = "";
+      for (let i = 0; i < 36; i++) {
+        const meta = byteMeta(i, state, crc);
+        const cell = document.createElement("div");
+        cell.className = `hex-byte ${meta.cls}`;
+        cell.textContent = buf[i].toString(16).toUpperCase().padStart(2, "0");
+        cell.addEventListener("mouseenter", () => {
+          tooltip.textContent = meta.label;
+        });
+        hexGrid.appendChild(cell);
+      }
+    }
+
+    /* =======================================================================
+       5. Заполнение вкладок CLI и таблицы битов
+       ======================================================================= */
+    const CLI_GROUPS = {
+      "cli-build": [
+        { desc: "Полный прогон: сборка v1/v2, патчинг всех профилей и 4 тест-сьюта", cmd: "python verify.py" },
+        { desc: "Тихий прогон без графиков осциллограмм", cmd: "python verify.py -q" },
+        { desc: "Интерактивный выбор файла и профиля (1=0b13, 2=0b22, 3=MultiV2)", cmd: "python patch_xbox_ble.py" },
+        { desc: "Собрать MultiV2 .dat из стока (можно также -p 0b13 или -p 0b22)", cmd: "python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p v2" },
+      ],
+      "cli-flasher": [
+        { desc: "Список подключённых 8BitDo-устройств (runtime 2DC8:2066 / boot 2DC8:2065)", cmd: "python -m core.flasher list" },
+        { desc: "Программно перевести геймпад в BOOT-режим (cmd 0x50)", cmd: "python -m core.flasher boot" },
+        { desc: "Прошить MultiV2 (авто-вход в BOOT + копия входного .dat в backups/)", cmd: "python -m core.flasher flash firmware/Ultimate_3C_Plus_r79_V1.02_MultiV2.dat --auto-boot --backup-dir backups" },
+        { desc: "Принудительно стереть и перезаписать все 52 сектора", cmd: "python -m core.flasher flash firmware/Ultimate_3C_Plus_r79_V1.02_MultiV2.dat --auto-boot --force" },
+      ],
+      "cli-config": [
+        { desc: "Показать активный профиль и текущий ConfigV1", cmd: "python -m core.config_proto info" },
+        { desc: "Выгрузить текущий конфиг с геймпада в JSON", cmd: "python -m core.config_proto export cfg.json" },
+        { desc: "Записать конфиг из JSON и перезагрузить геймпад", cmd: "python -m core.config_proto apply cfg.json --reboot" },
+        { desc: "Сбросить ConfigV1 к заводским дефолтам (0B22)", cmd: "python -m core.config_proto reset" },
+        { desc: "Обычный софт-ребут в рабочую прошивку (cmd 0xA4)", cmd: "python -m core.config_proto reboot" },
+        { desc: "Снять дамп DataFlash (4 КБ, включая калибровки 0x200..0x5FF)", cmd: "python -m core.config_proto dump-df dataflash.bin" },
+        { desc: "Снять дамп 24 КБ бутлоадера (0x0000..0x5FFF)", cmd: "python -m core.config_proto dump-boot bootloader.bin" },
+      ],
+    };
+
+    function initCliTab() {
+      Object.entries(CLI_GROUPS).forEach(([id, items]) => {
+        const box = document.getElementById(id);
+        items.forEach((item) => {
+          const el = document.createElement("div");
+          el.className = "cli-item";
+          el.innerHTML = `
+            <div class="cli-desc">${item.desc}</div>
+            <div class="cmd-box">
+              <code>${item.cmd}</code>
+              <button type="button" class="btn" style="padding: 4px 10px;">Копировать</button>
+            </div>
+          `;
+          el.querySelector("button").addEventListener("click", () => copyText(item.cmd, "Команда скопирована"));
+          box.appendChild(el);
+        });
+      });
+    }
+
+    function renderBitsTable(filter = "") {
+      const q = filter.trim().toLowerCase();
+      const tbody = document.getElementById("bits-table-body");
+      tbody.innerHTML = "";
+      PADDLE_BUTTONS.forEach((b) => {
+        const bitStr = b.bit === null ? "—" : `1 << ${b.bit}`;
+        const hexStr = toHex(b.mask, 8);
+        const rowText = `${b.name} ${bitStr} ${hexStr} ${b.mask}`.toLowerCase();
+        if (q && !rowText.includes(q)) return;
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td><strong>${b.name}</strong></td><td class="mono">${bitStr}</td><td class="mono">${hexStr}</td><td class="mono">${b.mask}</td>`;
+        tbody.appendChild(tr);
+      });
+    }
+
+    /* =======================================================================
+       6. Инициализация событий
+       ======================================================================= */
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
+      });
+    });
+
+    document.querySelectorAll("#profile-cards .profile-card").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.ble_profile = Number(btn.dataset.profile);
+        syncUI();
+      });
+    });
+
+    [1, 2, 4, 8].forEach((bit) => {
+      document.getElementById(`flag-${bit}`).addEventListener("change", (e) => {
+        if (e.target.checked) state.flags |= bit;
+        else state.flags &= ~bit;
+        syncUI();
+      });
+    });
+
+    document.querySelectorAll("#rumble-mode-group .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.rumble_mode = Number(btn.dataset.rmode);
+        syncUI();
+      });
+    });
+
+    document.querySelectorAll("#led-mode-group .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.led_mode = Number(btn.dataset.lmode);
+        syncUI();
+      });
+    });
+
+    document.querySelectorAll("[data-gain-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.rumble_gain = btn.dataset.gainPreset.split(",").map(Number);
+        syncUI();
+      });
+    });
+
+    for (let i = 0; i < 4; i++) {
+      document.getElementById(`gain-${i}`).addEventListener("input", (e) => {
+        state.rumble_gain[i] = Number(e.target.value);
+        syncUI();
+      });
+      document.getElementById(`dz-${i}`).addEventListener("input", (e) => {
+        state.deadzone[i] = Number(e.target.value);
+        syncUI();
+      });
+    }
+
+    document.getElementById("btn-copy-json").addEventListener("click", () => {
+      copyText(JSON.stringify(state, null, 2), "cfg.json скопирован");
+    });
+
+    document.getElementById("btn-copy-apply").addEventListener("click", () => {
+      copyText(document.getElementById("apply-cmd").textContent, "Команда скопирована");
+    });
+
+    document.getElementById("btn-download-json").addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(state, null, 2) + "\n"], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "cfg.json";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast("Файл cfg.json скачан");
+    });
+
+    document.getElementById("btn-reset-cfg").addEventListener("click", () => {
+      Object.assign(state, JSON.parse(JSON.stringify(DEFAULT_CFG)));
+      comboMode.fill(false);
+      syncUI();
+      showToast("Настройки сброшены к дефолтам");
+    });
+
+    const modal = document.getElementById("load-modal");
+    const closeModal = () => modal.classList.remove("open");
+    document.getElementById("btn-load-json").addEventListener("click", () => {
+      document.getElementById("load-json-input").value = JSON.stringify(state, null, 2);
+      modal.classList.add("open");
+    });
+    document.getElementById("btn-close-modal").addEventListener("click", closeModal);
+    document.getElementById("btn-cancel-modal").addEventListener("click", closeModal);
+    modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(); });
+
+    document.getElementById("btn-apply-modal").addEventListener("click", () => {
+      try {
+        const parsed = JSON.parse(document.getElementById("load-json-input").value);
+        const prof = Number(parsed.ble_profile ?? 2);
+        const flags = Number(parsed.flags ?? 0);
+        const rmode = Number(parsed.rumble_mode ?? 0);
+        const lmode = Number(parsed.led_mode ?? 0);
+        const gain = (parsed.rumble_gain ?? [100, 100, 100, 100]).map(Number);
+        const dz = (parsed.deadzone ?? [0, 0, 0, 0]).map(Number);
+        const pads = (parsed.paddles ?? [0, 0, 0, 0]).map((x) => Number(x) >>> 0);
+
+        if (![0, 1, 2].includes(prof)) throw new Error("ble_profile должен быть 0, 1 или 2");
+        if (flags < 0 || flags > 255) throw new Error("flags должен быть 0..255");
+        if (![0, 1, 2].includes(rmode)) throw new Error("rumble_mode должен быть 0, 1 или 2");
+        if (![0, 1, 2].includes(lmode)) throw new Error("led_mode должен быть 0, 1 или 2");
+        if (gain.length !== 4 || gain.some((x) => x < 0 || x > 100)) throw new Error("rumble_gain: 4 числа 0..100");
+        if (dz.length !== 4 || dz.some((x) => x < 0 || x > 50)) throw new Error("deadzone: 4 числа 0..50");
+        if (pads.length !== 4) throw new Error("paddles: 4 маски u32");
+
+        state.ble_profile = prof;
+        state.flags = flags;
+        state.rumble_mode = rmode;
+        state.led_mode = lmode;
+        state.rumble_gain = gain;
+        state.deadzone = dz;
+        state.paddles = pads;
+        comboMode.fill(false);
+        syncUI();
+        closeModal();
+        showToast("JSON успешно загружен");
+      } catch (err) {
+        showToast(`Ошибка JSON: ${err.message}`, true);
+      }
+    });
+
+    document.getElementById("bits-search").addEventListener("input", (e) => {
+      renderBitsTable(e.target.value);
+    });
+
+    initCliTab();
+    renderBitsTable();
+    syncUI();
+  </script>
+</body>
+</html>
