@@ -16,6 +16,7 @@ from core.flasher import (
     SECTOR_SIZE,
     STATUS_BUSY,
     STATUS_OK,
+    TracingTransport,
     BootloaderClient,
     DatSection,
     HidTransport,
@@ -24,6 +25,8 @@ from core.flasher import (
     crc16_modbus,
     parse_dat,
     parse_hid_report_caps,
+    open_transport,
+    select_device,
 )
 
 class MockBootloaderTransport(HidTransport):
@@ -269,6 +272,41 @@ def run_tests():
     except OSError:
         assert not tr_disc.finished
     print("[PASS] Early-reboot finish, noisy/BUSY/retry ACKs, and mid-write disconnect")
+
+    dev_a = {"role": "boot", "vendor_id": 0x2DC8, "product_id": 0x2065, "path": b"dev/a", "serial_number": "SER-AAA"}
+    dev_b = {"role": "boot", "vendor_id": 0x2DC8, "product_id": 0x2065, "path": b"dev/b", "serial_number": "SER-BBB"}
+    assert select_device([dev_a]) is dev_a
+    assert select_device([dev_a, dev_b], "SER-BBB") is dev_b
+    assert select_device([dev_a, dev_b], "dev/a") is dev_a
+    for bad_args in (([], None), ([dev_a, dev_b], None), ([dev_a, dev_b], "SER-"), ([dev_a, dev_b], "NOPE")):
+        try:
+            select_device(*bad_args)
+            raise AssertionError(f"Expected select_device error for {bad_args}")
+        except RuntimeError:
+            pass
+
+    flaky_attempts = 0
+    class FlakyTransport(MockBootloaderTransport):
+        def __init__(self, dev_info, in_rid=None, out_rid=None):
+            nonlocal flaky_attempts
+            flaky_attempts += 1
+            if flaky_attempts < 3:
+                raise OSError("Device still enumerating")
+            super().__init__()
+
+    traced_pkts = []
+    tr_retry = open_transport(
+        dev_a,
+        retries=5,
+        retry_delay=0.0,
+        trace=lambda d, p: traced_pkts.append((d, len(p))),
+        transport_cls=FlakyTransport,
+        sleep_fn=lambda _: None,
+    )
+    assert flaky_attempts == 3 and isinstance(tr_retry, TracingTransport)
+    BootloaderClient(tr_retry, sleep_fn=lambda _: None).flash_sections(tiny, verify=False)
+    assert any(d == "TX" for d, _ in traced_pkts) and any(d == "RX" for d, _ in traced_pkts)
+    print("[PASS] Device selection, open_transport retries, TracingTransport, verify=False")
 
     print("\nALL FLASHER TESTS PASSED")
 

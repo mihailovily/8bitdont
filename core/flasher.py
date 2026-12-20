@@ -199,6 +199,118 @@ class HidApiTransport(HidTransport):
         self._dev.close()
 
 
+class TracingTransport(HidTransport):
+    def __init__(self, inner: HidTransport, on_packet: Callable[[str, bytes], None]):
+        super().__init__(inner.in_rid, inner.out_rid, inner.in_len, inner.out_len)
+        self._inner = inner
+        self._on_packet = on_packet
+
+    def write(self, data: bytes) -> None:
+        self._on_packet("TX", data)
+        self._inner.write(data)
+
+    def read(self, timeout_ms: int = 100) -> bytes:
+        raw = self._inner.read(timeout_ms)
+        if raw:
+            self._on_packet("RX", raw)
+        return raw
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+def device_id(dev: dict) -> str:
+    serial = (dev.get("serial_number") or "").strip()
+    if serial:
+        return serial
+    path = dev.get("path", b"")
+    return path.decode("utf-8", errors="replace") if isinstance(path, (bytes, bytearray)) else str(path)
+
+
+def format_device(dev: dict) -> str:
+    return (
+        f"[{dev.get('role', '?'):7s}] {dev['vendor_id']:04X}:{dev['product_id']:04X} "
+        f"UP=0x{dev.get('usage_page', 0):04X} id={device_id(dev)!r} {dev.get('product_string', '')}"
+    )
+
+
+def select_device(devs: list[dict], selector: str | None = None, role_label: str = "device") -> dict:
+    if not devs:
+        raise RuntimeError(f"No matching {role_label} found.")
+    if selector:
+        q = selector.strip()
+        ql = q.lower()
+        exact = [
+            d for d in devs
+            if device_id(d) == q or (
+                isinstance(d.get("path"), (bytes, bytearray))
+                and d["path"].decode("utf-8", errors="replace") == q
+            )
+        ]
+        if len(exact) == 1:
+            return exact[0]
+        matches = exact or [
+            d for d in devs
+            if ql in device_id(d).lower()
+            or ql in (
+                d["path"].decode("utf-8", errors="replace")
+                if isinstance(d.get("path"), (bytes, bytearray))
+                else str(d.get("path", ""))
+            ).lower()
+        ]
+        if not matches:
+            avail = "\n  ".join(format_device(d) for d in devs)
+            raise RuntimeError(f"No {role_label} matched --device {selector!r}. Available:\n  {avail}")
+        if len(matches) > 1:
+            avail = "\n  ".join(format_device(d) for d in matches)
+            raise RuntimeError(f"Ambiguous --device {selector!r} for {role_label}:\n  {avail}")
+        return matches[0]
+    if len(devs) > 1:
+        avail = "\n  ".join(format_device(d) for d in devs)
+        raise RuntimeError(f"Multiple {role_label}s found; specify --device <id>:\n  {avail}")
+    return devs[0]
+
+
+def open_transport(
+    dev_info: dict,
+    in_rid: int | None = None,
+    out_rid: int | None = None,
+    retries: int = 5,
+    retry_delay: float = 0.25,
+    trace: Callable[[str, bytes], None] | None = None,
+    transport_cls: type[HidTransport] = HidApiTransport,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> HidTransport:
+    last_err: Exception | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            tr = transport_cls(dev_info, in_rid=in_rid, out_rid=out_rid)
+            return TracingTransport(tr, trace) if trace else tr
+        except OSError as exc:
+            last_err = exc
+            if attempt + 1 < retries:
+                sleep_fn(retry_delay)
+    raise last_err if last_err else OSError("Failed to open HID device")
+
+
+def make_trace_logger(target: str | None) -> tuple[Callable[[str, bytes], None] | None, Callable[[], None]]:
+    if not target:
+        return None, lambda: None
+    fp = sys.stderr if target == "-" else open(target, "a", encoding="utf-8")
+    t0 = time.monotonic()
+
+    def log(direction: str, data: bytes) -> None:
+        dt_ms = (time.monotonic() - t0) * 1000.0
+        fp.write(f"[{dt_ms:8.1f}ms] {direction} ({len(data):2d}B): {data.hex(' ')}\n")
+        fp.flush()
+
+    def close() -> None:
+        if fp is not sys.stderr:
+            fp.close()
+
+    return log, close
+
+
 def enumerate_devices() -> list[dict]:
     import hid
 
@@ -233,12 +345,12 @@ def reboot_to_bootloader(transport: HidTransport) -> None:
     transport.write(build_enter_boot_packet(transport.out_rid, transport.out_len))
 
 
-def wait_for_bootloader(timeout_s: float = 5.0, poll_s: float = 0.25) -> dict | None:
+def wait_for_bootloader(timeout_s: float = 5.0, poll_s: float = 0.25, selector: str | None = None) -> dict | None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         devs = [d for d in enumerate_devices() if d["role"] == "boot"]
         if devs:
-            return devs[0]
+            return select_device(devs, selector, "bootloader (2DC8:2065)")
         time.sleep(poll_s)
     return None
 
@@ -440,7 +552,8 @@ def main():
     parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ cross-platform HID flasher")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="List connected 8BitDo boot/runtime HID devices")
-    sub.add_parser("boot", help="Reboot running gamepad (2DC8:2066) into BOOT mode via USB if1")
+    p_boot = sub.add_parser("boot", help="Reboot running gamepad (2DC8:2066) into BOOT mode via USB if1")
+    p_boot.add_argument("--device", help="Select gamepad by serial number or HID path")
 
     p_flash = sub.add_parser("flash", help="Flash a .dat image in BOOT mode (2DC8:2065)")
     p_flash.add_argument("dat", type=Path, help="Path to .dat firmware file")
@@ -450,6 +563,9 @@ def main():
     p_flash.add_argument("--out-rid", type=lambda x: int(x, 0), help="Override HID Output Report ID")
     p_flash.add_argument("--auto-boot", action="store_true", help="Auto-reboot runtime 2DC8:2066 into BOOT mode")
     p_flash.add_argument("--allow-any-pid", action="store_true", help="Allow .dat sections with non-gamepad PIDs")
+    p_flash.add_argument("--device", help="Select gamepad by serial number or HID path")
+    p_flash.add_argument("--no-verify", action="store_true", help="Skip post-write sector CRC verification")
+    p_flash.add_argument("--trace", nargs="?", const="-", help="Log raw HID packets to stderr or file")
     args = parser.parse_args()
 
     if args.cmd == "list":
@@ -458,23 +574,18 @@ def main():
             print("No 8BitDo devices found.")
             return
         for d in devs:
-            print(
-                f"[{d['role']:7s}] {d['vendor_id']:04X}:{d['product_id']:04X} "
-                f"UP=0x{d.get('usage_page', 0):04X} {d.get('product_string', '')}"
-            )
+            print(format_device(d))
         return
     if args.cmd == "boot":
-        devs = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2066]
-        if not devs:
-            print("Running gamepad (2DC8:2066) not found.", file=sys.stderr)
-            sys.exit(1)
-        tr = HidApiTransport(devs[0])
+        rt = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2066]
+        dev = select_device(rt, args.device, "running gamepad (2DC8:2066)")
+        tr = open_transport(dev)
         try:
             reboot_to_bootloader(tr)
         finally:
             tr.close()
         print("Sent enter-bootloader command (0x50), waiting for 2DC8:2065...")
-        if wait_for_bootloader():
+        if wait_for_bootloader(selector=args.device):
             print("Device is now in BOOT mode (2DC8:2065).")
         else:
             print("Timed out waiting for 2DC8:2065.", file=sys.stderr)
@@ -499,33 +610,44 @@ def main():
     if not devs and args.auto_boot:
         rt = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2066]
         if rt:
-            tr_rt = HidApiTransport(rt[0])
+            rt_dev = select_device(rt, args.device, "running gamepad (2DC8:2066)")
+            tr_rt = open_transport(rt_dev)
             try:
                 reboot_to_bootloader(tr_rt)
             finally:
                 tr_rt.close()
-            boot_dev = wait_for_bootloader()
+            boot_dev = wait_for_bootloader(selector=args.device)
             if boot_dev:
                 devs = [boot_dev]
     if not devs:
         print("Bootloader device (2DC8:2065) not found.", file=sys.stderr)
         sys.exit(1)
-    tr = HidApiTransport(devs[0], in_rid=args.in_rid, out_rid=args.out_rid)
+    dev = select_device(devs, args.device, "bootloader (2DC8:2065)")
+    trace_fn, trace_close = make_trace_logger(args.trace)
     try:
-        client = BootloaderClient(tr)
-        info = client.query_info()
-        print(f"Bootloader info: {info.rstrip(b'\x00').hex()}")
-        def prog(done: int, total: int, stage: str):
-            pct = (done * 100) // total if total else 100
-            print(f"\r  [{pct:3d}%] {done}/{total} B  ({stage:<18s})", end="", flush=True)
+        tr = open_transport(dev, in_rid=args.in_rid, out_rid=args.out_rid, trace=trace_fn)
+        try:
+            client = BootloaderClient(tr)
+            info = client.query_info()
+            print(f"Bootloader info: {info.rstrip(b'\x00').hex()}")
+            def prog(done: int, total: int, stage: str):
+                pct = (done * 100) // total if total else 100
+                print(f"\r  [{pct:3d}%] {done}/{total} B  ({stage:<18s})", end="", flush=True)
 
-        stats = client.flash_sections(sections, on_progress=prog, force_erase=args.force)
-        print(
-            f"\nFlashed {stats['total_bytes']} B "
-            f"(written={stats['written_sectors']} sectors, skipped={stats['skipped_sectors']})"
-        )
+            stats = client.flash_sections(
+                sections,
+                on_progress=prog,
+                force_erase=args.force,
+                verify=not args.no_verify,
+            )
+            print(
+                f"\nFlashed {stats['total_bytes']} B "
+                f"(written={stats['written_sectors']} sectors, skipped={stats['skipped_sectors']})"
+            )
+        finally:
+            tr.close()
     finally:
-        tr.close()
+        trace_close()
 
 
 if __name__ == "__main__":

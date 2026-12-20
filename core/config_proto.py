@@ -7,11 +7,14 @@ from pathlib import Path
 from typing import Callable
 
 from core.flasher import (
-    HidApiTransport,
     HidTransport,
     crc16_modbus,
     enumerate_devices,
+    format_device,
+    make_trace_logger,
+    open_transport,
     reboot_to_bootloader,
+    select_device,
 )
 
 CFG_MAGIC = 0x4238
@@ -316,15 +319,19 @@ class VendorHidClient:
         return self.read_memory(0x00000000, 0x6000, kind=MEM_KIND_ADDRESS, on_progress=on_progress)
 
 
-def open_runtime_gamepad() -> HidApiTransport:
+def open_runtime_gamepad(
+    device: str | None = None,
+    trace: Callable[[str, bytes], None] | None = None,
+) -> HidTransport:
     devs = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2066]
-    if not devs:
-        raise RuntimeError("Running gamepad (2DC8:2066, USB if1) not found.")
-    return HidApiTransport(devs[0])
+    chosen = select_device(devs, device, "running gamepad (2DC8:2066, USB if1)")
+    return open_transport(chosen, trace=trace)
 
 
 def main():
     parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ MultiV2 USB if1 config tool")
+    parser.add_argument("--device", help="Select gamepad by serial number or HID path")
+    parser.add_argument("--trace", nargs="?", const="-", help="Log raw HID packets to stderr or file")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info", help="Query MultiV2 firmware info and current ConfigV1")
     p_export = sub.add_parser("export", help="Read ConfigV1 from gamepad and save to JSON")
@@ -341,8 +348,10 @@ def main():
     p_bl.add_argument("out", type=Path)
     args = parser.parse_args()
 
-    tr = open_runtime_gamepad()
+    trace_fn, trace_close = make_trace_logger(args.trace)
+    tr = None
     try:
+        tr = open_runtime_gamepad(args.device, trace=trace_fn)
         cli = VendorHidClient(tr)
         if args.cmd == "info":
             info = cli.get_info()
@@ -375,7 +384,9 @@ def main():
             args.out.write_bytes(data)
             print(f"Dumped {len(data)} B of Bootloader to {args.out}")
     finally:
-        tr.close()
+        if tr is not None:
+            tr.close()
+        trace_close()
 
 
 if __name__ == "__main__":

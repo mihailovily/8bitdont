@@ -1,5 +1,6 @@
 import argparse
 import ctypes
+import json
 import os
 import subprocess
 import sys
@@ -8,6 +9,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_DAT = "Ultimate_3C_Plus_r79_V1.02.dat"
+BLOB_FILES = (
+    ROOT / "patches" / "ble_blobs.json",
+    ROOT / "patches" / "ble_v2_blob.json",
+    ROOT / "patches" / "dumper_blob.json",
+)
 
 GREEN = "\033[32m"
 RED = "\033[31m"
@@ -15,6 +21,12 @@ CYAN = "\033[36m"
 DIM = "\033[2m"
 BOLD = "\033[1m"
 RESET = "\033[0m"
+
+
+def _strip_toolchain(raw_bytes: bytes) -> dict:
+    obj = json.loads(raw_bytes.decode("utf-8"))
+    obj.pop("toolchain", None)
+    return obj
 
 
 def init_console() -> None:
@@ -64,24 +76,30 @@ def main() -> int:
     parser.add_argument("-i", "--input", help="Path to stock Ultimate_3C_Plus_r79_V1.02.dat")
     parser.add_argument("--gcc", help="Explicit path to riscv-none-elf-gcc")
     parser.add_argument("--skip-build", action="store_true", help="Skip GCC compilation, use existing patches/*.json")
+    parser.add_argument("--check-blobs", action="store_true", help="Rebuild and compare committed patch blobs, then restore them")
     parser.add_argument("--v2-only", action="store_true", help="Only build/patch MultiV2 (still runs all tests)")
     parser.add_argument("-q", "--quiet", action="store_true", help="Pass -q to simulator tests (hide oscillograms)")
     parser.add_argument("-k", "--keep-going", action="store_true", help="Continue running remaining steps after a failure")
     args = parser.parse_args()
+    if args.check_blobs and args.skip_build:
+        parser.error("--check-blobs cannot be used together with --skip-build")
 
     py = sys.executable
     stock_dat = str(find_stock_dat(args.input))
     gcc_args = ["--gcc", args.gcc] if args.gcc else []
     q_args = ["-q"] if args.quiet else []
 
-    steps: list[tuple[str, list[str]]] = []
+    build_steps: list[tuple[str, list[str]]] = []
 
     if not args.skip_build:
         if not args.v2_only:
-            steps.append(("Build v1 blobs (0b13, 0b22)", [py, "csrc/build.py", *gcc_args]))
-        steps.append(("Build MultiV2 blob", [py, "csrc/build_v2.py", *gcc_args]))
+            build_steps.append(("Build v1 blobs (0b13, 0b22)", [py, "csrc/build.py", *gcc_args]))
+        build_steps.append(("Build MultiV2 blob", [py, "csrc/build_v2.py", *gcc_args]))
+        if not args.v2_only:
+            build_steps.append(("Build stock 0xAE dumper", [py, "csrc/build_dumper.py", *gcc_args]))
 
-    profiles = ("v2",) if args.v2_only else ("0b13", "0b22", "v2")
+    steps = list(build_steps)
+    profiles = ("v2",) if args.v2_only else ("0b13", "0b22", "v2", "dumper")
     for prof in profiles:
         steps.append((f"Patch firmware ({prof})", [py, "patch_xbox_ble.py", "-i", stock_dat, "-p", prof]))
 
@@ -97,12 +115,48 @@ def main() -> int:
 
     results: list[tuple[str, bool, float]] = []
     t_all = time.perf_counter()
+    blob_before = {path: path.read_bytes() if path.is_file() else None for path in BLOB_FILES} if args.check_blobs else {}
+    blobs_restored = False
 
-    for idx, (title, cmd) in enumerate(steps, 1):
-        ok, dt = run_step(idx, len(steps), title, cmd, env)
-        results.append((title, ok, dt))
-        if not ok and not args.keep_going:
-            break
+    def restore_blobs() -> None:
+        for path, raw in blob_before.items():
+            if raw is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(raw)
+
+    try:
+        for idx, (title, cmd) in enumerate(steps, 1):
+            ok, dt = run_step(idx, len(steps), title, cmd, env)
+            results.append((title, ok, dt))
+
+            if args.check_blobs and idx == len(build_steps):
+                mismatches = []
+                for path, old_raw in blob_before.items():
+                    new_raw = path.read_bytes() if path.is_file() else None
+                    if old_raw is None or new_raw is None:
+                        mismatches.append(path)
+                        continue
+                    try:
+                        if _strip_toolchain(old_raw) != _strip_toolchain(new_raw):
+                            mismatches.append(path)
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        mismatches.append(path)
+                restore_blobs()
+                blobs_restored = True
+                results.append(("Check committed patch blobs", not mismatches, 0.0))
+                if mismatches:
+                    for path in mismatches:
+                        print(f"{RED}Blob mismatch: {path.relative_to(ROOT)}{RESET}", file=sys.stderr)
+                    print(f"{RED}Committed patch blobs differ from fresh builds; originals restored.{RESET}", file=sys.stderr)
+                    return 1
+                print(f"{GREEN}PASS{RESET} Committed patch blobs match fresh builds (toolchain ignored); originals restored.")
+
+            if not ok and not args.keep_going:
+                break
+    finally:
+        if args.check_blobs and not blobs_restored:
+            restore_blobs()
 
     total_dt = time.perf_counter() - t_all
     failed = sum(1 for _, ok, _ in results if not ok)
