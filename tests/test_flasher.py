@@ -20,6 +20,7 @@ from core.flasher import (
     DatSection,
     HidTransport,
     build_enter_boot_packet,
+    build_packet,
     crc16_modbus,
     parse_dat,
     parse_hid_report_caps,
@@ -93,6 +94,11 @@ class MockBootloaderTransport(HidTransport):
 def run_tests():
     boot_pkt = build_enter_boot_packet()
     assert len(boot_pkt) == 64 and boot_pkt[:4] == b"\x81\x00\x50\x00" and boot_pkt[3:] == b"\x00" * 61
+    try:
+        build_packet(0x81, OP_INIT, report_len=16)
+        raise AssertionError("Expected oversized HID packet rejection")
+    except ValueError:
+        pass
     assert crc16_modbus(b"123456789") == 0x4B37
     assert BOOT_PIDS == (0x2065,)
 

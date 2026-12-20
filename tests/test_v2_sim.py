@@ -267,10 +267,21 @@ def run_all():
     bad_cfg = bytearray(cfg_0b13)
     bad_cfg[-1] ^= 0xFF
     assert env.send_usb(0xA2, bytes(bad_cfg)) == [(0xA2, b"\x01")]
+
+    bad_reserved = bytearray(cfg_0b13)
+    struct.pack_into("<H", bad_reserved, 32, 1)
+    struct.pack_into("<H", bad_reserved, 34, env.crc16_native(bytes(bad_reserved[:34])))
+    assert env.send_usb(0xA2, bytes(bad_reserved)) == [(0xA2, b"\x01")]
     print("[PASS] USB if1 0x77/0xA0/0xA1/0xA2 + DataFlash page CRC preservation")
 
     # 3. Reboot into 0B13: RAM-assembled 198B RMAP, SAME_BDADDR, LED OFF, DZ + INV_LY + SHARE_STAR
+    env.df_read_ret = 1
     env.boot()
+    assert env.sim.r8(0x20003A3C + 4) == 2
+    assert env.sim.r8(0x20003A3C + 36) == 2
+    env.df_read_ret = 0
+    env.boot()
+    assert env.sim.r32(0x2000DC1C) == 0x2000
     assert env.sim.read_bytes(0x200097C0, 6) == env.bd_addr_src
     assert env.sim.read_bytes(0x20009774, 7) == bytes.fromhex("025e04130b0905")
     rmap_va, rmap_len = env.sim.r32(0x20009584), env.sim.r16(0x200097B0)
@@ -281,6 +292,8 @@ def run_all():
     p_dz = env.call_input(1 << 16, lx=0x8800, ly=0x0000, trig_8b=0x0020)
     lx16, ly16, _, _, lt10, _ = struct.unpack_from("<HHHHHH", p_dz, 1)
     assert lx16 == 0x8000 and ly16 == 0xFFFF and lt10 == 0 and p_dz[16] == 1
+    p_negative = env.call_input(0, lx=0, ly=0x8000, rx=0x8000, ry=0x8000)
+    assert struct.unpack_from("<H", p_negative, 1)[0] == 0x0000
     print("[PASS] Profile 0B13 (RAM 198B RMAP, SAME_BDADDR, LED OFF, DZ/INV_LY/SHARE_STAR)")
 
     # 4. Rumble merge + gain test (LT=80 -> merged into L=80 -> 50% gain = 40; LT=0)

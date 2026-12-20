@@ -135,6 +135,8 @@ def build_packet(
     pkt = hdr + payload
     if len(pkt) < report_len:
         pkt += b"\x00" * (report_len - len(pkt))
+    if len(pkt) > report_len:
+        raise ValueError(f"Packet exceeds HID report length: {len(pkt)} > {report_len}")
     return pkt
 
 
@@ -315,33 +317,35 @@ class BootloaderClient:
         return None
 
     def erase_sector(self, addr: int, size: int = SECTOR_SIZE, addr_flag: int = 0) -> None:
+        expect_addr = addr & 0x3FFFFFFF
         for _ in range(3):
             self._send(OP_ERASE, addr=addr, param_len=size, addr_flag=addr_flag)
             self._sleep(0.1)
-            polls = 0
-            while polls < 50:
+            for _ in range(200):
                 resp = parse_response(self.tr.read(50), self.tr.in_rid)
                 if resp and resp[1] == OP_ERASE:
-                    if resp[0] == STATUS_OK and resp[2] in (0, addr & 0x3FFFFFFF):
+                    if resp[0] == STATUS_OK and resp[2] in (0, expect_addr):
                         return
-                    if resp[0] == STATUS_BUSY:
-                        polls += 1
+                    if resp[0] == STATUS_BUSY and resp[2] in (0, expect_addr):
+                        self._sleep(0.01)
                         continue
+                    if resp[0] not in (STATUS_OK, STATUS_BUSY):
+                        break
                 self._sleep(0.01)
-                polls += 1
         raise TimeoutError(f"Erase failed at 0x{addr:08x}")
 
     def write_chunk(self, addr: int, data: bytes, total_len: int, addr_flag: int = 0, retries: int = 3) -> None:
+        expect_addr = addr & 0x3FFFFFFF
         for _ in range(retries):
             self._send(OP_WRITE, addr=addr, param_len=total_len, payload=data, addr_flag=addr_flag)
             for _ in range(20):
                 self._sleep(0.001)
                 resp = parse_response(self.tr.read(50), self.tr.in_rid)
-                if (
-                    resp and resp[0] == STATUS_OK and resp[1] == OP_WRITE
-                    and resp[2] in (0, addr & 0x3FFFFFFF)
-                ):
-                    return
+                if resp and resp[1] == OP_WRITE:
+                    if resp[0] == STATUS_OK and resp[2] in (0, expect_addr):
+                        return
+                    if resp[0] != STATUS_OK:
+                        break
         raise TimeoutError(f"Write failed at 0x{addr:08x} ({len(data)}B)")
 
     def finish(self) -> None:

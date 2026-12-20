@@ -145,7 +145,7 @@ static void cfg_set_defaults(ConfigV1 *c) {
 
 __attribute__((section(".tail_text"), noinline))
 static int cfg_validate(const ConfigV1 *c) {
-    if (c->magic != CFG_MAGIC || c->version != CFG_VERSION || c->size != sizeof(ConfigV1)) {
+    if (c->magic != CFG_MAGIC || c->version != CFG_VERSION || c->size != sizeof(ConfigV1) || c->reserved != 0u) {
         return 0;
     }
     if (c->ble_profile > PROFILE_0B22 || c->rumble_mode > RUMBLE_OFF || c->led_mode > LED_OFF) {
@@ -473,7 +473,8 @@ static uint32_t apply_stick_dz(uint32_t v, uint8_t dz_pct, uint8_t invert) {
         return 32768u;
     }
     int32_t scaled = ((a - th) * 32767) / (32767 - th);
-    if (scaled > 32767) scaled = 32767;
+    int32_t lim = (s < 0) ? 32768 : 32767;
+    if (scaled > lim) scaled = lim;
     return (uint32_t)(32768 + ((s < 0) ? -scaled : scaled));
 }
 

@@ -17,7 +17,7 @@ from core.config_proto import (
     RUMBLE_MERGE_GRIP,
     VendorHidClient,
 )
-from core.flasher import HidTransport
+from core.flasher import HidTransport, crc16_modbus
 from patch_xbox_ble import apply_v2_patch
 from r79_tool import decrypt_dat, load_seed_table
 from tests.test_patch_sim import find_stock_dat
@@ -62,6 +62,31 @@ def run_all():
 
     cfg0 = cli.read_config()
     assert cfg0 == ConfigV1()
+
+    bad_reserved = bytearray(cfg0.to_bytes())
+    bad_reserved[32:34] = (1).to_bytes(2, "little")
+    bad_reserved[34:36] = crc16_modbus(bad_reserved[:34]).to_bytes(2, "little")
+    try:
+        ConfigV1.from_bytes(bytes(bad_reserved))
+        raise AssertionError("Expected nonzero ConfigV1 reserved rejection")
+    except ValueError as exc:
+        assert "reserved=1" in str(exc)
+
+    class EmptyTransport(HidTransport):
+        def __init__(self):
+            super().__init__()
+            self.reads = 0
+
+        def write(self, data: bytes) -> None:
+            pass
+
+        def read(self, timeout_ms: int = 100) -> bytes:
+            self.reads += 1
+            return b""
+
+    empty = EmptyTransport()
+    assert VendorHidClient(empty).ping() is False
+    assert empty.reads == 1
 
     custom = ConfigV1(
         ble_profile=PROFILE_0B13,

@@ -145,9 +145,12 @@ class ConfigV1:
         gain = tuple(fields[7:11])
         dz = tuple(fields[11:15])
         paddles = tuple(fields[15:19])
+        reserved = fields[19]
         crc = fields[20]
-        if magic != CFG_MAGIC or ver != CFG_VERSION or size != CFG_SIZE:
-            raise ValueError(f"Invalid ConfigV1 header: magic=0x{magic:04X}, ver={ver}, size={size}")
+        if magic != CFG_MAGIC or ver != CFG_VERSION or size != CFG_SIZE or reserved != 0:
+            raise ValueError(
+                f"Invalid ConfigV1 header: magic=0x{magic:04X}, ver={ver}, size={size}, reserved={reserved}"
+            )
         want_crc = crc16_modbus(raw[:-2])
         if crc != want_crc:
             raise ValueError(f"ConfigV1 CRC mismatch: got 0x{crc:04X}, expected 0x{want_crc:04X}")
@@ -212,6 +215,8 @@ class VendorHidClient:
         self.tr.write(self._build_req(cmd, payload))
         for _ in range(10):
             raw = self.tr.read(timeout_ms)
+            if not raw:
+                break
             if len(raw) >= 3 and raw[0] == self.tr.in_rid and raw[1] == 0x00 and raw[2] == want:
                 return raw[3:]
         raise TimeoutError(f"No response for USB if1 cmd 0x{cmd:02X}")
