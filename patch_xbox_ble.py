@@ -529,7 +529,12 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
 def main():
     parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ (r79) Xbox BLE Patcher")
     parser.add_argument("-i", "--input", help="Path to stock .dat firmware")
-    parser.add_argument("-p", "--profile", choices=PROFILE_KEYS, help="Target firmware profile (0b13, 0b22, v2, or dumper)")
+    parser.add_argument(
+        "-p", "--profile",
+        choices=tuple(PROFILE_ALIASES),
+        type=str.lower,
+        help="Target firmware profile (0b13/series, 0b22/elite, v2/multi, or dumper)",
+    )
     args = parser.parse_args()
 
     UI.init()
@@ -549,7 +554,7 @@ def main():
                 raise FileNotFoundError(f"Firmware file not found: {dat_path}")
         else:
             dat_path = select_dat_file(Path.cwd(), script_dir, profiles)
-        profile = args.profile or select_profile(profiles)
+        profile = PROFILE_ALIASES[args.profile] if args.profile else select_profile(profiles)
         patch_firmware(dat_path, seed_path, profile, profiles)
     except KeyboardInterrupt:
         print()

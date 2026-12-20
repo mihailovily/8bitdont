@@ -93,7 +93,13 @@ class DeviceInfo:
     features: int
 
     @property
+    def is_dumper(self) -> bool:
+        return self.version == 0 and bool(self.features & 0x80)
+
+    @property
     def profile_name(self) -> str:
+        if self.is_dumper:
+            return "Stock + 0xAE Dumper"
         return PROFILE_NAMES.get(self.active_profile, f"Unknown ({self.active_profile})")
 
 
@@ -185,14 +191,27 @@ class ConfigV1:
 
     @classmethod
     def from_dict(cls, d: dict) -> "ConfigV1":
+        if not isinstance(d, dict):
+            raise ValueError("ConfigV1 JSON must be an object")
+
+        def req_int(val, name: str) -> int:
+            if not isinstance(val, int) or isinstance(val, bool):
+                raise ValueError(f"{name} must be an integer, got {type(val).__name__}")
+            return val
+
+        def req_int4(val, name: str) -> tuple[int, int, int, int]:
+            if not isinstance(val, (list, tuple)) or len(val) != 4:
+                raise ValueError(f"{name} must be a 4-element array")
+            return tuple(req_int(x, f"{name}[{i}]") for i, x in enumerate(val))
+
         cfg = cls(
-            ble_profile=int(d.get("ble_profile", PROFILE_0B22)),
-            flags=int(d.get("flags", 0)),
-            rumble_mode=int(d.get("rumble_mode", RUMBLE_NATIVE_4CH)),
-            led_mode=int(d.get("led_mode", LED_PROFILE_BLINK)),
-            rumble_gain=tuple(int(x) for x in d.get("rumble_gain", (100, 100, 100, 100))),
-            deadzone=tuple(int(x) for x in d.get("deadzone", (0, 0, 0, 0))),
-            paddles=tuple(int(x) for x in d.get("paddles", (0, 0, 0, 0))),
+            ble_profile=req_int(d.get("ble_profile", PROFILE_0B22), "ble_profile"),
+            flags=req_int(d.get("flags", 0), "flags"),
+            rumble_mode=req_int(d.get("rumble_mode", RUMBLE_NATIVE_4CH), "rumble_mode"),
+            led_mode=req_int(d.get("led_mode", LED_PROFILE_BLINK), "led_mode"),
+            rumble_gain=req_int4(d.get("rumble_gain", (100, 100, 100, 100)), "rumble_gain"),
+            deadzone=req_int4(d.get("deadzone", (0, 0, 0, 0)), "deadzone"),
+            paddles=req_int4(d.get("paddles", (0, 0, 0, 0)), "paddles"),
         )
         cfg.validate()
         return cfg
@@ -219,9 +238,10 @@ class VendorHidClient:
 
     def _exchange(self, cmd: int, payload: bytes = b"", expect_cmd: int | None = None, timeout_ms: int = 200) -> bytes:
         want = cmd if expect_cmd is None else expect_cmd
+        wait_ms = max(timeout_ms, 800) if self.route == ROUTE_24G_TUNNEL else timeout_ms
         self.tr.write(self._build_req(cmd, payload))
         for _ in range(10):
-            raw = self.tr.read(timeout_ms)
+            raw = self.tr.read(wait_ms)
             if not raw:
                 break
             if len(raw) >= 3 and raw[0] == self.tr.in_rid and (raw[1] & 0x7F) == 0x00 and raw[2] == want:
@@ -254,7 +274,7 @@ class VendorHidClient:
         return ConfigV1.from_bytes(rsp[:CFG_SIZE])
 
     def write_config(self, cfg: ConfigV1) -> None:
-        rsp = self._exchange(CMD_WRITE_CFG, cfg.to_bytes())
+        rsp = self._exchange(CMD_WRITE_CFG, cfg.to_bytes(), timeout_ms=800)
         if not rsp:
             raise OSError("Empty ConfigV1 write response")
         status = rsp[0]
@@ -264,7 +284,7 @@ class VendorHidClient:
             raise OSError(f"Device DataFlash write failed (status={status})")
 
     def reset_config(self) -> None:
-        rsp = self._exchange(CMD_RESET_CFG)
+        rsp = self._exchange(CMD_RESET_CFG, timeout_ms=800)
         if not rsp:
             raise OSError("Empty config reset response")
         status = rsp[0]
@@ -279,6 +299,8 @@ class VendorHidClient:
             pass
 
     def enter_bootloader(self) -> None:
+        if self.route != ROUTE_LOCAL:
+            raise RuntimeError("Refusing to send cmd 0x50 (BOOT) over 2.4G tunnel; connect gamepad via USB")
         reboot_to_bootloader(self.tr)
 
     def read_memory(
@@ -299,7 +321,7 @@ class VendorHidClient:
         while done < length:
             n = min(MEM_MAX_CHUNK, length - done)
             cur = (addr + done) & 0xFFFFFFFF
-            rsp = self._exchange(CMD_READ_MEM, struct.pack("<IBB", cur, n, kind))
+            rsp = self._exchange(CMD_READ_MEM, struct.pack("<IBB", cur, n, kind), timeout_ms=600)
             if len(rsp) < 5:
                 raise OSError(f"Short 0xAE header at 0x{cur:08X}: {len(rsp)}B")
             echo_addr = struct.unpack_from("<I", rsp, 0)[0]
@@ -374,9 +396,12 @@ def main():
         cli = VendorHidClient(tr, route=route)
         if args.cmd == "info":
             info = cli.get_info()
-            cfg = cli.read_config()
-            print(f"MultiV2 v{info.version}: active={info.profile_name}, cfg={info.cfg_size}B, feat=0x{info.features:02X}")
-            print(json.dumps(cfg.to_dict(), indent=2))
+            if info.is_dumper:
+                print(f"Service Dumper (0xAE): ver={info.version}, feat=0x{info.features:02X} (Stock BLE, ConfigV1 unavailable)")
+            else:
+                cfg = cli.read_config()
+                print(f"MultiV2 v{info.version}: active={info.profile_name}, cfg={info.cfg_size}B, feat=0x{info.features:02X}")
+                print(json.dumps(cfg.to_dict(), indent=2))
         elif args.cmd == "export":
             cfg = cli.read_config()
             cfg.save_json(args.out)
@@ -395,6 +420,8 @@ def main():
             cli.reboot()
             print("Reboot command sent.")
         elif args.cmd == "dump-df":
+            if args.size <= 0:
+                raise ValueError(f"--size must be positive, got {args.size}")
             data = cli.dump_dataflash(args.size)
             args.out.write_bytes(data)
             print(f"Dumped {len(data)} B of DataFlash to {args.out}")

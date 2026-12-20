@@ -227,6 +227,10 @@ def device_id(dev: dict) -> str:
     return path.decode("utf-8", errors="replace") if isinstance(path, (bytes, bytearray)) else str(path)
 
 
+def boot_selector_for(dev: dict) -> str | None:
+    return (dev.get("serial_number") or "").strip() or None
+
+
 def format_device(dev: dict) -> str:
     return (
         f"[{dev.get('role', '?'):7s}] {dev['vendor_id']:04X}:{dev['product_id']:04X} "
@@ -467,6 +471,8 @@ class BootloaderClient:
                         continue
                     if resp[0] not in (STATUS_OK, STATUS_BUSY):
                         break
+                elif not resp:
+                    self._sleep(0.005)
         raise TimeoutError(f"Write failed at 0x{addr:08x} ({len(data)}B)")
 
     def finish(self) -> None:
@@ -579,13 +585,14 @@ def main():
     if args.cmd == "boot":
         rt = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2066]
         dev = select_device(rt, args.device, "running gamepad (2DC8:2066)")
+        boot_sel = boot_selector_for(dev)
         tr = open_transport(dev)
         try:
             reboot_to_bootloader(tr)
         finally:
             tr.close()
         print("Sent enter-bootloader command (0x50), waiting for 2DC8:2065...")
-        if wait_for_bootloader(selector=args.device):
+        if wait_for_bootloader(selector=boot_sel):
             print("Device is now in BOOT mode (2DC8:2065).")
         else:
             print("Timed out waiting for 2DC8:2065.", file=sys.stderr)
@@ -602,27 +609,27 @@ def main():
             f"Section {i}: v{s.version/100:.2f} r{s.rev} PID=0x{s.pid:04X} "
             f"base=0x{s.base_addr:04X} len={s.payload_len} B"
         )
-    if args.backup_dir:
-        bkp = backup_firmware_file(args.dat, args.backup_dir)
-        print(f"Backed up to {bkp}")
-
     devs = [d for d in enumerate_devices() if d["role"] == "boot"]
-    if not devs and args.auto_boot:
+    dev = None
+    if devs:
+        dev = select_device(devs, args.device, "bootloader (2DC8:2065)")
+    elif args.auto_boot:
         rt = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2066]
         if rt:
             rt_dev = select_device(rt, args.device, "running gamepad (2DC8:2066)")
+            boot_sel = boot_selector_for(rt_dev)
             tr_rt = open_transport(rt_dev)
             try:
                 reboot_to_bootloader(tr_rt)
             finally:
                 tr_rt.close()
-            boot_dev = wait_for_bootloader(selector=args.device)
-            if boot_dev:
-                devs = [boot_dev]
-    if not devs:
+            dev = wait_for_bootloader(selector=boot_sel)
+    if dev is None:
         print("Bootloader device (2DC8:2065) not found.", file=sys.stderr)
         sys.exit(1)
-    dev = select_device(devs, args.device, "bootloader (2DC8:2065)")
+    if args.backup_dir:
+        bkp = backup_firmware_file(args.dat, args.backup_dir)
+        print(f"Backed up to {bkp}")
     trace_fn, trace_close = make_trace_logger(args.trace)
     try:
         tr = open_transport(dev, in_rid=args.in_rid, out_rid=args.out_rid, trace=trace_fn)

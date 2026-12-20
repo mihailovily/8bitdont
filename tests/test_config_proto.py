@@ -247,6 +247,25 @@ def run_all():
     assert cli_24g.dump_dataflash(64)[:32] == bytes(range(32))
     print("[PASS] 2.4G wireless tunnel (route=0x80 -> 0x00) ping/info/read/dump")
 
+    assert info.is_dumper is False and info_dumper.is_dumper is True
+    for bad_dict in (
+        [],
+        {"ble_profile": True},
+        {"flags": 1.5},
+        {"rumble_gain": "1234"},
+        {"deadzone": [0, False, 0, 0]},
+    ):
+        try:
+            ConfigV1.from_dict(bad_dict)
+            raise AssertionError(f"Expected ValueError for {bad_dict!r}")
+        except ValueError:
+            pass
+    try:
+        cli_24g.enter_bootloader()
+        raise AssertionError("Expected 2.4G enter_bootloader guard")
+    except RuntimeError:
+        pass
+
     print("ALL CONFIG_PROTO <-> V2 FIRMWARE INTEGRATION TESTS PASSED")
 
 

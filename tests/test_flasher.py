@@ -20,6 +20,7 @@ from core.flasher import (
     BootloaderClient,
     DatSection,
     HidTransport,
+    boot_selector_for,
     build_enter_boot_packet,
     build_packet,
     crc16_modbus,
@@ -284,6 +285,21 @@ def run_tests():
             raise AssertionError(f"Expected select_device error for {bad_args}")
         except RuntimeError:
             pass
+
+    assert boot_selector_for(dev_a) == "SER-AAA"
+    assert boot_selector_for({"path": b"dev/x", "serial_number": ""}) is None
+    sleeps = []
+    class DelayedWriteTransport(MockBootloaderTransport):
+        def __init__(self):
+            super().__init__()
+            self.delay_once = True
+        def read(self, timeout_ms: int = 100) -> bytes:
+            if self.delay_once:
+                self.delay_once = False
+                return b""
+            return super().read(timeout_ms)
+    BootloaderClient(DelayedWriteTransport(), sleep_fn=sleeps.append).write_chunk(0x6000, b"X", 1)
+    assert sleeps == [0.005]
 
     flaky_attempts = 0
     class FlakyTransport(MockBootloaderTransport):

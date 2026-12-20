@@ -24,7 +24,7 @@ The repository root contains the single `flash.html` WebHID flasher and ConfigV1
 python -m http.server 8000
 ```
 
-Then open <http://localhost:8000/flash.html>. Stop the local server with `Ctrl+C` when finished. Browser support and physical-device behavior still belong to the hardware validation track.
+Then open <http://localhost:8000/flash.html>. Stop the local server with `Ctrl+C` when finished. It supports both direct USB `if1` (`2DC8:2066`) and wireless 2.4G tunnel (`2DC8:2069`, with `0x50` BOOT disabled). Browser support and physical-device behavior still belong to the hardware validation track.
 
 ## 2. Automated test suites
 
@@ -47,9 +47,9 @@ All four suites pass in the current development environment. Their meaning is sc
 | Suite | What it establishes | What it does not establish |
 | --- | --- | --- |
 | `test_patch_sim.py` | v1 Report Maps, input fields, paddle/share behavior, rumble timelines, selected RV32/WCH instructions, C.JALR same-register behavior | Real BLE enumeration, host drivers, interrupts, or hardware timing |
-| `test_v2_sim.py` | MultiV2 boot paths, profile identity, RAM-assembled `0B13` Report Map, ConfigV1 persistence, USB commands, selected DataFlash errors, ABI preservation, stock DInput differential parity | Real flash endurance, concurrent IRQs, bootloader acceptance, or physical recovery |
-| `test_flasher.py` | Full/incremental mock flashing, post-write CRC failure, unsafe range/overlap rejection, wrong-address ACK rejection, bounded permanent-BUSY behavior | The actual CH585 bootloader implementation or USB disconnect behavior |
-| `test_config_proto.py` | Python ConfigV1 ↔ emulated firmware integration, JSON round-trip, reboot, DataFlash/flash reads, short-response and invalid-kind rejection | Physical HID framing, disconnected devices, or a real dump's correctness |
+| `test_v2_sim.py` | MultiV2 boot paths, profile identity, RAM-assembled `0B13` Report Map, ConfigV1 persistence, aligned DataFlash mock checks, USB commands, selected DataFlash errors, ABI preservation, stock DInput differential parity | Real flash endurance, concurrent IRQs, bootloader acceptance, or physical recovery |
+| `test_flasher.py` | Full/incremental mock flashing, post-write CRC failure, unsafe range/overlap rejection, wrong-address ACK rejection, bounded permanent-BUSY behavior, device selection, open retries, tracing, `--no-verify` | The actual CH585 bootloader implementation or USB disconnect behavior |
+| `test_config_proto.py` | Python ConfigV1 ↔ emulated firmware integration, JSON round-trip, reboot, DataFlash/flash reads, stock-size `0xAE` dumper, simulated 2.4G tunnel (`route=0x80 -> 0x00`), short-response and invalid-kind rejection | Physical HID framing, RF tunnel latency/disconnects, or a real dump's correctness |
 
 ### Important oracle rules
 
@@ -202,6 +202,8 @@ Attach logs rather than paraphrasing them when diagnosing bootloader or HID fail
 - Real DataFlash power loss, failed-write recovery, and wear remain unverified.
 - HID disconnect/reconnect and multiple-device selection need physical tests.
 - Alternative entries into replaced stock highcode require ongoing static analysis.
-- Adapter behavior is outside the current gamepad validation scope.
+- The 2.4G wireless config tunnel (`--via-24g` / `route=0x80`) is only simulated; real RF round-trip timing and disconnect behavior require hardware testing.
+- Adapter firmware patching is outside the current gamepad validation scope.
+- Pending host-tool and C review items are tracked in [AUDIT_NOTES.md](AUDIT_NOTES.md).
 
 These gaps feed directly into [ROADMAP.md](ROADMAP.md).

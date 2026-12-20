@@ -2,7 +2,7 @@
 
 This document is the technical handoff for the 8bitdont project. It describes the current implementation and verification boundary. It is not a claim that the firmware has passed hardware testing.
 
-See [PROTOCOL.md](PROTOCOL.md) for wire formats, [TESTING.md](TESTING.md) for verification procedures, and [ROADMAP.md](ROADMAP.md) for proposed work.
+See [PROTOCOL.md](PROTOCOL.md) for wire formats, [TESTING.md](TESTING.md) for verification procedures, [ROADMAP.md](ROADMAP.md) for proposed work, and [AUDIT_NOTES.md](AUDIT_NOTES.md) for pending code-review items.
 
 ## 1. Goal and target
 
@@ -38,12 +38,14 @@ The physical controller has not yet completed the hardware validation procedure.
 | --- | --- |
 | `r79_tool.py` | r79 decryption/encryption, payload-length validation, and additive checksums |
 | `patch_xbox_ble.py` | Stock identification, signature checks, patch application, output generation, and round-trip verification |
-| `csrc/` | Freestanding C and RISC-V assembly hooks, linker scripts, and blob builders |
-| `patches/` | Precompiled v1 and MultiV2 sections consumed by the patcher |
-| `core/flasher.py` | HID bootloader transport, safe range validation, incremental writes, and post-write CRC verification |
-| `core/config_proto.py` | ConfigV1 serialization, JSON import/export, and MultiV2 USB vendor client |
-| `tests/` | RV32 simulator, stock differential tests, protocol integration, rumble timelines, and failure-path tests |
-| `tools/` | Reverse-engineering helpers; these are not required for normal patching |
+| `verify.py` | End-to-end build, `--check-blobs` source-to-blob parity check, patching, and test runner |
+| `flash.html` | Single-file browser WebHID configurator, `0xAE` dumper, and CLI cheat sheet (Russian UI) |
+| `csrc/` | Freestanding C and RISC-V assembly hooks, linker scripts, and blob builders (`v1`, `v2`, `dumper`) |
+| `patches/` | Precompiled `v1`, `MultiV2`, and `dumper` sections consumed by the patcher |
+| `core/flasher.py` | HID bootloader transport, safe range validation, tracing, device selection, incremental writes, and post-write CRC verification |
+| `core/config_proto.py` | ConfigV1 serialization, JSON import/export, and MultiV2 USB / 2.4G-tunnel vendor client |
+| `tests/` | RV32 simulator, stock differential tests, protocol integration (including dumper & 2.4G tunnel), rumble timelines, and failure-path tests |
+| `tools/` | Reverse-engineering helpers for gamepad and 2.4G adapter; not required for normal patching |
 | `firmware/` | Local stock and generated images; ignored by Git |
 
 No proprietary firmware is intentionally distributed by the repository.
@@ -85,8 +87,8 @@ HidEmu name hook
 
 - BLE input reports pass through the replacement input builder.
 - Xbox Output Report `0x03` and stock DInput vibration Report `0x05` pass through the MultiV2 rumble handler and return through the **stock epilogue**.
-- USB vendor commands `0xA0..0xA4` and `0xAE` provide configuration and memory-read services.
-- Profile hotkeys save the selected profile and reset only after a successful DataFlash save.
+- USB vendor commands `0xA0..0xA4` and `0xAE` provide configuration and memory-read services. The stock 2.4G adapter (`2DC8:2069`) transparently tunnels `route = 0x80` packets over RF channel 3 to the same dispatcher (`0x00014DE6` masks `route &= 0x1F` → `0x0001450A`), enabling wireless config and `0xAE` dumps without patching the adapter.
+- Profile hotkeys save the selected profile and reset only after a successful DataFlash save. Static disassembly of `0x2000486A` indicates `build_input_report` runs in the main report loop; hardware verification without an active BLE connection is still pending.
 
 Changing the persisted `ble_profile` does not change the already initialized `active_profile`; a reboot is required to rebuild the BLE identity, name, Report Map, and address. Deadzones, inversion, rumble settings, and paddle slots can affect the running session without reflashing.
 
@@ -96,7 +98,8 @@ Changing the persisted `ble_profile` does not change the already initialized `ac
 | --- | --- | --- | --- | --- |
 | v1 `0b13` | Fixed Xbox Series | Stock size `0x33400` | Compile-time profile | Smaller first hardware experiment |
 | v1 `0b22` | Fixed Xbox Elite 2 | Stock size `0x33400` | Compile-time profile | Smaller fixed-profile alternative |
-| MultiV2 | DInput / `0B13` / `0B22` | Extended `0x34000` | Persistent ConfigV1 plus USB commands | Main experimental multi-profile image |
+| `dumper` | Stock BLE + `0xAE` service | Stock size `0x33400` | `0x77`, `0xA0` (`ver=0, feat=0x80`), `0xAE` | Day-1 bootloader & DataFlash dump without touching BLE |
+| MultiV2 | DInput / `0B13` / `0B22` | Extended `0x34000` | Persistent ConfigV1 plus USB/2.4G commands | Main experimental multi-profile image |
 
 The extended MultiV2 image occupies the same final erase sector that the stock image already causes the bootloader to erase. This is a reasoned layout decision, **not proof** that the real bootloader accepts the larger payload. That acceptance remains a hardware gate.
 
@@ -148,7 +151,8 @@ The stock-size v1 variants use the following r79 v1.02 locations:
 | `0x33080` | `0x20009774` | Seven-byte BLE PnP ID |
 | `0x330AC` | `0x200097A0` | GATT Output Report Reference ID, `0x05 -> 0x03` |
 | `0x0C6FC` | `0x000126FC` | Rumble callback hook, 44-byte slot |
-| `0x3322C` | `0x0003922C` | Report Map and rumble handler in the 464-byte stock tail |
+| `0x0E590` | `0x00014590` | USB `if1` vendor hook, 18-byte slot (MultiV2 & `dumper`) |
+| `0x3322C` | `0x0003922C` | Report Map/rumble (v1: 438/464 B) or service dumper (`dumper`: 254/464 B) |
 | `0x003802` | `0x200037FE` | Replacement input builder in the original 614-byte slot |
 | `0x0024AE`, `0x0024CE`, `0x00251E` | `0x200024AA`, `0x200024CA`, `0x2000251A` | BLE dedup/notify lengths |
 
@@ -225,16 +229,20 @@ These are regression-test requirements, not merely historical notes.
 | --- | --- | --- | --- |
 | r79 round-trip and CS1/CS2 | Yes | Yes, stock/adapter/MultiV2 files | Not applicable to MCU execution |
 | Fixed v1 profiles | Yes | Yes | No |
+| Stock-size `0xAE` dumper (`dumper`) | Yes | Yes (`254/464 B` tail) | No |
 | MultiV2 profiles and ConfigV1 | Yes | Yes | No |
+| Source-to-blob parity (`verify.py --check-blobs`) | Yes | Yes | Not applicable |
 | Stock DInput parity at default transforms | Yes | Yes, differential vectors | No |
 | Four-channel rumble timelines | Yes | Yes, including PWM interception | No |
-| Flasher failure handling | Yes | Yes, mock transport | No |
+| Flasher failure handling & tracing | Yes | Yes, mock transport | No |
+| Browser WebHID helper (`flash.html`) | Yes | Manual/UI only | No |
+| 2.4G wireless config tunnel (`--via-24g`) | Yes | Yes, simulated route strip | No |
 | 52-sector real bootloader acceptance | Yes as an image format | Self-consistent mock only | **No** |
 | Windows/Linux/iOS/macOS interoperability | Intended | Descriptor/report checks only | **No** |
 | PySide6 GUI | No | No | No |
 | BLE Feature 48 configuration | No | No | No |
 | Macros | No | No | No |
-| 2.4G adapter patch | No | No | No |
+| 2.4G adapter patch | No (static RE done) | No | No |
 
 ## 11. Current limitations and open questions
 
@@ -242,6 +250,7 @@ These are regression-test requirements, not merely historical notes.
 - Config persistence still needs explicit failure, power-loss, and wear analysis; a failed USB write must not leave misleading runtime state.
 - Multiple-device selection still needs validation on physical hardware.
 - Alternative entries into replaced highcode and real interrupt interactions require continued static review and hardware tests.
+- On boot, `sync_paddles_to_ram()` writes only non-zero paddle slots whereas `0xA2` overwrites all four slots including zeros; see [AUDIT_NOTES.md](AUDIT_NOTES.md) for this and pending host-tool review items.
 - The 32-byte flash-tail margin is an architectural constraint, not a promise that all roadmap items fit.
 
 The immediate priority is therefore controlled hardware validation, not adding a larger feature surface. See [ROADMAP.md](ROADMAP.md).

@@ -16,10 +16,10 @@ For the present implementation, see [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). Fo
 
 Already implemented and simulator-checked (**Done** on host/simulator):
 
-- fixed stock-size v1 `0B13` and `0B22` patches;
-- MultiV2 (`0x34000`, 52 full sectors): DInput / `0B13` / `0B22`, persistent `ConfigV1`, USB `if1` (`0xA0..0xA4`, `0xAE` with explicit status byte), atomic `0xA2`/`0xA3` RAM rollback on DataFlash failures, and DataFlash failure-matrix tests;
+- fixed stock-size v1 `0B13`, `0B22`, and `dumper` (`0xAE`, `209 920 B`, BLE untouched) patches;
+- MultiV2 (`0x34000`, 52 full sectors): DInput / `0B13` / `0B22`, persistent `ConfigV1`, USB `if1` (`0xA0..0xA4`, `0xAE` with explicit status byte and 4-byte-aligned DataFlash scratch buffer), atomic `0xA2`/`0xA3` RAM rollback on DataFlash failures, and DataFlash failure-matrix tests;
 - four-channel BLE rumble (Xbox `0x03` and DInput `0x05`), paddles, Share, deadzones, Y inversion, profile hotkeys, and LED controls;
-- `r79` container tools, safety-constrained HID flasher (`core/flasher.py`), `ConfigV1` host protocol (`core/config_proto.py`), and unified build/patch/test runner (`verify.py`).
+- `r79` container tools, safety-constrained HID flasher (`core/flasher.py`), `ConfigV1` host protocol (`core/config_proto.py`) with `--via-24g` wireless tunnel support, interim browser WebHID client (`flash.html`), static RE of the 2.4G adapter (`Ultimate_3C_Plus_Adapter_r79_V1.02.dat`), and unified build/patch/test runner (`verify.py --check-blobs`).
 
 Still hardware-unverified (**Blocked by hardware**):
 
@@ -65,7 +65,7 @@ The stages below are ordered so all host-verifiable work finishes cleanly before
 
 ## Stage 2 — Cross-Platform Desktop GUI (PySide6)
 
-*Status: **Proposed** (actionable before hardware arrives; validated against `RV32Sim` and `MockBootloaderTransport`).*
+*Status: **Proposed** (interim browser WebHID client `flash.html` exists for USB/2.4G config and `0xAE` dumps; the target PySide6 desktop app remains planned and can be validated against `RV32Sim` and `MockBootloaderTransport`).*
 
 ### Goals
 
@@ -162,16 +162,16 @@ Reclaiming stock factory commands (`0x36`, `0x51..0x59`) is not the default spac
 
 ## Stage 5 — 2.4G Adapter Research & Patches
 
-*Status: **Proposed** (read-only static RE can happen anytime; flashing/patching is gated on Stage 3).*
+*Status: **In progress** (static RE of memory map, USB descriptors, RF↔USB bridge, and `route = 0x80` wireless tunnel is complete; adapter recovery path and flashing/patching remain gated on Stage 3).*
 
-Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`).
+Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [PROTOCOL.md section 5](PROTOCOL.md#5-24g-adapter-ultimate_3c_plus_adapter_r79_v102dat-wch-ch585)).
 
 ### Research order
 
-1. Validate container/checksum handling and establish a separate stock recovery path for the adapter (`2DC8:2069`).
-2. Recover the adapter memory map, MCU/bootloader details, HID interfaces, and firmware signatures.
-3. Reverse the controller↔adapter radio reports, timing, pairing, and vibration path.
-4. Design patches for four-channel vibration, independent `P1–P4` paddles, wireless configuration sync, and 1000 Hz behavior.
+1. ~~Recover the adapter memory map, USB modes (`2DC8:2069` / `2DC8:207D`), and RF↔USB bridge (`route = 0x80` tunnel).~~ *(Done statically; documented in `PROTOCOL.md`.)*
+2. Validate container/checksum handling and establish a separate stock recovery path for the adapter (`2DC8:2069` BOOT mode).
+3. Verify wireless `--via-24g` config/dump reliability and timing on physical hardware.
+4. Design patches for four-channel vibration, independent `P1–P4` paddles, and native Xbox/Elite USB modes at 1000 Hz (note: `0 B` free tail in stock adapter image).
 
 ### Constraints
 

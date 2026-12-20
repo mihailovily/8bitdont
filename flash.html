@@ -747,7 +747,7 @@
 
       <div class="hid-service-row">
         <span class="hint" style="margin:0; font-size:12px;">
-          Сервис USB <span class="mono">if1</span> (<span class="mono">2DC8:2066</span>, Usage Page <span class="mono">0xFFA0</span>): дампы по <span class="mono">0xAE</span> (шаг 52 Б) и программный BOOT (<span class="mono">0x50</span>).
+          Сервис USB <span class="mono">if1</span> (<span class="mono">2DC8:2066</span> или <span class="mono">2DC8:2069</span> по 2.4G-туннелю, Usage Page <span class="mono">0xFFA0</span>): дампы по <span class="mono">0xAE</span> (шаг 52 Б) и программный BOOT (<span class="mono">0x50</span>, только по USB).
         </span>
         <div class="hid-actions">
           <button type="button" class="btn" id="btn-hid-dump-df" disabled>Дамп DataFlash (4 КБ)</button>
@@ -1060,7 +1060,7 @@
           </div>
 
           <div class="callout" style="margin-top: 14px;">
-            <strong>Важно знать:</strong> проверка хоткеев смены профиля живёт внутри BLE-сборщика отчётов (<span class="mono">build_input_report_v2</span>), поэтому на железе она может требовать активного BLE-соединения. Если геймпад не спарен — профиль всегда можно сменить по USB (через WebHID выше или <span class="mono">core.config_proto</span>). После смены профиля удаляй старую пару геймпада в Bluetooth-настройках ОС (особенно при <span class="mono">SAME_BDADDR</span>).
+            <strong>Важно знать:</strong> по статическому анализу стоковой прошивки (<span class="mono">0x2000486A</span>) <span class="mono">build_input_report_v2</span> вызывается в основном цикле безусловно, но работа хоткея без активного BLE-соединения ещё не подтверждена на железе. Профиль всегда можно сменить по USB (или через 2.4G-туннель в WebHID выше / <span class="mono">core.config_proto --via-24g</span>). После смены профиля удаляй старую пару геймпада в Bluetooth-настройках ОС (особенно при <span class="mono">SAME_BDADDR</span>).
           </div>
         </div>
 
@@ -1522,7 +1522,8 @@
     async function hidExchange(cmd, payload = new Uint8Array(0), expectCmd = cmd, timeoutMs = 400) {
       hidState.queue.length = 0;
       await hidSend(cmd, payload);
-      const deadline = performance.now() + timeoutMs;
+      const waitMs = hidState.is24g ? Math.max(timeoutMs, 800) : timeoutMs;
+      const deadline = performance.now() + waitMs;
       while (performance.now() < deadline) {
         const left = Math.max(10, Math.round(deadline - performance.now()));
         const frame = await readNextFrame(left);
@@ -1635,7 +1636,7 @@
           if (col.inputReports?.length) inRid = col.inputReports[0].reportId;
           if (col.outputReports?.length) {
             outRid = col.outputReports[0].reportId;
-            const bits = col.outputReports[0].items.reduce((s, it) => s + it.reportSize * it.reportCount, 0);
+            const bits = (col.outputReports[0].items || []).reduce((s, it) => s + (it.reportSize || 0) * (it.reportCount || 0), 0);
             if (bits > 0) outPayloadLen = Math.ceil(bits / 8);
           }
           break;
@@ -1923,13 +1924,14 @@
         { desc: "Принудительно перезаписать все сектора (опционально --device <id> и --no-verify)", cmd: "python -m core.flasher flash firmware/Ultimate_3C_Plus_r79_V1.02_Dumper0xAE.dat --auto-boot --force" },
       ],
       "cli-config": [
-        { desc: "Показать активный профиль и текущий ConfigV1 (поддерживает --device и --trace)", cmd: "python -m core.config_proto info" },
+        { desc: "Показать активный профиль и текущий ConfigV1 (поддерживает --device, --trace и --via-24g)", cmd: "python -m core.config_proto info" },
+        { desc: "То же самое без провода через стоковый 2.4G-адаптер (2DC8:2069)", cmd: "python -m core.config_proto --via-24g info" },
         { desc: "Выгрузить текущий конфиг с геймпада в JSON", cmd: "python -m core.config_proto export cfg.json" },
         { desc: "Записать конфиг из JSON и перезагрузить геймпад", cmd: "python -m core.config_proto apply cfg.json --reboot" },
         { desc: "Сбросить ConfigV1 к заводским дефолтам (0B22)", cmd: "python -m core.config_proto reset" },
         { desc: "Обычный софт-ребут в рабочую прошивку (cmd 0xA4)", cmd: "python -m core.config_proto reboot" },
-        { desc: "Снять дамп DataFlash (4 КБ, включая калибровки 0x200..0x5FF)", cmd: "python -m core.config_proto dump-df dataflash.bin" },
-        { desc: "Снять дамп 24 КБ бутлоадера (0x0000..0x5FFF)", cmd: "python -m core.config_proto dump-boot bootloader.bin" },
+        { desc: "Снять дамп DataFlash (4 КБ, MultiV2 или dumper; калибровки 0x200..0x5FF)", cmd: "python -m core.config_proto dump-df dataflash.bin" },
+        { desc: "Снять дамп 24 КБ бутлоадера (0x0000..0x5FFF, MultiV2 или dumper)", cmd: "python -m core.config_proto dump-boot bootloader.bin" },
       ],
     };
 

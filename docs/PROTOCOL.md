@@ -13,7 +13,7 @@ Reverse-engineered documentation for the bootloader HID flashing protocol, USB v
 | ------------- | -------------------- | -------------------------------------------------------------------------------- | ----------- |
 | `2DC8:2065` | BOOT (bootloader)    | Vendor HID, `Usage Page 0xFFA0` (fallback `0x0000`)                          | 64 B        |
 | `2DC8:2066` | Gamepad working mode | `if0` XInput + `if1` Vendor HID (`0xFFA0`), `IN = 0x02` / `OUT = 0x81` | 64 B        |
-| `2DC8:2069` | 2.4G adapter         | -                                                                                | -           |
+| `2DC8:2069` | 2.4G adapter         | `if0` XInput (`EP 0x81`/`0x02`, 32 B) + `if1` Vendor HID (`0xFFA0`, `IN = 0x02` / `OUT = 0x81`) | 64 B (if1) |
 
 - Input/Output Report IDs and report lengths (64 B) are read dynamically from HID preparsed caps (`HidP_GetValueCaps`).
 
@@ -90,7 +90,7 @@ The stock updater's handling of `BUSY` and the Python client's finite timeout ar
 
 ### Stock Vendor HID Dispatcher (`0x0001450A`)
 
-Incoming packets on `if1` (`OUT Report ID 0x81`) are checked for `buf[0] == 0x00`; `buf[1]` is the command ID. Responses are sent via `send_vendor_rsp(cmd, data, len)` at `0x000144B8` (`[0]=0x02, [1]=0x00, [2]=cmd, [3..63]=payload`).
+Incoming packets on `if1` (`OUT Report ID 0x81`) are checked for `buf[0]` route: `0x00` for direct USB requests, or `0x80` when tunneled via the stock 2.4G adapter (the gamepad's RF ch `3` handler at `0x00014DE6` masks `route &= 0x1F` before calling `0x0001450A`). `buf[1]` is the command ID. Responses are sent via `send_vendor_rsp(cmd, data, len)` at `0x000144B8` (`[0]=0x02, [1]=0x00, [2]=cmd, [3..63]=payload`).
 
 | Cmd (`buf[1]`) | Address | Action |
 | --- | --- | --- |
@@ -120,6 +120,8 @@ Incoming packets on `if1` (`OUT Report ID 0x81`) are checked for `buf[0] == 0x00
 | `0xA3` | Reset `ConfigV1` to defaults and persist it |
 | `0xA4` | Reply, then reset the MCU |
 | `0xAE` | Read `{u32 addr, u8 len <= 55, u8 kind}`; `kind=0` address space, `kind=1` DataFlash. Response is `{u32 echoed_addr, u8 status, data...}`. Nonzero status reports DataFlash failure or an invalid kind. |
+
+The stock-size `dumper` image (`format=3`, `209 920 B`) implements only `0x77`, `0xA0`, and `0xAE` on top of stock firmware: its `0xA0` reply is `['8', 'B', 0, 0, 0, 0x80]` (`version=0`, `cfg_size=0`, `features=0x80`).
 
 `ConfigV1` occupies DataFlash bytes `32..67`. Its CRC-16 is the stock `0x20000D1A` algorithm over bytes `0..33`; saving the config also recalculates the page CRC at `254..255` and preserves stock bytes `0..31`.
 
@@ -155,7 +157,7 @@ JSON keys match the field names. `rumble_gain`, `deadzone`, and `paddles` are fo
 | `0xA4` | None | One zero status byte, followed by MCU reset |
 | `0xAE` | Six bytes `<IBB`: address, length, kind | Four-byte echoed address, one zero status byte, then `length` data bytes |
 
-For `0xAE`, `kind=0` reads the MCU address space and `kind=1` reads DataFlash. The host requests at most 55 data bytes per exchange, validates the echoed address and explicit status, and rejects a successful response shorter than `5+length`. Error responses contain the address and nonzero status without data, so fixed 64-byte HID reports cannot disguise an error as zero-filled data. Other `kind` values return an error rather than dereferencing an address. Callers must request only valid mapped addresses; arbitrary address reads are a service/debug facility, not a memory-safety boundary.
+For `0xAE`, `kind=0` reads the MCU address space and `kind=1` reads DataFlash. The firmware clamps `len <= 55` and reads DataFlash into a 4-byte-aligned scratch offset (`rsp + 8`) before shifting down to `rsp + 5`. Hosts (`core/config_proto.py` and `flash.html`) use `MEM_MAX_CHUNK = 52` (a multiple of 4) so successive chunk addresses and lengths stay word-aligned. Hosts validate the echoed address and explicit status, and reject a successful response shorter than `5+length`. Error responses contain the address and nonzero status without data, so fixed 64-byte HID reports cannot disguise an error as zero-filled data. Other `kind` values return an error rather than dereferencing an address. Callers must request only valid mapped addresses; arbitrary address reads are a service/debug facility, not a memory-safety boundary.
 
 `0xA5..0xAD` and `0xAF` currently have no MultiV2 handler. Do not infer success from a missing response. The host also validates nonempty status responses and minimum lengths for BD_ADDR and info replies.
 
@@ -216,3 +218,14 @@ Execution chain:
   - **USB `if1` local vs 2.4G tunnel (`0x20003BF0`):**
     - `route = 0x00` (`[0x81, 0x00, cmd, ...]`): handled locally by adapter (`0x20003414`: `0x21`, `0x50` BOOT via `0x5A5AA5A5 @ 0x20017F84`, `0x51..0x5B`, `0x77`).
     - `route = 0x80` (`[0x81, 0x80, cmd, ...]`): transparently tunneled over 2.4G (ch `3`) to the gamepad (`0x00014DE6` masks `route &= 0x1F` → `0x0001450A`), allowing wireless MultiV2 `ConfigV1` (`0xA0..0xA4`) and `0xAE` dumps through the stock adapter without patching it.
+
+```mermaid
+flowchart LR
+  Host["Host (core.config_proto --via-24g / flash.html)"] -->|"OUT 0x81 [0x80, cmd, ...]"| Adapter["2.4G Adapter 2DC8:2069 (0x20003BF0)"]
+  Adapter -->|"route < 0 (sext.b): RF ch 3"| Gamepad["Gamepad MultiV2 / Dumper (0x00014DE6)"]
+  Gamepad -->|"route &= 0x1F -> 0x0001450A"| Handler["usb_custom_cmd / usb_dumper_cmd"]
+  Handler -->|"send_vendor_rsp (0x000144B8 -> 0x20000B00 ch 3)"| Adapter
+  Adapter -->|"IN 0x02 [0x00, cmd, ...]"| Host
+```
+
+**Still unverified on hardware:** adapter BOOT PID/recovery procedure, RF round-trip latency/timeout budget for `0xAE` dumps over 2.4G, and whether the host OS receives raw `P1–P4` bits without patching the adapter.

@@ -78,6 +78,16 @@ def encrypt_dat(hdr, bin_data, seed):
         out.extend(struct.pack('<128I', *c))
     return bytes(out)
 
+def _find_input_dat(name: str) -> Path:
+    cwd_path = Path(name)
+    if cwd_path.is_file():
+        return cwd_path
+    fw_path = Path(__file__).resolve().parent / "firmware" / name
+    if fw_path.is_file():
+        return fw_path
+    return cwd_path
+
+
 def verify_and_export():
     seed = load_seed_table()
     all_ok = True
@@ -85,9 +95,10 @@ def verify_and_export():
         ('GP', 'Ultimate_3C_Plus_r79_V1.02.dat', '3c_plus_gp.bin'),
         ('AD', 'Ultimate_3C_Plus_Adapter_r79_V1.02.dat', '3c_plus_ad.bin'),
     ]:
-        orig = open(dat, 'rb').read()
-        hdr, dec = decrypt_dat(dat, seed)
-        open(out_bin, 'wb').write(dec)
+        dat_path = _find_input_dat(dat)
+        orig = dat_path.read_bytes()
+        hdr, dec = decrypt_dat(dat_path, seed)
+        Path(out_bin).write_bytes(dec)
 
         img_end = struct.unpack('<I', dec[0x14:0x18])[0]
         cs1_file = struct.unpack('<I', dec[img_end:img_end+4])[0]
@@ -105,10 +116,10 @@ def verify_and_export():
 if __name__ == '__main__':
     if len(sys.argv) == 4 and sys.argv[1] == 'pack':
         seed = load_seed_table()
-        hdr = open(sys.argv[2], 'rb').read()[:28]
-        patched = fix_checksums(open(sys.argv[3], 'rb').read())
+        hdr = Path(sys.argv[2]).read_bytes()[:28]
+        patched = fix_checksums(Path(sys.argv[3]).read_bytes())
         out_path = sys.argv[3].rsplit('.', 1)[0] + '_patched.dat'
-        open(out_path, 'wb').write(encrypt_dat(hdr, patched, seed))
+        Path(out_path).write_bytes(encrypt_dat(hdr, patched, seed))
         print('Packed:', out_path)
     else:
         verify_and_export()

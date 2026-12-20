@@ -9,9 +9,10 @@ Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10
 ## Documentation
 
 - [Project context and current architecture](docs/PROJECT_CONTEXT.md) — memory layout, data flow, invariants, and verification status.
-- [Protocol reference](docs/PROTOCOL.md) — bootloader, USB vendor commands, ConfigV1, DataFlash, and BLE identity.
+- [Protocol reference](docs/PROTOCOL.md) — bootloader, USB vendor commands, ConfigV1, DataFlash, BLE identity, and 2.4G adapter bridge.
 - [Testing and hardware validation](docs/TESTING.md) — automated suites, reproducibility, hardware gates, and result template.
 - [Roadmap](docs/ROADMAP.md) — planned firmware features, GUI, BLE Feature 48, macros, and 2.4G adapter research.
+- [Code audit notes](docs/AUDIT_NOTES.md) — pending review items in `core/` and `csrc/` left unchanged for verification.
 
 ## Profiles
 
@@ -20,6 +21,7 @@ Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10
 | **Xbox Series X\|S** | `0b13` | `045E:0B13` (v5.09) | 16 B | Native XInput | Standard Xbox | Native | `_XboxBLE.dat` |
 | **Xbox Elite Series 2** | `0b22` | `045E:0B22` (v5.13) | 19 B | Native XInput | Independent `P1-P4` | Standard Xbox | `_XboxElite2.dat` |
 | **MultiV2** | `v2` | Switchable DInput / `0B13` / `0B22` | 31 / 16 / 19 B | Profile-dependent | Profile-dependent | Profile-dependent | `_MultiV2.dat` |
+| **0xAE Service Dumper** | `dumper` | `2DC8:2066` (Stock BLE) | Stock (31 B) | Stock | Stock | Stock | `_Dumper0xAE.dat` |
 
 ### Features
 
@@ -30,7 +32,9 @@ Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10
 - **Smart paddles (`0b22`):** Exposes `R4` (`P1`), `PR` (`P2`), `L4` (`P3`), and `PL` (`P4`) with `profile = 0` so Steam Input reads them independently. When a paddle has an onboard hardware remap assigned (`0x2000DC1C..0x2000DC28`), the remap fires normally and its `P1-P4` bit is suppressed.
 - **USB & 2.4G scope:** BLE patches are designed to preserve stock wired and dongle behavior; hardware regression checks are still required.
 - **Rollback design:** The bootloader region (`0x0000..0x5FFF`) is never modified. Verify stock recovery before experimenting with patched images.
-- **MultiV2 configuration:** Persistent `ConfigV1`, runtime USB commands, profile hotkeys, deadzones, Y inversion, paddle remaps, LED control, and per-channel rumble gain.
+- **MultiV2 configuration:** Persistent `ConfigV1`, runtime USB commands, wireless 2.4G config tunnel (`--via-24g` via stock `2DC8:2069` adapter), profile hotkeys, deadzones, Y inversion, paddle remaps, LED control, and per-channel rumble gain.
+- **Stock-size `0xAE` dumper:** Minimal `209 920 B` image (`dumper`) that leaves BLE untouched so you can dump the 24 KB bootloader and DataFlash before testing extended 52-sector MultiV2.
+- **Browser WebHID helper (`flash.html`):** Single-file ConfigV1 editor, USB/2.4G WebHID client, and `0xAE` dumper (served over `localhost` in Chrome/Edge) while the PySide6 desktop app is planned.
 
 ## Requirements
 
@@ -47,7 +51,7 @@ Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10
 python patch_xbox_ble.py
 ```
 
-Press Enter to pick the default stock `.dat` file, then choose `1` (`045E:0B13`), `2` (`045E:0B22`), or `3` (MultiV2).
+Press Enter to pick the default stock `.dat` file, then choose `1` (`045E:0B13`), `2` (`045E:0B22`), `3` (MultiV2), or `4` (Stock + `0xAE` Service Dumper).
 
 ### CLI Mode
 
@@ -60,6 +64,9 @@ python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p 0b22
 
 # Switchable DInput / Xbox Series / Xbox Elite 2 + ConfigV1
 python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p v2
+
+# Stock-size 0xAE service dumper (209 920 B, BLE untouched)
+python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p dumper
 ```
 
 ### Run Simulator & Oscillogram Tests
@@ -67,22 +74,26 @@ python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p v2
 Executes the compiled RV32IMC machine code from both patched images in a local CH585 CPU/memory simulator: all 11 buttons, 16 D-Pad states, 16-bit sticks, trigger stoppers, `View + Menu` Share combo, `P1-P4` smart remap, full `hid_rpt_cb` epilogue to `ret`, and 10 ms `rumble_tick` (`0x000151A4`) oscillograms with PWM driver interception (`0x200051A8`).
 
 ```bash
+python verify.py -q --check-blobs                 # full build, blob-parity, patch & test run
 python tests/test_patch_sim.py
 python tests/test_patch_sim.py -q                 # assertions only
 python tests/test_patch_sim.py --csv rumble.csv   # export tick-by-tick PWM samples
 python tests/test_v2_sim.py -q                  # MultiV2 firmware integration
 python tests/test_flasher.py                    # HID bootloader + failure paths
-python tests/test_config_proto.py               # ConfigV1 <-> emulated firmware
+python tests/test_config_proto.py               # ConfigV1, dumper & 2.4G tunnel integration
 ```
 
 ### Rebuild C Patch Blobs (Optional)
 
 ```bash
 python csrc/build.py
+python csrc/build_v2.py
+python csrc/build_dumper.py
 
 # Or specify the toolchain path explicitly:
 python csrc/build.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 python csrc/build_v2.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
+python csrc/build_dumper.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 ```
 
 ### Standalone r79 Crypto Tool
@@ -103,13 +114,26 @@ Cross-platform HID flashing and MultiV2 configuration:
 
 ```bash
 python -m core.flasher list
-python -m core.flasher flash firmware/Ultimate_3C_Plus_r79_V1.02_MultiV2.dat --auto-boot --backup-dir backups
+python -m core.flasher flash firmware/Ultimate_3C_Plus_r79_V1.02_MultiV2.dat --auto-boot --backup-dir backups --trace flash.log
 python -m core.config_proto info
+python -m core.config_proto --via-24g info         # wireless via stock 2.4G adapter (2DC8:2069)
 python -m core.config_proto export config.json
 python -m core.config_proto apply config.json --reboot
+python -m core.config_proto dump-df dataflash.bin
+python -m core.config_proto dump-boot bootloader.bin
 ```
 
-`--backup-dir` copies the input `.dat`; it is not a readback of firmware already installed on the controller.
+`core.flasher flash` also supports `--device <id>`, `--force`, and `--no-verify`. `--backup-dir` copies the input `.dat`; it is not a readback of firmware already installed on the controller.
+
+### Browser WebHID Configurator (`flash.html`)
+
+Serve the repository root over HTTP (WebHID requires `localhost` or HTTPS in Chrome/Edge rather than `file://`):
+
+```bash
+python -m http.server 8000
+```
+
+Then open <http://localhost:8000/flash.html>. It supports ConfigV1 editing/validation, live USB `if1` (`2DC8:2066`) and wireless 2.4G tunnel (`2DC8:2069`) connections, `0xAE` DataFlash/bootloader dumps with SHA-256, and software BOOT (`0x50`, USB only).
 
 ## Technical Notes
 
@@ -123,24 +147,41 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 
 ```text
 .
-├── patch_xbox_ble.py       # Interactive / CLI firmware patcher (reads patches/ble_blobs.json)
+├── patch_xbox_ble.py       # Interactive / CLI firmware patcher (reads patches/*.json)
+├── verify.py               # Unified build, --check-blobs parity, patch, and test runner
+├── flash.html              # Single-file WebHID configurator, dumper & CLI cheat sheet (RU)
 ├── r79_tool.py             # r79 decrypt/encrypt & checksum utility
 ├── r79_masks.json          # Recovered 256-entry r79 mask table
-├── core/                   # HID flasher, ConfigV1 protocol, CLI configurators
-├── patches/                # Precompiled v1 and MultiV2 patch blobs
-├── docs/                   # Architecture, protocol, testing, and roadmap
+├── core/
+│   ├── flasher.py          # HID bootloader client, tracing, device selection & safety checks
+│   └── config_proto.py     # ConfigV1 codec & USB / 2.4G-tunnel vendor client
+├── patches/                # Precompiled v1, MultiV2, and dumper patch blobs
+├── docs/                   # Architecture, protocol, testing, roadmap, and audit notes
 ├── csrc/
-│   ├── xbox_ble.c          # Input builder, HID Report Maps, 4-ch BLE rumble handler
-│   ├── hooks.S             # Minimal entry trampoline for hid_rpt_cb (0x000126FC)
-│   ├── link.ld             # CH585 v1.02 memory map & stock symbol addresses
-│   ├── build.py            # Compiles C/ASM patches into patches/ble_blobs.json
-│   ├── xbox_ble_v2.c       # MultiV2 profiles, ConfigV1, USB commands
-│   └── build_v2.py         # Builds patches/ble_v2_blob.json
+│   ├── config_v1.h         # Shared ConfigV1 binary layout (36 B)
+│   ├── xbox_ble.c          # v1 input builder, HID Report Maps, 4-ch BLE rumble handler
+│   ├── hooks.S             # v1 entry trampoline for hid_rpt_cb (0x000126FC)
+│   ├── link.ld             # v1 CH585 v1.02 memory map & stock symbol addresses
+│   ├── build.py            # Compiles v1 C/ASM patches into patches/ble_blobs.json
+│   ├── xbox_ble_v2.c       # MultiV2 profiles, ConfigV1, USB commands, 0xAE dumper
+│   ├── hooks_v2.S          # MultiV2 boot/name/rumble/USB/input hooks
+│   ├── link_v2.ld          # MultiV2 52-sector memory map & RAM_STATE layout
+│   ├── build_v2.py         # Builds patches/ble_v2_blob.json
+│   ├── dumper_0xae.c       # Stock-size 0xAE service dumper (209 920 B)
+│   ├── hooks_dumper.S      # Dumper USB if1 hook (0x00014590)
+│   ├── link_dumper.ld      # Dumper linker script (stock 464 B tail)
+│   └── build_dumper.py     # Builds patches/dumper_blob.json
 ├── tests/
-│   └── test_patch_sim.py   # RV32IMC simulator, oscillograms & verification suite
+│   ├── test_patch_sim.py   # v1 RV32IMC simulator, oscillograms & verification suite
+│   ├── test_v2_sim.py      # MultiV2 simulator, DInput parity, DataFlash & ABI suite
+│   ├── test_flasher.py     # HID bootloader flasher & failure-path tests
+│   └── test_config_proto.py# ConfigV1, dumper & 2.4G tunnel integration tests
 ├── tools/
-│   ├── make_elf.py         # Builds ELF with CH585 Flash/SRAM segments for IDA/Ghidra
-│   └── find_paddles.py     # Scans firmware for paddle bits and remap slots
+│   ├── make_elf.py         # Builds gamepad ELF with CH585 Flash/SRAM segments
+│   ├── make_elf_ad.py      # Builds 2.4G adapter ELF
+│   ├── find_paddles.py     # Scans firmware for paddle bits and remap slots
+│   ├── audit_v2_spots.py   # Audits MultiV2 hook & RAM locations
+│   └── re_*.py             # Static reverse-engineering helpers for 2.4G adapter & bridge
 └── firmware/               # Local .dat / .bin / .elf files (gitignored)
 ```
 
