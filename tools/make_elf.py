@@ -49,7 +49,7 @@ def build_elf(out_path):
         ('usb_dev_desc',      0x20009688, 18, 0x11, 3),
         ('ble_pnp_id',        0x20009774, 7,  0x11, 3),
         ('ble_adv_data',      0x200094A4, 0,  0x11, 3),
-        ('ble_scan_rsp',      0x200094C0, 0,  0x11, 3),
+        ('ble_scan_rsp',      0x200094C4, 0,  0x11, 3),
     ]
 
     strtab = bytearray(b'\x00')

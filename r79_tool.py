@@ -33,7 +33,14 @@ def block_mask(b, seed):
 
 def decrypt_dat(dat_path, seed):
     raw = Path(dat_path).read_bytes()
+    if len(raw) < 28:
+        raise ValueError("Truncated r79 header")
     hdr, payload = raw[:28], raw[28:]
+    payload_len = struct.unpack_from('<I', hdr, 8)[0]
+    if payload_len != len(payload):
+        raise ValueError(f"r79 payload length mismatch: header={payload_len}, actual={len(payload)}")
+    if len(payload) == 0 or len(payload) % 512:
+        raise ValueError(f"r79 payload must be a non-empty multiple of 512 bytes, got {len(payload)}")
     out = bytearray()
     for b in range(len(payload) // 512):
         w = struct.unpack('<128I', payload[b*512:(b+1)*512])
@@ -44,8 +51,12 @@ def decrypt_dat(dat_path, seed):
     return hdr, bytes(out)
 
 def fix_checksums(bin_data):
+    if len(bin_data) < 0x20:
+        raise ValueError("Firmware image too short")
     buf = bytearray(bin_data)
     img_end = struct.unpack('<I', buf[0x14:0x18])[0]
+    if not (0x18 <= img_end <= len(buf) - 8):
+        raise ValueError(f"Invalid image checksum offset: 0x{img_end:x}")
     cs1 = sum(buf[:img_end]) & 0xFFFFFFFF
     struct.pack_into('<I', buf, img_end, cs1)
     cs2 = sum(buf[:-4]) & 0xFFFFFFFF
@@ -53,7 +64,12 @@ def fix_checksums(bin_data):
     return bytes(buf)
 
 def encrypt_dat(hdr, bin_data, seed):
+    if len(hdr) != 28:
+        raise ValueError(f"r79 header must be 28 bytes, got {len(hdr)}")
+    if len(bin_data) == 0 or len(bin_data) % 512:
+        raise ValueError(f"Firmware image must be a non-empty multiple of 512 bytes, got {len(bin_data)}")
     out = bytearray(hdr)
+    struct.pack_into('<I', out, 8, len(bin_data))
     for b in range(len(bin_data) // 512):
         p = struct.unpack('<128I', bin_data[b*512:(b+1)*512])
         M = block_mask(b, seed)
@@ -64,6 +80,7 @@ def encrypt_dat(hdr, bin_data, seed):
 
 def verify_and_export():
     seed = load_seed_table()
+    all_ok = True
     for name, dat, out_bin in [
         ('GP', 'Ultimate_3C_Plus_r79_V1.02.dat', '3c_plus_gp.bin'),
         ('AD', 'Ultimate_3C_Plus_Adapter_r79_V1.02.dat', '3c_plus_ad.bin'),
@@ -80,7 +97,10 @@ def verify_and_export():
 
         reenc = encrypt_dat(hdr, dec, seed)
         rt_ok = (reenc == orig)
+        all_ok &= cs1_file == cs1_calc and cs2_file == cs2_calc and rt_ok
         print(f'{name}: img_end=0x{img_end:05x} | cs1={cs1_file:08x}=={cs1_calc:08x} ({cs1_file==cs1_calc}) | cs2={cs2_file:08x}=={cs2_calc:08x} ({cs2_file==cs2_calc}) | roundtrip={rt_ok}')
+    if not all_ok:
+        raise RuntimeError('Firmware checksum or round-trip verification failed')
 
 if __name__ == '__main__':
     if len(sys.argv) == 4 and sys.argv[1] == 'pack':

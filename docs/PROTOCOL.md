@@ -101,6 +101,19 @@ Incoming packets on `if1` (`OUT Report ID 0x81`) are checked for `buf[0] == 0x00
 | `0x58` | `0x00014634` | 4-ch rumble test (`set_rumble_4ch`, 600 s) |
 | `0x59` | `0x0001471E` | Read / write / reset `NV ID 32` + LED preset |
 
+### MultiV2 Custom Vendor Commands
+
+| Cmd (`buf[1]`) | Action |
+| --- | --- |
+| `0xA0` | Info: `8B`, protocol version, active profile, config size, feature flags |
+| `0xA1` | Read the 36-byte `ConfigV1` |
+| `0xA2` | Validate and persist `ConfigV1`; status `0=OK`, `1=bad config`, `2=DataFlash error` |
+| `0xA3` | Reset `ConfigV1` to defaults and persist it |
+| `0xA4` | Reply, then reset the MCU |
+| `0xAE` | Read `{u32 addr, u8 len <= 56, u8 kind}`; `kind=0` address space, `kind=1` DataFlash. Response starts with the echoed address. A DataFlash error returns only that 4-byte address, which the host rejects as a short read. |
+
+`ConfigV1` occupies DataFlash bytes `32..67`. Its CRC-16 is the stock `0x20000D1A` algorithm over bytes `0..33`; saving the config also recalculates the page CRC at `254..255` and preserves stock bytes `0..31`.
+
 
 ### Software Entry into BOOT Mode (USB `if1`, cmd `0x50`)
 

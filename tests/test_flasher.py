@@ -17,6 +17,7 @@ from core.flasher import (
     STATUS_BUSY,
     STATUS_OK,
     BootloaderClient,
+    DatSection,
     HidTransport,
     build_enter_boot_packet,
     crc16_modbus,
@@ -139,7 +140,56 @@ def run_tests():
         raise AssertionError("Expected post-write CRC failure")
     except OSError:
         assert not tr_bad.finished
-        print("[PASS] Post-write CRC failure aborts before OP_FINISH")
+    print("[PASS] Post-write CRC failure aborts before OP_FINISH")
+
+    unsafe = DatSection(102, 0, SECTOR_SIZE, 0x2066, 0, 79, 0, bytes(SECTOR_SIZE))
+    tr_unsafe = MockBootloaderTransport()
+    try:
+        BootloaderClient(tr_unsafe, sleep_fn=lambda _: None).flash_sections([unsafe])
+        raise AssertionError("Expected bootloader-range rejection")
+    except ValueError:
+        assert not tr_unsafe.finished and not tr_unsafe.erased_addrs
+
+    overlap = DatSection(102, 0x6000, SECTOR_SIZE, 0x2066, 0, 79, 0, bytes(SECTOR_SIZE))
+    try:
+        BootloaderClient(MockBootloaderTransport(), sleep_fn=lambda _: None).flash_sections([overlap, overlap])
+        raise AssertionError("Expected overlapping-sector rejection")
+    except ValueError:
+        pass
+
+    class WrongWriteAddressTransport(MockBootloaderTransport):
+        def write(self, data: bytes) -> None:
+            super().write(data)
+            if struct.unpack_from("<H", data, 2)[0] == OP_WRITE:
+                raw = bytearray(self.rx_queue[-1])
+                struct.pack_into("<I", raw, 14, 0x1234)
+                self.rx_queue[-1] = bytes(raw)
+
+    try:
+        BootloaderClient(WrongWriteAddressTransport(), sleep_fn=lambda _: None).write_chunk(0x6000, b"X", 1)
+        raise AssertionError("Expected wrong-address WRITE ACK rejection")
+    except TimeoutError:
+        pass
+
+    class PermanentBusyTransport(MockBootloaderTransport):
+        def write(self, data: bytes) -> None:
+            if struct.unpack_from("<H", data, 2)[0] == OP_ERASE:
+                self.rx_queue.clear()
+                self._reply(OP_ERASE, STATUS_BUSY, struct.unpack_from("<I", data, 14)[0])
+            else:
+                super().write(data)
+
+        def read(self, timeout_ms: int = 100) -> bytes:
+            if not self.rx_queue:
+                self._reply(OP_ERASE, STATUS_BUSY, 0x6000)
+            return super().read(timeout_ms)
+
+    try:
+        BootloaderClient(PermanentBusyTransport(), sleep_fn=lambda _: None).erase_sector(0x6000)
+        raise AssertionError("Expected permanent BUSY timeout")
+    except TimeoutError:
+        pass
+    print("[PASS] Unsafe ranges, overlapping sectors, wrong ACK and permanent BUSY rejected")
 
     print("\nALL FLASHER TESTS PASSED")
 

@@ -1,10 +1,10 @@
 # 8bitdont
 
-Custom Xbox BLE firmware patcher and `r79` crypto tool for the **8BitDo Ultimate 3C+** (`v1.02`, WCH CH585).
+Custom multi-profile BLE firmware patcher, HID flasher/configurator, and `r79` crypto tool for the **8BitDo Ultimate 3C+** (`v1.02`, WCH CH585).
 
 Replaces the stock Android/DInput Bluetooth mode (`2DC8:2067`, 8-bit sticks, proprietary rumble) with native Xbox Wireless Controller BLE profiles: 16-bit TMR stick axes, 10-bit triggers with trigger-lock support, `View + Menu` Share combo, and 4-channel independent vibration (grips + Impulse Triggers).
 
-> **Status:** All patches, `r79` encryption/decryption, checksums, HID descriptors, and 10 ms rumble tick timelines are verified via round-trip checks and an RV32IMC simulator test suite (`tests/test_patch_sim.py`). Hardware testing on a physical unit is pending.
+> **Status:** Patches, `r79` encryption/decryption, checksums, HID descriptors, stock DInput parity, ABI preservation, and 10 ms rumble timelines are checked by simulator tests. Hardware testing is pending; acceptance of the extended 52-sector MultiV2 image by the real bootloader is not yet proven.
 
 ## Profiles
 
@@ -12,6 +12,7 @@ Replaces the stock Android/DInput Bluetooth mode (`2DC8:2067`, 8-bit sticks, pro
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Xbox Series X\|S** | `0b13` | `045E:0B13` (v5.09) | 16 B | Native XInput | Standard Xbox | Native | `_XboxBLE.dat` |
 | **Xbox Elite Series 2** | `0b22` | `045E:0B22` (v5.13) | 19 B | Native XInput | Independent `P1-P4` | Standard Xbox | `_XboxElite2.dat` |
+| **MultiV2** | `v2` | Switchable DInput / `0B13` / `0B22` | 31 / 16 / 19 B | Profile-dependent | Profile-dependent | Profile-dependent | `_MultiV2.dat` |
 
 ### Features
 
@@ -22,11 +23,13 @@ Replaces the stock Android/DInput Bluetooth mode (`2DC8:2067`, 8-bit sticks, pro
 - **Smart paddles (`0b22`):** Exposes `R4` (`P1`), `PR` (`P2`), `L4` (`P3`), and `PL` (`P4`) with `profile = 0` so Steam Input reads them independently. When a paddle has an onboard hardware remap assigned (`0x2000DC1C..0x2000DC28`), the remap fires normally and its `P1-P4` bit is suppressed.
 - **USB & 2.4G untouched:** Wired USB and 2.4G dongle modes keep stock firmware behavior.
 - **Safe rollback:** The bootloader region (`0x0000..0x5FFF`) is never modified. Stock firmware can be restored in BOOT mode with `8BitDo_Update_Gamepad.exe`.
+- **MultiV2 configuration:** Persistent `ConfigV1`, runtime USB commands, profile hotkeys, deadzones, Y inversion, paddle remaps, LED control, and per-channel rumble gain.
 
 ## Requirements
 
-- **To patch firmware:** Python 3.8+ (standard library only). Precompiled patch blobs are stored in `patches/ble_blobs.json`.
+- **To patch firmware:** Python 3.10+ (standard library only). Precompiled patch blobs are stored in `patches/`.
 - **To rebuild C patches from source (`csrc/`):** `riscv-none-elf-gcc` (e.g., xPack GNU RISC-V Embedded GCC).
+- **To flash/configure:** the `hidapi` Python package and a compatible native HID backend.
 - **Stock firmware:** `Ultimate_3C_Plus_r79_V1.02.dat` (not included in this repository). Place it in `firmware/` or the repository root.
 
 ## Usage
@@ -47,6 +50,9 @@ python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p 0b13
 
 # Xbox Elite Series 2 (045E:0B22)
 python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p 0b22
+
+# Switchable DInput / Xbox Series / Xbox Elite 2 + ConfigV1
+python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p v2
 ```
 
 ### Run Simulator & Oscillogram Tests
@@ -57,6 +63,9 @@ Executes the compiled RV32IMC machine code from both patched images in a local C
 python tests/test_patch_sim.py
 python tests/test_patch_sim.py -q                 # assertions only
 python tests/test_patch_sim.py --csv rumble.csv   # export tick-by-tick PWM samples
+python tests/test_v2_sim.py -q                  # MultiV2 firmware integration
+python tests/test_flasher.py                    # HID bootloader + failure paths
+python tests/test_config_proto.py               # ConfigV1 <-> emulated firmware
 ```
 
 ### Rebuild C Patch Blobs (Optional)
@@ -66,6 +75,7 @@ python csrc/build.py
 
 # Or specify the toolchain path explicitly:
 python csrc/build.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
+python csrc/build_v2.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 ```
 
 ### Standalone r79 Crypto Tool
@@ -84,6 +94,18 @@ python r79_tool.py pack Ultimate_3C_Plus_r79_V1.02.dat modified.bin
 2. **Flash the patched image:** Flash `Ultimate_3C_Plus_r79_V1.02_XboxBLE.dat` or `Ultimate_3C_Plus_r79_V1.02_XboxElite2.dat`.
 3. **Re-pair Bluetooth:** Remove any existing Bluetooth pairing for the controller on your PC/phone/Mac and pair it again, so the OS reads the updated PnP ID and HID Report Map.
 4. **Steam Input paddles (`0b22` on Windows):** Enable *Xbox Extended Feature Support Driver* in Steam (Settings -> Controller).
+
+Cross-platform HID flashing and MultiV2 configuration:
+
+```bash
+python -m core.flasher list
+python -m core.flasher flash firmware/Ultimate_3C_Plus_r79_V1.02_MultiV2.dat --auto-boot --backup-dir backups
+python -m core.config_proto info
+python -m core.config_proto export config.json
+python -m core.config_proto apply config.json --reboot
+```
+
+`--backup-dir` copies the input `.dat`; it is not a readback of firmware already installed on the controller.
 
 ## Technical Notes
 
@@ -109,13 +131,15 @@ python r79_tool.py pack Ultimate_3C_Plus_r79_V1.02.dat modified.bin
 ├── patch_xbox_ble.py       # Interactive / CLI firmware patcher (reads patches/ble_blobs.json)
 ├── r79_tool.py             # r79 decrypt/encrypt & checksum utility
 ├── r79_masks.json          # Recovered 256-entry r79 mask table
-├── patches/
-│   └── ble_blobs.json      # Precompiled RV32IMC patch blobs for 0b13 & 0b22
+├── core/                   # HID flasher, ConfigV1 protocol, CLI configurators
+├── patches/                # Precompiled v1 and MultiV2 patch blobs
 ├── csrc/
 │   ├── xbox_ble.c          # Input builder, HID Report Maps, 4-ch BLE rumble handler
 │   ├── hooks.S             # Minimal entry trampoline for hid_rpt_cb (0x000126FC)
 │   ├── link.ld             # CH585 v1.02 memory map & stock symbol addresses
-│   └── build.py            # Compiles C/ASM patches into patches/ble_blobs.json
+│   ├── build.py            # Compiles C/ASM patches into patches/ble_blobs.json
+│   ├── xbox_ble_v2.c       # MultiV2 profiles, ConfigV1, USB commands
+│   └── build_v2.py         # Builds patches/ble_v2_blob.json
 ├── tests/
 │   └── test_patch_sim.py   # RV32IMC simulator, oscillograms & verification suite
 ├── tools/

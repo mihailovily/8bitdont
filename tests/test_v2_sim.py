@@ -37,6 +37,9 @@ class V2Env:
         self.led_gpios: list[tuple[int, int]] = []
         self.usb_rsps: list[tuple[int, bytes]] = []
         self.reset_called = False
+        self.df_read_ret = 0
+        self.df_erase_ret = 0
+        self.df_write_ret = 0
 
     def crc16_native(self, data: bytes) -> int:
         va = 0x20010000
@@ -111,17 +114,29 @@ class V2Env:
         self.sim.write_bytes(self.sim.x[10], self.bd_addr_src)
 
     def _mock_df_read(self):
+        assert self.sim.x[13] == 0, f"DataFlash flag a3 != 0: {self.sim.x[13]}"
         off, dst, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
+        if self.df_read_ret or off < 0 or off + n > len(self.dataflash):
+            self.sim.x[10] = self.df_read_ret or 1
+            return
         self.sim.write_bytes(dst, bytes(self.dataflash[off : off + n]))
         self.sim.x[10] = 0
 
     def _mock_df_erase(self):
+        assert self.sim.x[12] == 0, f"DataFlash_Erase flag a2 != 0: {self.sim.x[12]}"
         off, n = self.sim.x[10], self.sim.x[11]
+        if self.df_erase_ret or off < 0 or off + n > len(self.dataflash):
+            self.sim.x[10] = self.df_erase_ret or 1
+            return
         self.dataflash[off : off + n] = b"\xFF" * n
         self.sim.x[10] = 0
 
     def _mock_df_write(self):
+        assert self.sim.x[13] == 0, f"DataFlash flag a3 != 0: {self.sim.x[13]}"
         off, src, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
+        if self.df_write_ret or off < 0 or off + n > len(self.dataflash):
+            self.sim.x[10] = self.df_write_ret or 1
+            return
         self.dataflash[off : off + n] = self.sim.read_bytes(src, n)
         self.sim.x[10] = 0
 
@@ -205,6 +220,7 @@ def run_all():
     hdr, orig_bin = decrypt_dat(str(stock_dat), seed)
     fw, meta = apply_v2_patch(orig_bin)
     assert len(fw) == 0x34000
+    assert fw[0x374A:0x3802] == orig_bin[0x374A:0x3802], "v2 overwrote live stock highcode"
 
     env = V2Env(fw)
     env.dataflash[0:32] = bytes(range(32))
@@ -275,9 +291,17 @@ def run_all():
     env.sim.w16(plen, 8)
     env.sim.w32(SP_INIT + 44, SENTINEL)
     env.sim.x = [0] * 32
+    saved_regs = (8, 9, *range(18, 28))
+    saved_values = {reg: (0xA5A50000 | reg) for reg in saved_regs}
+    for reg, value in saved_values.items():
+        env.sim.x[reg] = value
+    for reg, off in ((8, 40), (9, 36), (18, 32), (19, 28), (20, 24)):
+        env.sim.w32(SP_INIT + off, saved_values[reg])
     env.sim.x[2], env.sim.x[3] = SP_INIT, GP_INIT
     env.sim.x[8], env.sim.x[10], env.sim.x[14] = pdata, 3, plen
     assert env.sim.run_until(0x000126FC, {SENTINEL}) == SENTINEL
+    assert env.sim.x[2] == SP_INIT + 48 and env.sim.x[10] == 0
+    assert {reg: env.sim.x[reg] for reg in saved_regs} == saved_values
 
     pwm = [0, 0, 0, 0]
     env.sim.x = [0] * 32
@@ -292,7 +316,7 @@ def run_all():
     assert tuple(pwm) == (40, 60, 0, 0), f"Unexpected PWM: {pwm}"
     print("[PASS] Rumble MERGE_GRIP + 50% L-gain (PWM L=40, R=60, LT=0, RT=0)")
 
-    # 5. Profile 0 (DInput) 1:1 parity + stock GAP name + rumble fallback
+    # 5. Profile 0 (DInput) 1:1 parity + stock GAP name + BLE rumble
     cfg_di = env.pack_cfg(profile=0, led_mode=1)
     assert env.send_usb(0xA2, cfg_di) == [(0xA2, b"\x00")]
     env.boot()
@@ -302,12 +326,51 @@ def run_all():
     p_di = env.call_input((1 << 13) | (1 << 9) | (1 << 25) | (1 << 30), sticks_8b=0x44332211, trig_8b=0x6655)
     assert p_di[:11] == bytes([0x01, 0x00, 0x11, 0x22, 0x33, 0x44, 0x66, 0x55, 0x05, 0x03, 0x02])
     assert p_di[14] == 0xE3
+    stock_sim = RV32Sim(orig_bin)
+
+    def call_stock_dinput(btns, sticks_8b=0x80808080, trig_8b=0):
+        stock_sim.reset_ram()
+        stock_sim.x = [0] * 32
+        stock_sim.x[1], stock_sim.x[2], stock_sim.x[3] = SENTINEL, SP_INIT, GP_INIT
+        stock_sim.x[10], stock_sim.x[11], stock_sim.x[12] = btns, sticks_8b, trig_8b
+        stock_sim.run_until(0x200037FE, {SENTINEL}, max_steps=3000)
+        return stock_sim.read_bytes(0x2000DC2C, 31)
+
+    for btns in [n << 6 for n in range(16)] + [1 << n for n in range(32)]:
+        expected = call_stock_dinput(btns, sticks_8b=0x44332211, trig_8b=0x6655)
+        actual = env.call_input(btns, sticks_8b=0x44332211, trig_8b=0x6655)
+        assert actual == expected, f"DInput stock mismatch for btns=0x{btns:08X}"
+    env.sim.w8(0x20009B2D, 1)
+    env.sim.write_bytes(0x200097D0, b"\x00\x00\x00\x00")
+    env.sim.write_bytes(pdata, bytes([255, 128, 0, 0]))
+    env.sim.w16(plen, 4)
+    env.sim.w32(SP_INIT + 44, SENTINEL)
+    env.sim.x = [0] * 32
+    env.sim.x[2], env.sim.x[3] = SP_INIT, GP_INIT
+    env.sim.x[8], env.sim.x[10], env.sim.x[14] = pdata, 5, plen
+    assert env.sim.run_until(0x000126FC, {SENTINEL}) == SENTINEL
+
+    pwm = [0, 0, 0, 0]
+    env.sim.x = [0] * 32
+    env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
+    pc = 0x000151A4
+    for _ in range(16):
+        hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
+        if hit == SENTINEL:
+            break
+        pwm[env.sim.x[10]] = env.sim.x[11]
+        pc = env.sim.x[1]
+    assert tuple(pwm) == (100, 50, 0, 0), f"Unexpected DInput PWM: {pwm}"
     print("[PASS] Profile 0 DInput (stock PnP/RMAP/name + 1:1 report parity)")
 
     # 6. Hotkey profile switch (LB+RB+Menu+B -> 0B13 after 120 ticks)
+    env.df_read_ret = 1
     for _ in range(119):
         env.call_input(0x0C01 | 0x1000)
         assert not env.reset_called
+    env.call_input(0x0C01 | 0x1000)
+    assert not env.reset_called and env.dataflash[32 + 4] == 0
+    env.df_read_ret = 0
     env.call_input(0x0C01 | 0x1000)
     assert env.reset_called
     assert env.dataflash[32 + 4] == 1
@@ -318,6 +381,10 @@ def run_all():
     assert r_flash[0][0] == 0xAE and r_flash[0][1][4:] == b"8BitDo Ultimate 3C+"
     r_df = env.send_usb(0xAE, struct.pack("<IBB", 0, 16, 1))
     assert r_df[0][0] == 0xAE and r_df[0][1][4:] == bytes(range(16))
+    env.df_read_ret = 1
+    r_df_err = env.send_usb(0xAE, struct.pack("<IBB", 0, 16, 1))
+    assert r_df_err == [(0xAE, bytes(4))]
+    env.df_read_ret = 0
     assert env.send_usb(0xA3) == [(0xA3, b"\x00")]
     assert env.dataflash[32 + 4] == 2
     env.reset_called = False

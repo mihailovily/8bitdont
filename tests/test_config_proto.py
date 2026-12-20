@@ -1,0 +1,131 @@
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from core.config_proto import (
+    ConfigV1,
+    FLAG_INV_LY,
+    FLAG_SAME_BDADDR,
+    FLAG_SHARE_STAR,
+    LED_OFF,
+    PADDLE_BUTTON_BITS,
+    PROFILE_0B13,
+    PROFILE_0B22,
+    RUMBLE_MERGE_GRIP,
+    VendorHidClient,
+)
+from core.flasher import HidTransport
+from patch_xbox_ble import apply_v2_patch
+from r79_tool import decrypt_dat, load_seed_table
+from tests.test_patch_sim import find_stock_dat
+from tests.test_v2_sim import V2Env
+
+
+class SimVendorTransport(HidTransport):
+    def __init__(self, env: V2Env):
+        super().__init__(in_rid=0x02, out_rid=0x81, in_len=64, out_len=64)
+        self.env = env
+        self._queue: list[bytes] = []
+
+    def write(self, data: bytes) -> None:
+        assert len(data) == 64 and data[0] == self.out_rid and data[1] == 0x00
+        cmd = data[2]
+        payload = data[3:]
+        rsps = self.env.send_usb(cmd, payload, max_steps=1_000_000)
+        for rcmd, rdata in rsps:
+            pkt = bytes([self.in_rid, 0x00, rcmd]) + rdata
+            self._queue.append(pkt.ljust(self.in_len, b"\x00"))
+
+    def read(self, timeout_ms: int = 100) -> bytes:
+        return self._queue.pop(0) if self._queue else b""
+
+
+def run_all():
+    stock_dat = find_stock_dat()
+    seed = load_seed_table(str(ROOT / "r79_masks.json"))
+    _, orig_bin = decrypt_dat(str(stock_dat), seed)
+    fw, _ = apply_v2_patch(orig_bin)
+
+    env = V2Env(fw)
+    env.dataflash[0:32] = bytes(range(32))
+    env.dataflash[0x200:0x280] = bytes((i * 7) & 0xFF for i in range(0x80))
+    env.boot()
+
+    cli = VendorHidClient(SimVendorTransport(env))
+
+    assert cli.ping() is True
+    info = cli.get_info()
+    assert (info.version, info.active_profile, info.cfg_size) == (1, PROFILE_0B22, 36)
+
+    cfg0 = cli.read_config()
+    assert cfg0 == ConfigV1()
+
+    custom = ConfigV1(
+        ble_profile=PROFILE_0B13,
+        flags=FLAG_INV_LY | FLAG_SHARE_STAR | FLAG_SAME_BDADDR,
+        rumble_mode=RUMBLE_MERGE_GRIP,
+        led_mode=LED_OFF,
+        rumble_gain=(80, 90, 60, 70),
+        deadzone=(8, 12, 5, 10),
+        paddles=(PADDLE_BUTTON_BITS["A"], PADDLE_BUTTON_BITS["B"], 0, 0),
+    )
+
+    with tempfile.TemporaryDirectory() as td:
+        jp = Path(td) / "cfg.json"
+        custom.save_json(jp)
+        assert ConfigV1.load_json(jp) == custom
+
+    cli.write_config(custom)
+    assert cli.read_config() == custom
+
+    env.boot()
+    assert cli.get_info().active_profile == PROFILE_0B13
+    assert cli.read_config() == custom
+    assert env.dataflash[0:32] == bytes(range(32))
+
+    # Multi-chunk 0xAE dump (> 56 bytes) across both Flash and DataFlash
+    df_dump = cli.dump_dataflash(0x280)
+    assert df_dump[:32] == bytes(range(32))
+    assert df_dump[0x200:0x280] == bytes((i * 7) & 0xFF for i in range(0x80))
+
+    flash_dump = cli.read_memory(0x0003783C, 120, kind=0)
+    assert flash_dump[:19] == b"8BitDo Ultimate 3C+"
+
+    cli.reset_config()
+    assert cli.read_config() == ConfigV1()
+
+    class StaticTransport(HidTransport):
+        def __init__(self, response: bytes):
+            super().__init__()
+            self.response = response
+
+        def write(self, data: bytes) -> None:
+            pass
+
+        def read(self, timeout_ms: int = 100) -> bytes:
+            return self.response
+
+    short_read = bytes([0x02, 0x00, 0xAE]) + (0x1234).to_bytes(4, "little")
+    try:
+        VendorHidClient(StaticTransport(short_read)).read_memory(0x1234, 1)
+        raise AssertionError("Expected short 0xAE response rejection")
+    except OSError:
+        pass
+    try:
+        cli.read_memory(0, 1, kind=99)
+        raise AssertionError("Expected invalid memory kind rejection")
+    except ValueError:
+        pass
+
+    env.reset_called = False
+    cli.reboot()
+    assert env.reset_called is True
+
+    print("ALL CONFIG_PROTO <-> V2 FIRMWARE INTEGRATION TESTS PASSED")
+
+
+if __name__ == "__main__":
+    run_all()

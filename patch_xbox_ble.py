@@ -103,6 +103,8 @@ class UI:
 
     @classmethod
     def init(cls):
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         if os.name == "nt":
             try:
                 k32 = ctypes.windll.kernel32

@@ -265,8 +265,9 @@ class RV32Sim:
             elif not b12:
                 self.x[rd] = self.x[rs2]
             elif rs2 == 0:
+                target = self.x[rd] & 0xFFFFFFFE
                 self.x[1] = npc
-                npc = self.x[rd] & 0xFFFFFFFE
+                npc = target
             else:
                 self.x[rd] = (self.x[rd] + self.x[rs2]) & 0xFFFFFFFF
         elif q == 2 and f3 == 5:
@@ -465,7 +466,7 @@ def run_rumble_oscillograms(sim: RV32Sim, show: bool = False, csv_rows: list | N
     assert t3.inject(3, [0x0F, 1, 2, 3, 4], "short len=5 (ignored)") == SENTINEL
     t3.tick(2)
     assert all(s["pwm"] == (90, 40, 0, 0) for s in t3.samples[4:6])
-    assert t3.inject(5, [0x0F, 1, 2, 3, 4, 5, 0, 0], "id=5 (fallback)") == 0x00012728
+    assert t3.inject(4, [0x0F, 1, 2, 3, 4, 5, 0, 0], "id=4 (fallback)") == 0x00012728
     t3.tick(2)
     assert all(s["pwm"] == (90, 40, 0, 0) for s in t3.samples[6:8])
     assert t3.inject(3, [0x0A, 100, 50, 30, 80, 5, 0, 0], "override L=30 LT=100 50ms") == SENTINEL
@@ -656,6 +657,24 @@ def test_xw_byte_ops(orig_bin: bytes):
         sim.run_until(code_va, {code_va + 4}, max_steps=4)
         assert sim.r8(data_va + imm) == val and sim.x[10] == val, f"xw.sb/lbu failed at imm={imm}"
 
+def test_jalr_same_register(orig_bin: bytes):
+    sim = RV32Sim(orig_bin)
+    code_va = 0x20010000
+
+    sim.w16(code_va, 0x9082)  # c.jalr ra
+    sim.x = [0] * 32
+    sim.x[1] = code_va + 0x10
+    sim.pc = code_va
+    sim.step()
+    assert sim.pc == code_va + 0x10 and sim.x[1] == code_va + 2
+
+    sim.w32(code_va + 4, 0x000080E7)  # jalr ra, 0(ra)
+    sim.x = [0] * 32
+    sim.x[1] = code_va + 0x20
+    sim.pc = code_va + 4
+    sim.step()
+    assert sim.pc == code_va + 0x20 and sim.x[1] == code_va + 8
+
 def run_all_tests():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -669,6 +688,7 @@ def run_all_tests():
     seed = load_seed_table(str(ROOT / "r79_masks.json"))
     hdr, orig_bin = decrypt_dat(str(stock_dat), seed)
     
+    test_jalr_same_register(orig_bin)
     test_xw_byte_ops(orig_bin)
 
     csv_rows = [] if args.csv else None

@@ -28,6 +28,8 @@ STATUS_BUSY = 0x0010
 
 SECTOR_SIZE = 0x1000
 MAX_CHUNK = 0x2E
+APP_FLASH_START = 0x6000
+APP_FLASH_END = 0x3A000
 
 
 def crc16_modbus(data: bytes) -> int:
@@ -185,8 +187,8 @@ class HidApiTransport(HidTransport):
 
     def write(self, data: bytes) -> None:
         n = self._dev.write(data)
-        if n < 0:
-            raise OSError("HID write failed")
+        if n != len(data):
+            raise OSError(f"Short HID write: {n} of {len(data)} bytes")
 
     def read(self, timeout_ms: int = 100) -> bytes:
         return bytes(self._dev.read(self.in_len, timeout_ms))
@@ -215,7 +217,7 @@ def enumerate_devices() -> list[dict]:
 
 def backup_firmware_file(src: Path, backup_dir: Path) -> Path:
     backup_dir.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     dst = backup_dir / f"{src.stem}_{ts}{src.suffix}"
     shutil.copy2(src, dst)
     return dst
@@ -239,9 +241,36 @@ def wait_for_bootloader(timeout_s: float = 5.0, poll_s: float = 0.25) -> dict | 
     return None
 
 class BootloaderClient:
-    def __init__(self, transport: HidTransport, sleep_fn: Callable[[float], None] = time.sleep):
+    def __init__(
+        self,
+        transport: HidTransport,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        flash_start: int = APP_FLASH_START,
+        flash_end: int = APP_FLASH_END,
+    ):
         self.tr = transport
         self._sleep = sleep_fn
+        self.flash_start = flash_start
+        self.flash_end = flash_end
+
+    def _validate_sections(self, sections: list[DatSection]) -> None:
+        erase_ranges = []
+        for sec in sections:
+            if sec.payload_len <= 0 or sec.payload_len != len(sec.payload):
+                raise ValueError(f"Invalid payload length at 0x{sec.base_addr:08x}: {sec.payload_len}")
+            if sec.base_addr < self.flash_start or sec.base_addr % SECTOR_SIZE:
+                raise ValueError(f"Unsafe/unaligned flash address: 0x{sec.base_addr:08x}")
+            end = sec.base_addr + sec.payload_len
+            erase_end = sec.base_addr + ((sec.payload_len + SECTOR_SIZE - 1) // SECTOR_SIZE) * SECTOR_SIZE
+            if end > self.flash_end or erase_end > self.flash_end:
+                raise ValueError(
+                    f"Flash section exceeds allowed range 0x{self.flash_start:08x}..0x{self.flash_end:08x}"
+                )
+            erase_ranges.append((sec.base_addr, erase_end))
+        erase_ranges.sort()
+        for (_, prev_end), (next_start, _) in zip(erase_ranges, erase_ranges[1:]):
+            if next_start < prev_end:
+                raise ValueError("Firmware sections have overlapping erase sectors")
 
     def _send(
         self,
@@ -293,10 +322,10 @@ class BootloaderClient:
             while polls < 50:
                 resp = parse_response(self.tr.read(50), self.tr.in_rid)
                 if resp and resp[1] == OP_ERASE:
-                    if resp[0] == STATUS_OK:
+                    if resp[0] == STATUS_OK and resp[2] == (addr & 0x3FFFFFFF):
                         return
                     if resp[0] == STATUS_BUSY:
-                        polls = 0
+                        polls += 1
                         continue
                 self._sleep(0.01)
                 polls += 1
@@ -308,7 +337,10 @@ class BootloaderClient:
             for _ in range(20):
                 self._sleep(0.001)
                 resp = parse_response(self.tr.read(50), self.tr.in_rid)
-                if resp and resp[0] == STATUS_OK and resp[1] == OP_WRITE:
+                if (
+                    resp and resp[0] == STATUS_OK and resp[1] == OP_WRITE
+                    and resp[2] == (addr & 0x3FFFFFFF)
+                ):
                     return
         raise TimeoutError(f"Write failed at 0x{addr:08x} ({len(data)}B)")
 
@@ -331,6 +363,7 @@ class BootloaderClient:
         force_erase: bool = False,
         verify: bool = True,
     ) -> dict:
+        self._validate_sections(sections)
         total_bytes = sum(s.payload_len for s in sections)
         done_bytes = 0
         skipped_sectors = 0
@@ -403,6 +436,7 @@ def main():
     p_flash.add_argument("--in-rid", type=lambda x: int(x, 0), help="Override HID Input Report ID")
     p_flash.add_argument("--out-rid", type=lambda x: int(x, 0), help="Override HID Output Report ID")
     p_flash.add_argument("--auto-boot", action="store_true", help="Auto-reboot runtime 2DC8:2066 into BOOT mode")
+    p_flash.add_argument("--allow-any-pid", action="store_true", help="Allow .dat sections with non-gamepad PIDs")
     args = parser.parse_args()
 
     if args.cmd == "list":
@@ -435,6 +469,10 @@ def main():
         return
 
     sections = parse_dat(args.dat)
+    if not args.allow_any_pid and any(s.pid != 0x2066 for s in sections):
+        pids = ", ".join(f"0x{s.pid:04X}" for s in sections)
+        print(f"Refusing to flash non-gamepad .dat (PID={pids}). Pass --allow-any-pid to override.", file=sys.stderr)
+        sys.exit(1)
     for i, s in enumerate(sections):
         print(
             f"Section {i}: v{s.version/100:.2f} r{s.rev} PID=0x{s.pid:04X} "
@@ -463,7 +501,7 @@ def main():
     try:
         client = BootloaderClient(tr)
         info = client.query_info()
-        print(f"Bootloader info: {info.rstrip(b'\\x00').hex()}")
+        print(f"Bootloader info: {info.rstrip(b'\x00').hex()}")
         def prog(done: int, total: int, stage: str):
             pct = (done * 100) // total if total else 100
             print(f"\r  [{pct:3d}%] {done}/{total} B  ({stage:<18s})", end="", flush=True)

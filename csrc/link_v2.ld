@@ -6,13 +6,14 @@ MEMORY {
   HOOK_RUMBLE (rx)  : ORIGIN = 0x000126FC, LENGTH = 44
   HOOK_USB    (rx)  : ORIGIN = 0x00014590, LENGTH = 18
   TAIL        (rx)  : ORIGIN = 0x0003922C, LENGTH = 3536
-  RAM_STATE   (rwx) : ORIGIN = 0x20003748, LENGTH = 182
-  INPUT_SLOT  (rwx) : ORIGIN = 0x200037FE, LENGTH = 614
+  RAM_STATE   (rwx) : ORIGIN = 0x20003A3C, LENGTH = 40
+  INPUT_SLOT  (rwx) : ORIGIN = 0x200037FE, LENGTH = 574
 }
 
 PROVIDE(stock_led_gpio          = 0x00010334);
 PROVIDE(stock_led_blink         = 0x00010514);
 PROVIDE(stock_rumble_fallback   = 0x00012728);
+PROVIDE(stock_rumble_epilogue   = 0x0001276E);
 PROVIDE(stock_load_bd_addr      = 0x00013864);
 PROVIDE(stock_df_read           = 0x000141C6);
 PROVIDE(stock_df_erase          = 0x000141EE);

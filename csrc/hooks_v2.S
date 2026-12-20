@@ -13,17 +13,15 @@ hook_name_entry:
 .globl hook_rumble_entry
 hook_rumble_entry:
     li    a5, 3
+    beq   a0, a5, 3f
+    li    a5, 5
     bne   a0, a5, 1f
+3:
+    mv    a2, a0
     lhu   a1, 0(a4)
-    li    a5, 6
-    bltu  a1, a5, 2f
     mv    a0, s0
     jal   ra, ble_rumble_handler
-2:
-    lw    ra, 44(sp)
-    addi  sp, sp, 48
-    li    a0, 0
-    ret
+    j     stock_rumble_epilogue
 1:
     j     stock_rumble_fallback
 

@@ -90,7 +90,7 @@ def main():
     assert symbols.get("hook_rumble_entry") == 0x000126FC
     assert symbols.get("hook_usb_entry") == 0x00014590
     assert symbols.get("build_input_report") == 0x200037FE
-    assert symbols.get("g_v2") == 0x20003748
+    assert symbols.get("g_v2") == 0x20003A3C
 
     chunks = []
     for name, pad_len in V2_SECTIONS.items():
@@ -113,8 +113,8 @@ def main():
     input_used = len(sections[".input_slot"][1])
 
     print(f"  tail:       {tail_used}/3536 B (0x0003922C..0x{tail_end:08X})")
-    print(f"  ram_state:  {ram_used}/182 B @ 0x20003748")
-    print(f"  input_slot: {input_used}/614 B @ 0x200037FE")
+    print(f"  ram_state:  {ram_used}/40 B @ 0x20003A3C")
+    print(f"  input_slot: {input_used}/574 B @ 0x200037FE")
     if res.stdout.strip():
         print(res.stdout.strip())
 
