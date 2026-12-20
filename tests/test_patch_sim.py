@@ -26,13 +26,14 @@ def sext(v, bits):
 
 
 class RV32Sim:
-    def __init__(self, fw_bin: bytes):
+    def __init__(self, fw_bin: bytes, strict_align: bool = False):
         self.flash = fw_bin
         self.ram = bytearray(RAM_SIZE)
         self.reset_ram()
         self.x = [0] * 32
         self.pc = 0
         self.allowed_writes: list[tuple[int, int]] | None = None
+        self.strict_align = strict_align
         self.min_sp = SP_INIT
 
     def reset_ram(self):
@@ -63,16 +64,29 @@ class RV32Sim:
         raise MemoryError(f"Unmapped write @ 0x{va:08x} ({len(data)}B)")
 
     def r8(self, va):  return self.read_bytes(va, 1)[0]
-    def r16(self, va): return struct.unpack("<H", self.read_bytes(va, 2))[0]
-    def r32(self, va): return struct.unpack("<I", self.read_bytes(va, 4))[0]
+    def r16(self, va):
+        if self.strict_align and (va & 1):
+            raise AssertionError(f"Unaligned 16-bit read @ 0x{va:08x} (PC=0x{self.pc:08x})")
+        return struct.unpack("<H", self.read_bytes(va, 2))[0]
+    def r32(self, va):
+        if self.strict_align and (va & 3):
+            raise AssertionError(f"Unaligned 32-bit read @ 0x{va:08x} (PC=0x{self.pc:08x})")
+        return struct.unpack("<I", self.read_bytes(va, 4))[0]
     def w8(self, va, v):  self.write_bytes(va, bytes([v & 0xFF]))
-    def w16(self, va, v): self.write_bytes(va, struct.pack("<H", v & 0xFFFF))
-    def w32(self, va, v): self.write_bytes(va, struct.pack("<I", v & 0xFFFFFFFF))
+    def w16(self, va, v):
+        if self.strict_align and (va & 1):
+            raise AssertionError(f"Unaligned 16-bit write @ 0x{va:08x} (PC=0x{self.pc:08x})")
+        self.write_bytes(va, struct.pack("<H", v & 0xFFFF))
+    def w32(self, va, v):
+        if self.strict_align and (va & 3):
+            raise AssertionError(f"Unaligned 32-bit write @ 0x{va:08x} (PC=0x{self.pc:08x})")
+        self.write_bytes(va, struct.pack("<I", v & 0xFFFFFFFF))
 
     def step(self):
         hw = self.r16(self.pc)
         if (hw & 3) == 3:
-            self._exec32(self.r32(self.pc))
+            ins = struct.unpack("<I", self.read_bytes(self.pc, 4))[0]
+            self._exec32(ins)
         else:
             self._exec16(hw)
         self.x[0] = 0

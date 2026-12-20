@@ -33,6 +33,8 @@ python tests/test_patch_sim.py -q
 python tests/test_v2_sim.py -q
 python tests/test_flasher.py
 python tests/test_config_proto.py
+python tests/test_adapter_sim.py
+node tests/test_flash_html.mjs
 ```
 
 To display the rumble oscillograms for v1, omit `-q`:
@@ -42,7 +44,7 @@ python tests/test_patch_sim.py
 python tests/test_patch_sim.py --csv rumble.csv
 ```
 
-All four suites pass in the current development environment. Their meaning is scoped below.
+All six suites pass in the current development environment (`verify.py` runs `tests/test_flash_html.mjs` automatically when `node` is on `PATH`). Their meaning is scoped below.
 
 | Suite | What it establishes | What it does not establish |
 | --- | --- | --- |
@@ -50,6 +52,8 @@ All four suites pass in the current development environment. Their meaning is sc
 | `test_v2_sim.py` | MultiV2 boot paths, profile identity, RAM-assembled `0B13` Report Map, ConfigV1 persistence, aligned DataFlash mock checks, USB commands, selected DataFlash errors, ABI preservation, stock DInput differential parity | Real flash endurance, concurrent IRQs, bootloader acceptance, or physical recovery |
 | `test_flasher.py` | Full/incremental mock flashing, post-write CRC failure, unsafe range/overlap rejection, wrong-address ACK rejection, bounded permanent-BUSY behavior, device selection, open retries, tracing, `--no-verify` | The actual CH585 bootloader implementation or USB disconnect behavior |
 | `test_config_proto.py` | Python ConfigV1 ↔ emulated firmware integration, JSON round-trip, reboot, DataFlash/flash reads, stock-size `0xAE` dumper, simulated 2.4G tunnel (`route=0x80 -> 0x00`), short-response and invalid-kind rejection | Physical HID framing, RF tunnel latency/disconnects, or a real dump's correctness |
+| `test_adapter_sim.py` | Adapter stock-size `0xAE` dumper (`176 640 B`), ping/info/DataFlash/Flash reads, unaligned `off`/non-4B-multiple `n`/`n=0`/`n>55` clamp, ABI preservation, and `kind=2` rejection | Real adapter bootloader recovery or CH585 DataFlash driver alignment rules on silicon |
+| `test_flash_html.mjs` | `flash.html` JS logic loaded directly via Node `vm`: CRC-16/MODBUS, `ConfigV1` binary/Python parity & validation, `detectHidReports`, `hidExchange`, `hidReadMemory` (chunking/errors/abort), and 2.4G `route=0x80` / BOOT-disable guards | Real browser WebHID permissions, USB disconnects, or visual layout rendering |
 
 ### Important oracle rules
 
@@ -68,6 +72,7 @@ Rebuild all blob variants:
 python csrc/build.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 python csrc/build_v2.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 python csrc/build_dumper.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
+python csrc/build_ad_dumper.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 ```
 
 The current MultiV2 build is expected to report:

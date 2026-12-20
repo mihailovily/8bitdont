@@ -162,7 +162,7 @@ Reclaiming stock factory commands (`0x36`, `0x51..0x59`) is not the default spac
 
 ## Stage 5 — 2.4G Adapter Research & Patches
 
-*Status: **In progress** (static RE of memory map, USB descriptors, RF↔USB bridge, and `route = 0x80` wireless tunnel is complete; adapter recovery path and flashing/patching remain gated on Stage 3).*
+*Status: **In progress** (static RE of memory map, USB descriptors, RF↔USB bridge, and `route = 0x80` wireless tunnel is complete, and the stock-size `0xAE` dumper patch `patch_adapter.py` / `ad_dumper_blob.json` is simulator-checked; adapter recovery path, hardware dumps, and functional patches remain gated on Stage 3).*
 
 Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [PROTOCOL.md section 5](PROTOCOL.md#5-24g-adapter-ultimate_3c_plus_adapter_r79_v102dat-wch-ch585)).
 
@@ -171,7 +171,7 @@ Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [P
 1. ~~Recover the adapter memory map, USB modes (`2DC8:2069` / `2DC8:207D`), and RF↔USB bridge (`route = 0x80` tunnel).~~ *(Done statically; documented in `PROTOCOL.md`.)*
 2. Validate container/checksum handling and establish a separate stock recovery path for the adapter (`2DC8:2069` BOOT mode).
 3. Verify wireless `--via-24g` config/dump reliability and timing on physical hardware.
-4. Design patches for four-channel vibration, independent `P1–P4` paddles, and native Xbox/Elite USB modes at 1000 Hz (note: `0 B` free tail in stock adapter image).
+4. Design functional patches for four-channel vibration, independent `P1–P4` paddles, and native Xbox/Elite USB modes at 1000 Hz (note: `0 B` free tail in stock adapter image; the stock-size `0xAE` dumper uses `254/348 B` of the `DEAD_BLE` slot).
 
 ### Constraints
 

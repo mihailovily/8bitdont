@@ -81,6 +81,8 @@ python tests/test_patch_sim.py --csv rumble.csv   # export tick-by-tick PWM samp
 python tests/test_v2_sim.py -q                  # MultiV2 firmware integration
 python tests/test_flasher.py                    # HID bootloader + failure paths
 python tests/test_config_proto.py               # ConfigV1, dumper & 2.4G tunnel integration
+python tests/test_adapter_sim.py                # 2.4G adapter 0xAE dumper simulator
+node tests/test_flash_html.mjs                  # flash.html JS/WebHID logic tests
 ```
 
 ### Rebuild C Patch Blobs (Optional)
@@ -137,7 +139,7 @@ Then open <http://localhost:8000/flash.html>. It supports ConfigV1 editing/valid
 
 ## Technical Notes
 
-- **MCU:** WCH CH585 (QingKe V4C, RV32IMAC + Zbs/Zbb + WCH XW compressed byte/halfword extensions), application flash base `0x00006000`.
+- **MCU:** WCH CH585 (QingKe V4C, RV32IMAC + Zba/Zbb/Zbs + WCH XW compressed byte/halfword extensions), application flash base `0x00006000`.
 - **r79 cipher:** 512-byte blocks (128 x 32-bit LE words), intra-block chaining (`CHAIN_ROT = 18`), `MASK_ROT = 17`, `STEP = 0x59505805`, `block_base = b * 0x04204200 + (b >> 6)`, and a 256-entry mirrored 16-bit seed table (`r79_masks.json`, XOR `0xF9`, including the block-383 `b & 0x80` quirk).
 - **Checksums:** Dual 32-bit additive byte sums: CS1 at `0x33228` (`sum(bin[:img_end])`) and CS2 at `len - 4` (`sum(bin[:-4])`).
 
@@ -148,6 +150,7 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 ```text
 .
 ├── patch_xbox_ble.py       # Interactive / CLI firmware patcher (reads patches/*.json)
+├── patch_adapter.py        # Stock-size 0xAE dumper patcher for 2.4G adapter
 ├── verify.py               # Unified build, --check-blobs parity, patch, and test runner
 ├── flash.html              # Single-file WebHID configurator, dumper & CLI cheat sheet (RU)
 ├── r79_tool.py             # r79 decrypt/encrypt & checksum utility
@@ -155,7 +158,11 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 ├── core/
 │   ├── flasher.py          # HID bootloader client, tracing, device selection & safety checks
 │   └── config_proto.py     # ConfigV1 codec & USB / 2.4G-tunnel vendor client
-├── patches/                # Precompiled v1, MultiV2, and dumper patch blobs
+├── patches/                # Precompiled v1, MultiV2, gamepad dumper & adapter dumper blobs
+│   ├── ble_blobs.json
+│   ├── ble_v2_blob.json
+│   ├── dumper_blob.json
+│   └── ad_dumper_blob.json
 ├── docs/                   # Architecture, protocol, testing, roadmap, and audit notes
 ├── csrc/
 │   ├── config_v1.h         # Shared ConfigV1 binary layout (36 B)
@@ -167,15 +174,20 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 │   ├── hooks_v2.S          # MultiV2 boot/name/rumble/USB/input hooks
 │   ├── link_v2.ld          # MultiV2 52-sector memory map & RAM_STATE layout
 │   ├── build_v2.py         # Builds patches/ble_v2_blob.json
-│   ├── dumper_0xae.c       # Stock-size 0xAE service dumper (209 920 B)
+│   ├── dumper_0xae.c       # Stock-size 0xAE service dumper (shared by GP & adapter)
 │   ├── hooks_dumper.S      # Dumper USB if1 hook (0x00014590)
 │   ├── link_dumper.ld      # Dumper linker script (stock 464 B tail)
-│   └── build_dumper.py     # Builds patches/dumper_blob.json
+│   ├── build_dumper.py     # Builds patches/dumper_blob.json
+│   ├── hooks_ad_dumper.S   # Adapter dumper USB if1 hook (0x2000348A)
+│   ├── link_ad_dumper.ld   # Adapter dumper linker script (348 B DEAD_BLE slot)
+│   └── build_ad_dumper.py  # Builds patches/ad_dumper_blob.json
 ├── tests/
 │   ├── test_patch_sim.py   # v1 RV32IMC simulator, oscillograms & verification suite
 │   ├── test_v2_sim.py      # MultiV2 simulator, DInput parity, DataFlash & ABI suite
 │   ├── test_flasher.py     # HID bootloader flasher & failure-path tests
-│   └── test_config_proto.py# ConfigV1, dumper & 2.4G tunnel integration tests
+│   ├── test_config_proto.py# ConfigV1, dumper & 2.4G tunnel integration tests
+│   ├── test_adapter_sim.py # 2.4G adapter 0xAE dumper simulator & ABI suite
+│   └── test_flash_html.mjs # Node.js tests for flash.html ConfigV1/WebHID logic
 ├── tools/
 │   ├── make_elf.py         # Builds gamepad ELF with CH585 Flash/SRAM segments
 │   ├── make_elf_ad.py      # Builds 2.4G adapter ELF

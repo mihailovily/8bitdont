@@ -550,6 +550,13 @@ def run_all():
     assert r_ae0 == [(0xAE, struct.pack("<IB", 0x0003783C, 0))]
     r_ae200 = env.send_usb(0xAE, struct.pack("<IBB", 0x0003783C, 200, 0))
     assert len(r_ae200) == 1 and r_ae200[0][1][4] == 0 and len(r_ae200[0][1]) == 60
+    env.sim.strict_align = True
+    try:
+        assert env.send_usb(0xAE, struct.pack("<IBB", 1, 7, 1)) == [(0xAE, struct.pack("<IB", 1, 0) + bytes(env.dataflash[1:8]))]
+        assert env.send_usb(0xA2, cfg_0b13) == [(0xA2, b"\x00")]
+        env.call_input(1 << 13, lx=0x4000, ly=0xC000, rx=0x8000, ry=0x8000, trig_8b=0x8040)
+    finally:
+        env.sim.strict_align = False
     assert env.max_stack < 512, f"Stack too deep: {env.max_stack}B"
     print(f"[PASS] Edge cases (RUMBLE_OFF/gain=0, INV_RY/50% DZ, hotkeys, 0xAE bounds, max_stack={env.max_stack}B)")
 

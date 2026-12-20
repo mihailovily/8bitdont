@@ -2,6 +2,7 @@ import argparse
 import ctypes
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -117,6 +118,11 @@ def main() -> int:
     ])
     if ad_dat.is_file():
         steps.append(("Test adapter 0xAE dumper simulator", [py, "tests/test_adapter_sim.py"]))
+    node_bin = shutil.which("node")
+    if node_bin:
+        steps.append(("Test flash.html JS/WebHID logic", [node_bin, "tests/test_flash_html.mjs"]))
+    else:
+        print(f"{DIM}note: node not found; skipping tests/test_flash_html.mjs{RESET}")
 
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"

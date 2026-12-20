@@ -19,7 +19,7 @@ Target hardware and stock image:
 | Item | Current value |
 | --- | --- |
 | MCU | WCH CH585 |
-| CPU | QingKe RISC-V, RV32IMAC plus Zba/Zbs and WCH XW extensions |
+| CPU | QingKe RISC-V, RV32IMAC plus Zba/Zbb/Zbs and WCH XW extensions |
 | Stock firmware | `Ultimate_3C_Plus_r79_V1.02.dat` |
 | Version / revision | v1.02 / r79 |
 | Runtime USB VID:PID | `2DC8:2066` |
@@ -38,13 +38,14 @@ The physical controller has not yet completed the hardware validation procedure.
 | --- | --- |
 | `r79_tool.py` | r79 decryption/encryption, payload-length validation, and additive checksums |
 | `patch_xbox_ble.py` | Stock identification, signature checks, patch application, output generation, and round-trip verification |
+| `patch_adapter.py` | Stock-size `0xAE` dumper patcher for the 2.4G adapter (`Ultimate_3C_Plus_Adapter_r79_V1.02.dat`) |
 | `verify.py` | End-to-end build, `--check-blobs` source-to-blob parity check, patching, and test runner |
 | `flash.html` | Single-file browser WebHID configurator, `0xAE` dumper, and CLI cheat sheet (Russian UI) |
 | `csrc/` | Freestanding C and RISC-V assembly hooks, linker scripts, and blob builders (`v1`, `v2`, `dumper`) |
 | `patches/` | Precompiled `v1`, `MultiV2`, and `dumper` sections consumed by the patcher |
 | `core/flasher.py` | HID bootloader transport, safe range validation, tracing, device selection, incremental writes, and post-write CRC verification |
 | `core/config_proto.py` | ConfigV1 serialization, JSON import/export, and MultiV2 USB / 2.4G-tunnel vendor client |
-| `tests/` | RV32 simulator, stock differential tests, protocol integration (including dumper & 2.4G tunnel), rumble timelines, and failure-path tests |
+| `tests/` | RV32 simulator, stock differential tests, protocol integration (including dumper & 2.4G tunnel), adapter dumper tests, `flash.html` JS tests, rumble timelines, and failure-path tests |
 | `tools/` | Reverse-engineering helpers for gamepad and 2.4G adapter; not required for normal patching |
 | `firmware/` | Local stock and generated images; ignored by Git |
 
@@ -235,14 +236,15 @@ These are regression-test requirements, not merely historical notes.
 | Stock DInput parity at default transforms | Yes | Yes, differential vectors | No |
 | Four-channel rumble timelines | Yes | Yes, including PWM interception | No |
 | Flasher failure handling & tracing | Yes | Yes, mock transport | No |
-| Browser WebHID helper (`flash.html`) | Yes | Manual/UI only | No |
+| Browser WebHID helper (`flash.html`) | Yes | JS logic/protocol tested (Node) | No |
 | 2.4G wireless config tunnel (`--via-24g`) | Yes | Yes, simulated route strip | No |
 | 52-sector real bootloader acceptance | Yes as an image format | Self-consistent mock only | **No** |
 | Windows/Linux/iOS/macOS interoperability | Intended | Descriptor/report checks only | **No** |
 | PySide6 GUI | No | No | No |
 | BLE Feature 48 configuration | No | No | No |
 | Macros | No | No | No |
-| 2.4G adapter patch | No (static RE done) | No | No |
+| 2.4G adapter `0xAE` dumper (`patch_adapter.py`) | Yes | Yes (`254/348 B` `DEAD_BLE`) | **No** |
+| 2.4G adapter functional patch (rumble/`P1–P4`/Xbox) | No (static RE done) | No | No |
 
 ## 11. Current limitations and open questions
 

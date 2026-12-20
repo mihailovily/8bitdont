@@ -29,6 +29,7 @@ class AdapterEnv:
         self.usb_rsps: list[tuple[int, bytes]] = []
 
     def _mock_df_read(self):
+        # Mock validates dst alignment; real CH585 DataFlash off/n alignment rules remain a Gate B hardware check.
         assert self.sim.x[13] == 0
         off, dst, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
         assert (dst & 3) == 0, f"Unaligned adapter DataFlash read dst: 0x{dst:08X}"
@@ -107,6 +108,29 @@ def run_all():
     assert cli.dump_dataflash(0x180) == bytes(env.dataflash[:0x180])
     assert cli.read_memory(0x0002FC0C, 80, kind=0) == orig_bin[0x29C0C:0x29C0C + 80]
 
+    # Unaligned DataFlash offsets, non-4B-multiple lengths, zero length, and >55 clamp in wrapper
+    for off, n in ((1, 7), (3, 13), (0, 1), (0, 5), (0, 55), (0, 0)):
+        r = env.send_usb(0xAE, struct.pack("<IBB", off, n, 1))
+        assert r == [(0xAE, struct.pack("<IB", off, 0) + bytes(env.dataflash[off : off + n]))], (
+            f"Adapter 0xAE mismatch for off={off}, n={n}: {r}"
+        )
+    assert env.send_usb(0xAE, struct.pack("<IBB", 0x0002FC0C, 0, 0)) == [(0xAE, struct.pack("<IB", 0x0002FC0C, 0))]
+    r_clamp = env.send_usb(0xAE, struct.pack("<IBB", 0, 200, 1))
+    assert len(r_clamp) == 1 and r_clamp[0][0] == 0xAE and r_clamp[0][1][4] == 0
+    assert r_clamp[0][1][5:] == bytes(env.dataflash[:55])
+
+    # Strict alignment check for the adapter dumper machine code itself
+    env.sim.strict_align = True
+    try:
+        assert env.send_usb(0xAE, struct.pack("<IBB", 0x0002FC0C, 19, 0)) == [
+            (0xAE, struct.pack("<IB", 0x0002FC0C, 0) + orig_bin[0x29C0C:0x29C0C + 19])
+        ]
+        assert env.send_usb(0xAE, struct.pack("<IBB", 2, 11, 1)) == [
+            (0xAE, struct.pack("<IB", 2, 0) + bytes(env.dataflash[2:13]))
+        ]
+    finally:
+        env.sim.strict_align = False
+
     env.df_read_ret = 1
     try:
         cli.dump_dataflash(16)
@@ -117,7 +141,7 @@ def run_all():
         env.df_read_ret = 0
 
     assert env.send_usb(0xAE, struct.pack("<IBB", 0, 16, 2)) == [(0xAE, bytes(4) + b"\x01")]
-    print("[PASS] Adapter stock-size 0xAE dumper (176640 B, ping/info/DataFlash/Flash/ABI/kind=2)")
+    print("[PASS] Adapter stock-size 0xAE dumper (176640 B, ping/info/DataFlash/Flash/align/clamp/ABI/kind=2)")
 
 
 if __name__ == "__main__":

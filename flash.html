@@ -1196,8 +1196,8 @@
                   <tr><td class="mono">0x77</td><td>Сток / v2 / Dumper</td><td>Ping (эхо <span class="mono">0x77</span>)</td></tr>
                   <tr><td class="mono">0xA0</td><td>MultiV2 / Dumper</td><td>Info: <span class="mono">"8B"</span>, версия, активный профиль, размер конфига, флаги (<span class="mono">0x80</span> = дампер)</td></tr>
                   <tr><td class="mono">0xA1</td><td>MultiV2</td><td>Чтение 36 байт <span class="mono">ConfigV1</span></td></tr>
-                  <tr><td class="mono">0xA2</td><td>MultiV2</td><td>Атомарная запись <span class="mono">ConfigV1</span> (<span class="mono">0=OK, 1=CRC/val, 2=DF</span>)</td></tr>
-                  <tr><td class="mono">0xA3</td><td>MultiV2</td><td>Атомарный сброс <span class="mono">ConfigV1</span> к дефолтам</td></tr>
+                  <tr><td class="mono">0xA2</td><td>MultiV2</td><td>Запись <span class="mono">ConfigV1</span> (<span class="mono">0=OK, 1=CRC/val, 2=DF</span>; атомарно только в RAM — DataFlash стирает страницу 0 до записи)</td></tr>
+                  <tr><td class="mono">0xA3</td><td>MultiV2</td><td>Сброс <span class="mono">ConfigV1</span> к дефолтам (атомарно только в RAM — DataFlash стирает страницу 0 до записи)</td></tr>
                   <tr><td class="mono">0xA4</td><td>MultiV2</td><td>Ответ + софт-ребут MCU (<span class="mono">SYS_ResetExecute</span>)</td></tr>
                   <tr><td class="mono">0xAE</td><td>MultiV2 / Dumper</td><td>Чтение памяти/DataFlash (<span class="mono">&lt;IBB</span> → <span class="mono">&lt;IB</span> + до 52 Б)</td></tr>
                 </tbody>
@@ -1911,7 +1911,7 @@
 
     const CLI_GROUPS = {
       "cli-build": [
-        { desc: "Полный прогон: сборка v1/v2/dumper, сверка блобов, патчинг и 4 тест-сьюта", cmd: "python verify.py -q --check-blobs" },
+        { desc: "Полный прогон: сборка v1/v2/dumper/ad_dumper, сверка блобов, патчинг, 5 Python тест-сьютов (+ JS-тест flash.html при наличии node)", cmd: "python verify.py -q --check-blobs" },
         { desc: "Локальный сервер для работы WebHID в браузере (http://localhost:8000/flash.html)", cmd: "python -m http.server 8000" },
         { desc: "Интерактивный выбор файла и профиля (0b13, 0b22, v2, dumper)", cmd: "python patch_xbox_ble.py" },
         { desc: "Собрать стоковый 0xAE-дампер (209 920 Б) для безопасного дампа бутлоадера", cmd: "python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p dumper" },
