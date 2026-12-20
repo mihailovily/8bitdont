@@ -130,6 +130,7 @@ class V2Env:
     def _mock_df_read(self):
         assert self.sim.x[13] == 0, f"DataFlash flag a3 != 0: {self.sim.x[13]}"
         off, dst, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
+        assert (dst & 3) == 0, f"Unaligned DataFlash read dst: 0x{dst:08X}"
         if self.df_read_ret or off < 0 or off + n > len(self.dataflash):
             self.sim.x[10] = self.df_read_ret or 1
             return
@@ -148,6 +149,7 @@ class V2Env:
     def _mock_df_write(self):
         assert self.sim.x[13] == 0, f"DataFlash flag a3 != 0: {self.sim.x[13]}"
         off, src, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
+        assert (src & 3) == 0, f"Unaligned DataFlash write src: 0x{src:08X}"
         if self.df_write_ret or off < 0 or off + n > len(self.dataflash):
             self.sim.x[10] = self.df_write_ret or 1
             return

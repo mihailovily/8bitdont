@@ -170,7 +170,7 @@ static void sync_paddles_to_ram(void) {
 
 __attribute__((section(".tail_text"), noinline))
 static uint8_t cfg_save(ConfigV1 *c) {
-    uint8_t page[256];
+    uint8_t page[256] __attribute__((aligned(4)));
     c->magic   = CFG_MAGIC;
     c->version = CFG_VERSION;
     c->size    = sizeof(ConfigV1);
@@ -340,7 +340,7 @@ void ble_rumble_handler(const uint8_t *data, uint16_t len, uint32_t report_id) {
 __attribute__((section(".tail_text"), used))
 void usb_custom_cmd(const uint8_t *buf) {
     uint8_t cmd = buf[1];
-    uint8_t rsp[60];
+    uint8_t rsp[64] __attribute__((aligned(4)));
 
     if (cmd == 0x77u) {
         stock_send_vendor_rsp(0x77u, (const void *)0, 0u);
@@ -422,7 +422,8 @@ void usb_custom_cmd(const uint8_t *buf) {
             byte_copy(rsp + 5u, (const uint8_t *)addr, n);
             rsp[4] = 0u;
             stock_send_vendor_rsp(0xAEu, rsp, 5u + n);
-        } else if (kind == 1u && stock_df_read(addr, rsp + 5u, n, 0u) == 0u) {
+        } else if (kind == 1u && stock_df_read(addr, rsp + 8u, n, 0u) == 0u) {
+            byte_copy(rsp + 5u, rsp + 8u, n);
             rsp[4] = 0u;
             stock_send_vendor_rsp(0xAEu, rsp, 5u + n);
         } else {

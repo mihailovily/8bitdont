@@ -18,7 +18,7 @@ from core.config_proto import (
     VendorHidClient,
 )
 from core.flasher import HidTransport, crc16_modbus
-from patch_xbox_ble import apply_v2_patch
+from patch_xbox_ble import apply_patches, apply_v2_patch
 from r79_tool import decrypt_dat, load_seed_table
 from tests.test_patch_sim import find_stock_dat
 from tests.test_v2_sim import V2Env
@@ -206,6 +206,31 @@ def run_all():
     env.reset_called = False
     cli.reboot()
     assert env.reset_called is True
+
+    # Stock-size service dumper: only the USB hook/tail changes; stock BLE stays intact.
+    fw_dumper, dumper_meta = apply_patches(orig_bin, "dumper")
+    assert len(fw_dumper) == len(orig_bin) == 209920
+    assert dumper_meta["format"] == 3 and dumper_meta["image_size"] == 209920
+    assert fw_dumper[0x33080:0x330C0] == orig_bin[0x33080:0x330C0]
+    assert fw_dumper[0x32E90:0x32E98] == orig_bin[0x32E90:0x32E98]
+    assert fw_dumper[0x003802:0x003A68] == orig_bin[0x003802:0x003A68]
+
+    env_dumper = V2Env(fw_dumper)
+    env_dumper.dataflash[0:32] = bytes(range(32))
+    env_dumper.dataflash[0x200:0x280] = bytes((i * 7) & 0xFF for i in range(0x80))
+    cli_dumper = VendorHidClient(SimVendorTransport(env_dumper))
+    assert cli_dumper.ping() is True
+    info_dumper = cli_dumper.get_info()
+    assert (info_dumper.version, info_dumper.active_profile, info_dumper.cfg_size, info_dumper.features) == (0, 0, 0, 0x80)
+    assert cli_dumper.dump_dataflash(0x280) == bytes(env_dumper.dataflash[:0x280])
+    assert cli_dumper.read_memory(0x0003783C, 120, kind=0) == orig_bin[0x3183C:0x3183C + 120]
+    try:
+        cli_dumper.read_memory(0, 16, kind=2)
+        raise AssertionError("Expected service dumper kind=2 rejection")
+    except ValueError:
+        pass
+    assert env_dumper.send_usb(0xAE, (0).to_bytes(4, "little") + bytes([16, 2])) == [(0xAE, bytes(4) + b"\x01")]
+    print("[PASS] Stock-size 0xAE service dumper (ping/info/DataFlash/Flash/kind=2, stock BLE intact)")
 
     print("ALL CONFIG_PROTO <-> V2 FIRMWARE INTEGRATION TESTS PASSED")
 

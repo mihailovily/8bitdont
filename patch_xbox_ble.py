@@ -13,11 +13,13 @@ from r79_tool import decrypt_dat, encrypt_dat, fix_checksums, load_seed_table
 DEFAULT_DAT = "Ultimate_3C_Plus_r79_V1.02.dat"
 BLOBS_PATH = Path(__file__).resolve().parent / "patches" / "ble_blobs.json"
 V2_BLOB_PATH = Path(__file__).resolve().parent / "patches" / "ble_v2_blob.json"
-PROFILE_KEYS = ("0b13", "0b22", "v2")
+DUMPER_BLOB_PATH = Path(__file__).resolve().parent / "patches" / "dumper_blob.json"
+PROFILE_KEYS = ("0b13", "0b22", "v2", "dumper")
 PROFILE_ALIASES = {
     "0b13": "0b13", "series": "0b13",
     "0b22": "0b22", "elite": "0b22",
     "v2": "v2", "multi": "v2",
+    "dumper": "dumper",
 }
 RMAP_FILE_OFF = 0x3322C
 A2 = 12
@@ -53,7 +55,39 @@ def load_v2_blob(path: Path = V2_BLOB_PATH) -> dict:
     }
 
 
-def load_profiles(path: Path = BLOBS_PATH, v2_path: Path = V2_BLOB_PATH) -> dict:
+def load_dumper_blob(path: Path = DUMPER_BLOB_PATH) -> dict:
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing dumper blob: {path} (run python csrc/build_dumper.py)")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    chunks = [
+        {
+            "name": c["name"],
+            "va": int(c["va"], 16),
+            "file_off": int(c["file_off"], 16),
+            "data": bytes.fromhex(c["data"]),
+        }
+        for c in raw["chunks"]
+    ]
+    tail_end = max(c["va"] + len(c["data"]) for c in chunks if c["name"].startswith(".tail_"))
+    return {
+        "format": 3,
+        "name": "Stock + 0xAE Service Dumper",
+        "vid_pid": "2DC8:2066 (Stock BLE)",
+        "suffix": "_Dumper0xAE",
+        "desc": "Stock-size 209 920 B • Bootloader & DataFlash dump via USB if1 (0xAE)",
+        "image_size": raw["image_size"],
+        "tail_used": tail_end - 0x0003922C,
+        "tail_limit": 464,
+        "symbols": raw.get("symbols", {}),
+        "chunks": chunks,
+    }
+
+
+def load_profiles(
+    path: Path = BLOBS_PATH,
+    v2_path: Path = V2_BLOB_PATH,
+    dumper_path: Path = DUMPER_BLOB_PATH,
+) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"Missing patch blobs: {path} (run python csrc/build.py)")
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -79,16 +113,22 @@ def load_profiles(path: Path = BLOBS_PATH, v2_path: Path = V2_BLOB_PATH) -> dict
         }
     if v2_path.is_file():
         out["v2"] = load_v2_blob(v2_path)
+    if dumper_path.is_file():
+        out["dumper"] = load_dumper_blob(dumper_path)
     return out
 
 
-def get_profiles(path: Path = BLOBS_PATH, v2_path: Path = V2_BLOB_PATH) -> dict:
+def get_profiles(
+    path: Path = BLOBS_PATH,
+    v2_path: Path = V2_BLOB_PATH,
+    dumper_path: Path = DUMPER_BLOB_PATH,
+) -> dict:
     global _PROFILES_CACHE
-    if path == BLOBS_PATH and v2_path == V2_BLOB_PATH:
+    if path == BLOBS_PATH and v2_path == V2_BLOB_PATH and dumper_path == DUMPER_BLOB_PATH:
         if _PROFILES_CACHE is None:
-            _PROFILES_CACHE = load_profiles(path, v2_path)
+            _PROFILES_CACHE = load_profiles(path, v2_path, dumper_path)
         return _PROFILES_CACHE
-    return load_profiles(path, v2_path)
+    return load_profiles(path, v2_path, dumper_path)
 
 
 class UI:
@@ -322,6 +362,21 @@ def apply_patches(orig_bin: bytes, profile: str, profiles: dict | None = None):
     cfg = profs[profile]
     if cfg["format"] == 2:
         return _apply_v2_blob(orig_bin, cfg)
+    if cfg["format"] == 3:
+        buf = bytearray(orig_bin)
+        n_sig = verify_stock_layout(buf, cfg["tail_used"])
+        if buf[0x0E590:0x0E594] != bytes.fromhex("13077007"):
+            raise ValueError("Stock v1.02 dumper-hook signature mismatch: Hook USB (0x0E590)")
+        _write_chunks(buf, cfg["chunks"])
+        patched_bin = fix_checksums(bytes(buf))
+        return patched_bin, {
+            "format": 3,
+            "n_sig": n_sig + 1,
+            "tail_used": cfg["tail_used"],
+            "tail_limit": cfg["tail_limit"],
+            "image_size": len(patched_bin),
+            "chunks": len(cfg["chunks"]),
+        }
 
     buf = bytearray(orig_bin)
     n_sig = verify_stock_layout(buf, cfg["tail_used"])
@@ -399,6 +454,10 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
         UI.log("STEP", "USB if1 hook -> ConfigV1 (0xA0..0xA4) + memory dump (0xAE)", "@ 0x0E590 (18B)")
         UI.log("STEP", "Input trampoline + 3-profile builder (DInput / 0B13 / 0B22)", "@ 0x003802 -> tail")
         UI.log("STEP", f"Extended flash tail to 52 full sectors ({len(patched_bin)} B)", f"({meta['tail_used']}/{meta['tail_limit']}B used)")
+    elif cfg["format"] == 3:
+        UI.log("STEP", "USB if1 hook -> stock 0x77 + 0xA0 info + 0xAE memory dump", "@ 0x0E590 (18B)")
+        UI.log("STEP", "Bootloader & DataFlash service dumper in free flash tail", f"@ 0x3322C ({meta['tail_used']}/{meta['tail_limit']}B)")
+        UI.log("STEP", "Stock BLE, CS1 layout and image size preserved", f"({len(patched_bin)} B)")
     else:
         UI.log("STEP", f"BLE PnP ID -> {cfg['vid_pid']} ({cfg['name']})", "@ 0x33080 (7B)")
         UI.log("STEP", "GATT Output Report Ref ID: 0x05 -> 0x03", "@ 0x330AC (1B)")
@@ -450,7 +509,11 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
     profile_summary = (
         f"{cfg['name']} ({cfg['vid_pid']}) • {len(patched_bin)} B (52 sectors)"
         if cfg["format"] == 2
-        else f"{cfg['name']} ({cfg['vid_pid']}) • {cfg['payload_len']}B Input • 4-Ch Rumble"
+        else (
+            f"{cfg['name']} ({cfg['vid_pid']}) • {len(patched_bin)} B • Stock BLE"
+            if cfg["format"] == 3
+            else f"{cfg['name']} ({cfg['vid_pid']}) • {cfg['payload_len']}B Input • 4-Ch Rumble"
+        )
     )
     UI.kv_box("Patch Built & Verified", [
         ("Stock .dat:",      f"{dat_path.name} (sha:{orig_sha})"),
@@ -466,7 +529,7 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
 def main():
     parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ (r79) Xbox BLE Patcher")
     parser.add_argument("-i", "--input", help="Path to stock .dat firmware")
-    parser.add_argument("-p", "--profile", choices=PROFILE_KEYS, help="Target BLE profile (0b13, 0b22, or v2)")
+    parser.add_argument("-p", "--profile", choices=PROFILE_KEYS, help="Target firmware profile (0b13, 0b22, v2, or dumper)")
     args = parser.parse_args()
 
     UI.init()
