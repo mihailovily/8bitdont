@@ -24,15 +24,13 @@ Already implemented and simulator-checked (**Done** on host/simulator):
 
 Hardware-verified on gamepad (**Done** on physical hardware):
 
-- **Gates A–C bring-up:** repeatable stock recovery, `dumper` (`0xAE`), `bootloader_stock.bin` (`24 576 B`) and `dataflash_stock.bin` (`4 096 B`) dumps, and real bootloader acceptance of 52-sector `MultiV2` (`212 992 B`, `APP_FLASH_END` proven safe up to `0x00070000` / 106 sectors);
-- `0xA2` DataFlash write preservation (`0..31` and `0x200..0x5FF`), `0xA4` deferred TMOS soft reset (`evt 0x2000` → `0x000139D8` → `0x20000876`), idempotent `BD_ADDR` reconnect, `HOOK_DISC` (`HCI 0x13` → advertising), and `HOOK_RCURVE` (`0x0001514E -> 0x00014FEC`).
+- **Gates A–C (complete on gamepad):** repeatable stock recovery, `dumper` (`0xAE`), `bootloader_stock.bin` (`24 576 B`) and `dataflash_stock.bin` (`4 096 B`) dumps, real bootloader acceptance of 52- and 56-sector `MultiV2` (`0x38000` / `229 376 B`, `APP_FLASH_END = 0x70000`), and `OP_FINISH` ACK;
+- Windows `HID\...&IG_00` (`Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`), `0xA2` DataFlash preservation, `0xA4` soft reset on both USB and the 2.4G RF tunnel (`2.4G reboot OK`), unaligned `0xAE` tail read at `0x7FFD` (`ffffff`), `BD_ADDR` reconnect, `HOOK_DISC`, `HOOK_RCURVE` (`0x0001514E -> 0x00014FEC`), and hotkey hold rate (`120` ticks).
 
 Still open on hardware (**In progress**):
 
-- Windows native `HID\...&IG_00` `Problem : 10` (`NtStatus: 0xC0110004`, `HIDP_STATUS_USAGE_NOT_FOUND`);
-- on-device verification of `v2_hotkey_tick` release-before-reboot (`Menu + LB + RB + A/B/X` → release → TMOS `evt 0x2000`);
-- iOS `0B13` firmware-update warning check after spoofing `0x2A26 = "5.23.6.0"`, `0x2A24 = "1914"`, `0x2A50 = 0x0523`;
-- 2.4G adapter bring-up, wireless `--via-24g` timing, and Adapter v2 hardware validation.
+- iOS `0B13` firmware-update warning check after spoofing `0x2A26 = "5.23.6.0"`, `0x2A24 = "1914"`, `0x2A50 = 0x0523` (plus Linux/macOS host matrix);
+- **Stage 5 (2.4G adapter):** BOOT PID/recovery, `ad_dumper` dumps & real Flash ceiling, atomic A/B `ad_cfg_save`, and live `Adapter v2` (`045E:0B22`) bring-up.
 
 The stages below are ordered so all host-verifiable work finishes cleanly before hardware bring-up, and all risky firmware expansions wait for real bootloader proof.
 
@@ -103,7 +101,7 @@ The stages below are ordered so all host-verifiable work finishes cleanly before
 
 ## Stage 3 — Hardware Bring-Up & Bootloader Truth
 
-*Status: **In progress** (Gates A, B dumps, and C bootloader acceptance/USB/reconnect/rumble are **Done**; Windows `0xC0110004`, hotkey release-to-reboot, and iOS `0B13` checks remain open).*
+*Status: **Done** on gamepad hardware (Gates A–C passed, including 56-sector MultiV2, Windows `IG_00` `Status: OK / Prob: 0`, `XInput slot: 0`, 4-ch `hidapi`, `0xA4` over 2.4G, `0xAE` tail `0x7FFD`, `OP_FINISH` ACK, and hotkey hold rate; iOS `0B13` / Linux / macOS host checks remain).*
 
 ### Goals
 
@@ -202,6 +200,6 @@ Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [P
 
 ## Next actions (in order)
 
-1. **Flash & verify 56-sector MultiV2 on hardware:** confirm Windows `IG_00` (`0x0F:0x97` + `HOOK_GATT`/`HOOK_RPTM`), iOS `0B13` DIS (`"Microsoft"` / `5.23.6.0` / `1914`), isolated SNV bonding across `DInput`/`0B13`/`0B22`, white LED profile blink (BT only), `HOOK_DISC` streak/timeout, and hotkey rumble/release.
-2. **Stage 4 remaining features:** BLE Feature 48, macros (using free `0x600..0xC00` / `0xE00..0xF00`), and live DInput battery.
-3. **Stage 2 / Stage 5:** decide between WebHID flasher in `flash.html` vs PySide6 desktop GUI; dump/validate 2.4G adapter bootloader and test Adapter v2 on hardware.
+1. **Stage 5 (2.4G adapter):** verify adapter `BOOT` PID & stock recovery, flash `ad_dumper` to dump `bootloader_ad_stock.bin` / `dataflash_ad_stock.bin` (check real Flash ceiling and `0x000107A4` alignment), migrate `ad_cfg_save` to atomic A/B slots, and validate `Adapter v2` (`045E:0B22`) on hardware.
+2. **Host matrix follow-up:** check iOS `0B13` DIS spoofing (`"Microsoft"` / `5.23.6.0` / `1914`), Linux, and macOS.
+3. **Stage 4 / Stage 2 optional features:** BLE Feature 48, macros (using free `0x600..0xC00` / `0xE00..0xF00`), live DInput battery, and WebHID flasher in `flash.html` vs PySide6 desktop GUI.

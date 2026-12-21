@@ -166,14 +166,11 @@ Do not test an extended image first. The risk order is stock rollback → stock-
 2. Confirm DataFlash layout, page-0 CRC (`0x935E`), and real bootloader limits (`0x6000..0x70000`, 106 sectors / 424 KB, `CS1` check at `0x20001C0A`).
 3. Confirm repeatable stock restore.
 
-### Gate C — extended MultiV2 *(52-sector verified; 56-sector ready for live re-flash)*
+### Gate C — extended MultiV2 *(Passed on gamepad hardware)*
 
-1. **Done (52-sector):** accepted by real bootloader; `0xA0..0xA4` and `0xAE` work over USB; `0..31` and `0x200..0x5FF` DataFlash preserved; `BD_ADDR` reconnect, `HOOK_DISC`, and `HOOK_RCURVE` (`0x14FEC`) verified.
-2. **Ready to verify on 56-sector (`0x38000` / `229 376 B`):**
-   - **Windows `Problem : 10` (`0xC0110004`) fix:** re-pair and confirm `HID\...&IG_00` starts cleanly with `0x0F:0x97` `75 04 95 01` + `HOOK_GATT` (18 attrs) + `HOOK_RPTM` (`mode=0`).
-   - **Isolated SNV bonding & A/B `PersistV2`:** pair `0B22` and `0B13` with separate hosts, switch back and forth, and verify neither host drops its bond and DataFlash page 0 stays untouched.
-   - **BT-only white LED blink, `0xA2`/`0xA3` recovery & `HOOK_DISC`:** verify 1/2/3 white blinks → preset `4/16` in BT mode (suppressed in USB mode), immediate `LED_OFF` disable/restore via `0xA2`/`0xA3`, immediate `RUMBLE_OFF` stop via `0xA2`, and `HOOK_DISC` (`0x08` timeout resumes & resets `disc_streak`, `0x13` powers off only on the 5th consecutive disconnect).
-   - **Hotkey tactile rumble & release-before-reboot:** hold `Menu + LB + RB + A/B/X` (~1–1.5 s), feel gain-scaled short pulse (silent when `rumble_gain[0..1] == 0`), release all buttons, and confirm clean reboot into the new profile (not `BOOT`).
+1. **Done (52- & 56-sector):** accepted by real bootloader; `0xA0..0xA4` and `0xAE` work over USB and 2.4G (`read_memory(0x7FFD, 3, kind=1)` → `ffffff`, `2.4G reboot OK`); `0..31` and `0x200..0x5FF` DataFlash preserved; `BD_ADDR` reconnect, `HOOK_DISC`, `HOOK_RCURVE` (`0x14FEC`), `OP_FINISH` ACK, and hotkey hold rate (`120` ticks) verified; Windows `HID\...&IG_00` starts cleanly (`Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`).
+2. **Remaining host checks (optional/secondary):**
+   - **Isolated SNV bonding across multiple hosts:** pair `0B22` and `0B13` with separate hosts and switch back and forth.
    - **iOS `0B13` DIS spoofing:** tap *Forget This Device* on iOS, re-pair `0B13`, and confirm `"Microsoft"` (`0x2A29`) + `"5.23.6.0"` (`0x2A26`) + `"1914"` (`0x2A24`) + `0x0523` (`0x2A50`) clear any warning.
 
 ### Quick hardware diagnostics
@@ -232,9 +229,9 @@ Attach logs rather than paraphrasing them when diagnosing bootloader or HID fail
 
 - The RV32 simulator does not model the complete CSR/IRQ/concurrency environment.
 - Real DataFlash power loss, failed-write recovery, and wear remain unverified.
-- HID disconnect/reconnect and multiple-device selection need physical tests.
+- Full multi-host matrix (iOS `0B13` DIS spoofing, Linux, macOS) and multiple-device selection need physical tests.
 - Alternative entries into replaced stock highcode require ongoing static analysis.
-- The 2.4G wireless config tunnel (`--via-24g` / `route=0x80`) and Adapter v2 (`XInput` / `045E:0B22`, real RF delivery/timing for `9 B` `[0x03, ...]` frames — `stock_rf_enqueue` slot payload is statically confirmed as `64 B`, `0xA4` TMOS delay `80`, MS OS string `0xEE` STALL, and cross-firmware GP↔AD 4-ch RF rumble & paddle suppression) are only simulated; real RF timing, USB enumeration, disconnect behavior, and adapter BOOT recovery require hardware testing.
-- Pending host-tool and C review items are tracked in [AUDIT_NOTES.md](AUDIT_NOTES.md).
+- **Stage 5 (2.4G adapter):** adapter BOOT PID/recovery, `ad_dumper` dumps (`stock_df_read @ 0x000107A4` alignment and real bootloader Flash ceiling), atomic A/B `ad_cfg_save`, and live `Adapter v2` (`XInput`/`045E:0B22`, `0xA4` TMOS delay `80`, MS OS string `0xEE` STALL, real RF delivery/timing for `9 B` `[0x03, ...]` frames) require hardware testing. *(On the gamepad side, `0xAE` tail read `0x7FFD` and `0xA4` reboot over the 2.4G tunnel are already confirmed on hardware.)*
+- Remaining open items are tracked in [AUDIT_NOTES.md](AUDIT_NOTES.md).
 
 These gaps feed directly into [ROADMAP.md](ROADMAP.md).

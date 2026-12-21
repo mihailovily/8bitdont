@@ -30,7 +30,7 @@ Target hardware and stock image:
 | MultiV2 decrypted payload | `229376` bytes (`0x38000`, 56 sectors) |
 | MultiV2 `.dat` size | `229404` bytes |
 
-The physical gamepad completed **Gates A–C** on the previous 52-sector build (stock recovery, `dumper`/`bootloader_stock.bin`/`dataflash_stock.bin` dumps, and real bootloader acceptance; bootloader allows up to `0x00070000`, 106 sectors / 424 KB). MultiV2 is now expanded to **56 sectors (`0x38000`)** with fixes for Windows `Problem : 10` (`0x0F:0x97` + `HOOK_GATT`/`HOOK_RPTM`), `HOOK_MFG` (`"Microsoft"`), atomic A/B `PersistV2` (`0x400`/`0x500`), isolated per-profile SNV bond pairs + `HOOK_WIPE` (`0x13692 -> 0x14C3E`), first-pair `BD_ADDR` persistence & `persist_save` failure guard, BT-only white LED profile blink with `0xA2`/`0xA3` `LED_OFF` recovery, `HOOK_DISC` streak reset, `HOOK_BLE_CONN`, XInput 2.4G `RUMBLE_OFF`/gain handling, and gain-scaled hotkey rumble feedback — pending Gate C hardware re-flash alongside 2.4G adapter bring-up.
+The physical gamepad completed **Gates A–C** including the **56-sector (`0x38000`) MultiV2** build: stock recovery, `dumper`/`bootloader_stock.bin`/`dataflash_stock.bin` dumps, real bootloader acceptance (permits up to `0x00070000`, 106 sectors / 424 KB), Windows `HID\...&IG_00` (`Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`), unaligned `0xAE` DataFlash tail read (`0x7FFD`, `3 B`), `0xA4` reboot over the 2.4G RF tunnel, `OP_FINISH` ACK, and hotkey hold-rate calibration. Remaining open work is **Stage 5 (2.4G adapter)** bring-up and dumps — see [AUDIT_NOTES.md](AUDIT_NOTES.md).
 
 ## 2. Repository map
 
@@ -281,15 +281,15 @@ These are regression-test requirements, not merely historical notes.
 | r79 round-trip and CS1/CS2 | Yes | Yes, stock/adapter/MultiV2 files | Not applicable to MCU execution |
 | Fixed v1 profiles | Yes | Yes | No |
 | Stock-size `0xAE` dumper (`dumper`) | Yes | Yes (`302/464 B` tail) | **Yes** (earlier `282 B` build dumped `bootloader_stock.bin`, `dataflash_stock.bin`) |
-| MultiV2 profiles, `PersistV2`, isolated SNV, GATT/MFG fixes, RF ch `2` rumble & paddle remap | Yes | Yes | Partial (52-sector image verified for USB `0xA0..0xA4`, `0xAE`, DF integrity, `BD_ADDR` reconnect, `HOOK_DISC`, `HOOK_RCURVE`; 56-sector build pending Gate C re-flash) |
+| MultiV2 profiles, `PersistV2`, isolated SNV, GATT/MFG fixes, RF ch `2` rumble & paddle remap | Yes | Yes | **Yes** (`IG_00` OK, `XInput slot: 0`, 4-ch `hidapi`, USB/2.4G `0xA4`, `0xAE` tail `0x7FFD`, hotkey hold) |
 | Source-to-blob parity (`verify.py --check-blobs`) | Yes | Yes (5 blobs) | Not applicable |
 | Stock DInput parity at default transforms | Yes | Yes, differential vectors | No |
-| Four-channel rumble timelines (`0x14FEC` curve) | Yes | Yes, including PWM interception | Yes (verified via Steam) |
-| Flasher failure handling & tracing | Yes | Yes, mock transport | Yes (`--auto-boot`, incremental writes, CRC verify) |
+| Four-channel rumble timelines (`0x14FEC` curve) | Yes | Yes, including PWM interception | Yes (verified via Steam and `hidapi`) |
+| Flasher failure handling & tracing | Yes | Yes, mock transport | Yes (`--auto-boot`, incremental writes, CRC verify, `OP_FINISH` ACK) |
 | Browser WebHID helper (`flash.html`) | Yes | JS logic/protocol tested (Node) | No |
-| 2.4G wireless config tunnel (`--via-24g`) | Yes | Yes, simulated route strip | No |
-| Extended bootloader acceptance | Yes (`0x38000`, 56 sectors) | Self-consistent mock (`0x70000`) | **Yes** for 52 sectors (real bootloader allows `0x6000..0x70000`, 106 sectors; 56-sector re-flash pending) |
-| Windows/Linux/iOS/macOS interoperability | Intended | Descriptor/report checks (`0x0F:0x97`, 18 GATT attrs, `"Microsoft"`) | **Pending 56-sector re-flash** (Steam works; fix for Windows `IG_00` `0xC0110004` & iOS `0B13` ready to test) |
+| 2.4G wireless config tunnel (`--via-24g`) | Yes | Yes, simulated route strip | **Yes** (`0xAE` tail `0x7FFD` & `0xA4` reboot verified) |
+| Extended bootloader acceptance | Yes (`0x38000`, 56 sectors) | Self-consistent mock (`0x70000`) | **Yes** (`0x38000` / 56 sectors accepted; bootloader allows `0x6000..0x70000`) |
+| Windows/Linux/iOS/macOS interoperability | Intended | Descriptor/report checks (`0x0F:0x97`, 18 GATT attrs, `"Microsoft"`) | **Windows OK** (`IG_00` `Prob: 0 / 0x00000000`, `slot: 0`); iOS `0B13` / Linux / macOS pending |
 | PySide6 GUI | No | No | No |
 | BLE Feature 48 configuration | No | No | No |
 | Macros | No | No | No |
@@ -299,8 +299,7 @@ These are regression-test requirements, not merely historical notes.
 ## 11. Current limitations and open questions
 
 - The simulator is not a complete CH585 IRQ/CSR/concurrency model.
-- Windows `HID\...&IG_00` `Problem : 10` (`0xC0110004`, `HIDP_STATUS_USAGE_NOT_FOUND`) root-cause fixes (`0x0F:0x97` `75 04 95 01` + `HOOK_GATT`/`HOOK_RPTM` hiding `0x2A22`/`0x2A32`/Feature `48`) are implemented and simulator-verified, awaiting live 56-sector hardware test.
-- Isolated SNV bond pairs (`0x7E00/7D00`, `0x7C00/7B00`, `0x7A00/7900`), atomic A/B `PersistV2` (`0x400`/`0x500`), `"Microsoft"` DIS `0x2A29`, BT-only white LED profile blink, and hotkey rumble/release need hardware verification on the 56-sector build.
-- Adapter v2 `ad_cfg_save` still uses single-page-0 read-modify-write (deferred to Stage 5), and its Mode 1 (`045E:0B22`) USB enumeration/MS OS string STALL behavior, Windows non-Steam XInput incompatibility with USB HID `0B22`, real RF delivery/timing (`stock_rf_enqueue` payload limit is statically confirmed as `64 B`), and `0xA4` TMOS delay (`80` ticks) still require hardware validation.
+- iOS `0B13` firmware-update warning check after spoofing `"Microsoft"` / `"5.23.6.0"` / `"1914"` / `0x0523` (plus Linux/macOS host checks) has not yet been recorded.
+- Remaining open hardware items are all **Stage 5 (2.4G adapter)**: BOOT PID/recovery, `ad_dumper` dumps (`stock_df_read` @ `0x000107A4` alignment and real bootloader ceiling), atomic A/B `ad_cfg_save`, and live `Adapter v2` `045E:0B22` bring-up (`0xA4` TMOS delay `80`, MS OS string STALL, RF delivery/timing; `stock_rf_enqueue` payload limit is statically confirmed as `64 B`).
 
 See [ROADMAP.md](ROADMAP.md) for next steps.

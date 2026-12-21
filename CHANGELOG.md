@@ -2,6 +2,21 @@
 
 All resolved bugs, firmware fixes, host/patcher hardening, UI updates, and test additions moved out of [docs/AUDIT_NOTES.md](docs/AUDIT_NOTES.md) are recorded here. Pending items, hardware checks, and intentional boundaries remain in [docs/AUDIT_NOTES.md](docs/AUDIT_NOTES.md).
 
+## Stage 4 Hardware Confirmations & Final Cleanups (post-`786f5c9`)
+
+- **Windows `Problem : 10` (`0xC0110004`) resolved on hardware:** after flashing the 56-sector build (`0x0F:0x97` `75 04 95 01` + `HOOK_GATT` 18 attrs + `HOOK_RPTM` `mode=0`), `HID\...&IG_00` starts cleanly with `Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, and 4-channel `hidapi` verified.
+- **2.4G wireless tunnel `0xA4` reboot & unaligned `0xAE` tail read confirmed on hardware:** `read_memory(0x7FFD, 3, kind=1)` returned `ffffff` cleanly (confirming `0xAE` DataFlash alignment at the `0x8000` boundary on CH585 silicon; `0x8000` is 4-byte aligned so `(addr + n + 3) & ~3 <= 0x8000` always holds), and `cli.reboot()` (`0xA4`, `80` ticks / `50 ms`) completed cleanly over the 2.4G RF tunnel (`2.4G reboot OK`).
+- **CH585 bootloader `OP_FINISH` ACK & hotkey hold-rate (`120` ticks) confirmed on hardware.**
+- **`patch_xbox_ble.py`:** expanded `Hook USB (0x0E590)` signature verification from 4 B to all 18 B (`13077007e397e7fc0146814513057007f9a8`) in both `_apply_v2_blob()` and `dumper`.
+- **`flash.html`:** removed `state.led_mode !== baselineCfg.led_mode` from `needsReboot` in `syncUI()` (leaving only `ble_profile` and `flags & 8`), since toggling `LED_OFF` (`2`) now applies immediately via `0xA2`/`0xA3`.
+- **Closed false positives / non-bugs removed from `AUDIT_NOTES.md`:**
+  - `patch_adapter.py` hook signatures: all 6 `Adapter v2` slots (`0x02660` 8/8 B, `0x02AE6` 20/20 B, `0x0348E` 18/18 B, `0x038A0` 8/8 B, `0x03BC6` 20/20 B, `0x03CDE` 10/10 B) are already verified byte-for-byte.
+  - `flash.html` `150 ms` wait after `0x50`: confirmed against stock disassembly (`0x1451E..0x1453C`) that `cmd 0x50` posts TMOS `0x4000` and never sends a HID reply.
+  - `core/flasher.py` `parse_hid_report_caps` nested collections: per USB HID 1.11, `Usage Page` (`0x04`) is a Global item saved/restored by `Push`/`Pop` (`0xA4`/`0xB4`), not scoped to `Collection`/`End Collection`.
+  - `core/flasher.py` Linux `hidraw` `045E:0B22`: wired genuine Xbox Elite Series 2 uses `045E:0B00` (GIP); `045E:0B22` is Bluetooth-only (`bus_type == 2`), already filtered by `enumerate_devices()`.
+
+---
+
 ## Stage 4 Audit Fixes (56-sector MultiV2, post-`786f5c9`)
 
 Verified build footprint (`python verify.py -q --check-blobs`, `ALL 18 STEPS PASSED`):

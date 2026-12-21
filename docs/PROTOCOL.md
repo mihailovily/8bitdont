@@ -302,4 +302,6 @@ flowchart LR
 
 **Windows USB HID note:** `045E:0B22` is a Bluetooth PID; Windows' native `xinputhid.sys` matches BLE GATT service `0x1812` rather than USB HID `0B22`. Native `0B22` works on Linux, macOS, and Steam Input/SDL at 1000 Hz, while non-Steam Windows games still require Mode 0 (`2DC8:2069`).
 
-**Still unverified on hardware:** adapter BOOT PID/recovery procedure, RF round-trip latency/timeout budget for `0xAE` dumps over 2.4G, real RF delivery/timing of `9 B` `[0x03, ...]` frames (`stock_rf_enqueue @ 0x20000D44` is statically confirmed to allow `64 B` payload: `71 B` stride − `7 B` header), Adapter v2 `0xA4` TMOS delay (`80` ticks), and real-host `045E:0B22` enumeration / MS OS string STALL behavior.
+**Verified on gamepad hardware over 2.4G tunnel:** unaligned `0xAE` DataFlash tail read (`0x7FFD`, `3 B` → `ffffff`) and `0xA4` soft reset (`80` ticks / `50 ms` → `2.4G reboot OK`).
+
+**Still unverified on hardware (Stage 5 — 2.4G adapter):** adapter BOOT PID/recovery procedure, `stock_df_read` (`0x000107A4`) alignment on adapter silicon, RF round-trip latency/timeout budget for full `0xAE` dumps over 2.4G, real RF delivery/timing of `9 B` `[0x03, ...]` frames (`stock_rf_enqueue @ 0x20000D44` is statically confirmed to allow `64 B` payload: `71 B` stride − `7 B` header), Adapter v2 `0xA4` TMOS delay (`80` ticks), and real-host `045E:0B22` enumeration / MS OS string STALL behavior.

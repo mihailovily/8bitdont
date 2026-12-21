@@ -2071,8 +2071,7 @@
 
       const needsReboot =
         state.ble_profile !== baselineCfg.ble_profile ||
-        ((state.flags & 8) !== (baselineCfg.flags & 8)) ||
-        state.led_mode !== baselineCfg.led_mode;
+        ((state.flags & 8) !== (baselineCfg.flags & 8));
 
       const badge = document.getElementById("reboot-status-badge");
       badge.className = "badge " + (needsReboot ? "badge-reboot" : "badge-live");
