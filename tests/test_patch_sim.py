@@ -860,6 +860,14 @@ def test_container_and_bounds(hdr: bytes, seed):
                 raise AssertionError("Expected decrypt_dat rejection")
             except ValueError:
                 pass
+        bad_masks = Path(td) / "bad_masks.json"
+        for raw_json in ("[]", '["0x00000000"]', "{}"):
+            bad_masks.write_text(raw_json, encoding="utf-8")
+            try:
+                load_seed_table(bad_masks)
+                raise AssertionError(f"Expected load_seed_table rejection for {raw_json}")
+            except ValueError:
+                pass
     for bad_bin in (b"\x00" * 16, b"\x00" * 512):
         try:
             fix_checksums(bad_bin)

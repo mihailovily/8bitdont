@@ -1,4 +1,10 @@
 import struct
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BIN_CANDIDATES = (ROOT / "firmware" / "3c_plus_gp.bin", Path("3c_plus_gp.bin"))
+BIN_PATH = next((p for p in BIN_CANDIDATES if p.is_file()), BIN_CANDIDATES[0])
+OUT_ELF = ROOT / "firmware" / "3c_plus_gp.elf" if BIN_PATH.parent == ROOT / "firmware" else Path("3c_plus_gp.elf")
 
 FLASH_BASE = 0x00006000
 RAM_BASE   = 0x20000000
@@ -8,7 +14,7 @@ DATA_LEN   = 0x0624
 BSS_END    = 0x2000ED20
 GP_VAL     = 0x20009F58
 
-raw = open('3c_plus_gp.bin', 'rb').read()
+raw = BIN_PATH.read_bytes()
 highcode = raw[0x0004 : 0x0004 + 0x92F8]
 data_sec = raw[DATA_OFF : DATA_OFF + DATA_LEN]
 
@@ -45,7 +51,7 @@ def build_elf(out_path):
         ('gatt_dis_read_cb',  0x00011F58, 0, 0x12, 1),
         ('gatt_hid_read_cb',  0x0001233E, 0, 0x12, 1),
         ('gatt_hid_write_cb', 0x00012436, 0, 0x12, 1),
-        ('ble_hid_report_map',0x00037850, 123, 0x11, 1),
+        ('ble_hid_report_map',0x00037850, 127, 0x11, 1),
         ('usb_dev_desc',      0x20009688, 18, 0x11, 3),
         ('ble_pnp_id',        0x20009774, 7,  0x11, 3),
         ('ble_adv_data',      0x200094A4, 0,  0x11, 3),
@@ -106,10 +112,11 @@ def build_elf(out_path):
     put(off_str, strtab)
     put(off_sym, symtab)
     put(off_shdr, shdrs)
-    open(out_path, 'wb').write(buf)
+    OUT_ELF.parent.mkdir(parents=True, exist_ok=True)
+    OUT_ELF.write_bytes(buf)
     print(f'Wrote {out_path} ({len(buf)} bytes)')
 
-build_elf('3c_plus_gp.elf')
+build_elf(str(OUT_ELF))
 
 uuid_names = {
     0x2800: 'PRIMARY_SVC', 0x2803: 'CHAR_DECL', 0x2902: 'CCCD', 0x2908: 'REPORT_REF',

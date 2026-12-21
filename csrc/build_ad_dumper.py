@@ -59,14 +59,17 @@ def main():
             raise RuntimeError(f"ad_dumper build failed:\n{res.stderr or res.stdout}")
         sections, symbols = parse_elf_ad(elf_path.read_bytes())
 
-    assert symbols.get("hook_usb_entry") == 0x2000348A
-    assert symbols.get("usb_dumper_cmd") == 0x0001097E
+    if symbols.get("hook_usb_entry") != 0x2000348A:
+        raise RuntimeError(f"Bad hook_usb_entry: {symbols.get('hook_usb_entry')}")
+    if symbols.get("usb_dumper_cmd") != 0x0001097E:
+        raise RuntimeError(f"Bad usb_dumper_cmd: {symbols.get('usb_dumper_cmd')}")
 
     chunks = []
     for name, pad_len in AD_SECTIONS.items():
         va, data = sections[name]
         if pad_len is not None:
-            assert len(data) <= pad_len and len(data) % 2 == 0
+            if len(data) > pad_len or len(data) % 2 != 0:
+                raise RuntimeError(f"Invalid {name} size: {len(data)} (limit {pad_len}, even)")
             data = data + b"\x01\x00" * ((pad_len - len(data)) // 2)
         chunks.append({
             "name": name,
@@ -76,7 +79,8 @@ def main():
         })
 
     used = len(sections[".tail_text"][1])
-    assert used <= 348, f"Adapter dead-BLE slot overflow: {used} > 348"
+    if used > 348:
+        raise RuntimeError(f"Adapter dead-BLE slot overflow: {used} > 348")
     print(f"  [ad_dumper] hook_usb=18B @ 0x2000348A, dead_ble={used}/348B @ 0x0001097E")
 
     out = {

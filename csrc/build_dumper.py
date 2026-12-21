@@ -67,14 +67,17 @@ def main():
             raise RuntimeError(f"dumper build failed:\n{res.stderr or res.stdout}")
         sections, symbols = parse_elf_dumper(elf_path.read_bytes())
 
-    assert symbols.get("hook_usb_entry") == 0x00014590
-    assert symbols.get("usb_dumper_cmd") == 0x0003922C
+    if symbols.get("hook_usb_entry") != 0x00014590:
+        raise RuntimeError(f"Bad hook_usb_entry: {symbols.get('hook_usb_entry')}")
+    if symbols.get("usb_dumper_cmd") != 0x0003922C:
+        raise RuntimeError(f"Bad usb_dumper_cmd: {symbols.get('usb_dumper_cmd')}")
 
     chunks = []
     for name, pad_len in DUMPER_SECTIONS.items():
         va, data = sections[name]
         if pad_len is not None:
-            assert len(data) <= pad_len and len(data) % 2 == 0
+            if len(data) > pad_len or len(data) % 2 != 0:
+                raise RuntimeError(f"Invalid {name} size: {len(data)} (limit {pad_len}, even)")
             data = data + b"\x01\x00" * ((pad_len - len(data)) // 2)
         chunks.append({
             "name": name,
@@ -84,7 +87,8 @@ def main():
         })
 
     tail_used = len(sections[".tail_text"][1])
-    assert tail_used <= 464, f"Dumper tail overflow: {tail_used} > 464"
+    if tail_used > 464:
+        raise RuntimeError(f"Dumper tail overflow: {tail_used} > 464")
     print(f"  [dumper] hook_usb=18B, tail={tail_used}/464B @ 0x0003922C")
 
     out = {

@@ -1261,6 +1261,7 @@
       { name: "Menu",         bit: 0,    mask: 1 << 0  },
       { name: "L3",           bit: 1,    mask: 1 << 1  },
       { name: "R3",           bit: 2,    mask: 1 << 2  },
+      { name: "Star",         bit: 16,   mask: 1 << 16 },
       { name: "Home",         bit: 17,   mask: 1 << 17 },
       { name: "D-Pad Up",     bit: 9,    mask: 1 << 9  },
       { name: "D-Pad Down",   bit: 8,    mask: 1 << 8  },
@@ -1668,6 +1669,10 @@
       if (!silent) showToast("Устройство отключено");
     }
 
+    function isDumperInfo(info) {
+      return Boolean(info && info.version === 0 && (info.features & 0x80));
+    }
+
     async function connectHid() {
       if (!navigator.hid) {
         showToast("WebHID не поддерживается этим браузером (нужен Chrome/Edge на localhost/HTTPS)", true);
@@ -1701,7 +1706,7 @@
           const rsp = await hidExchange(0xA0, new Uint8Array(0), 0xA0, 350);
           if (rsp.length >= 6 && rsp[0] === 0x38 && rsp[1] === 0x42) {
             hidState.info = { version: rsp[2], active_profile: rsp[3], cfg_size: rsp[4], features: rsp[5] };
-            hidState.isDumper = (hidState.info.version === 0 && hidState.info.features === 0x80);
+            hidState.isDumper = isDumperInfo(hidState.info);
           }
         } catch {
           hidState.info = null;
@@ -1771,8 +1776,10 @@
     function renderPaddles() {
       const host = document.getElementById("paddles-list");
       host.innerHTML = "";
+      const knownMask = PADDLE_BUTTONS.reduce((a, b) => (a | b.mask) >>> 0, 0);
       PADDLE_SLOTS.forEach((slot) => {
         const mask = state.paddles[slot.idx] >>> 0;
+        const extraBits = (mask & ~knownMask) >>> 0;
         const isCombo = comboMode[slot.idx] || !PADDLE_BUTTONS.some((b) => b.mask === mask);
         comboMode[slot.idx] = isCombo;
 
@@ -1818,6 +1825,19 @@
             });
             grid.appendChild(lbl);
           });
+          if (extraBits !== 0) {
+            const lbl = document.createElement("label");
+            lbl.className = "combo-chip active";
+            lbl.title = "Биты, не входящие в список PADDLE_BUTTONS";
+            lbl.innerHTML = `<input type="checkbox" checked> Прочие биты (${toHex(extraBits, 8)})`;
+            lbl.querySelector("input").addEventListener("change", (e) => {
+              state.paddles[slot.idx] = e.target.checked
+                ? ((state.paddles[slot.idx] | extraBits) >>> 0)
+                : ((state.paddles[slot.idx] & ~extraBits) >>> 0);
+              syncUI();
+            });
+            grid.appendChild(lbl);
+          }
         } else {
           row.querySelector(`[data-paddle-select="${slot.idx}"]`).addEventListener("change", (e) => {
             state.paddles[slot.idx] = Number(e.target.value) >>> 0;
@@ -1837,7 +1857,8 @@
       });
     }
 
-    function syncUI() {
+    function syncUI(opts = {}) {
+      const { skipPaddles = false } = opts;
       document.querySelectorAll("#profile-cards .profile-card").forEach((btn) => {
         btn.classList.toggle("active", Number(btn.dataset.profile) === state.ble_profile);
       });
@@ -1878,7 +1899,7 @@
         document.getElementById(`viz-dz-${i}`).style.width = `${state.deadzone[i]}%`;
       });
 
-      renderPaddles();
+      if (!skipPaddles) renderPaddles();
       document.getElementById("json-output").textContent = JSON.stringify(state, null, 2);
 
       const needsReboot =
@@ -1898,14 +1919,20 @@
       document.getElementById("crc-display").textContent = `CRC: ${toHex(crc, 4)}`;
       const hexGrid = document.getElementById("hex-grid");
       const tooltip = document.getElementById("hex-tooltip");
-      hexGrid.innerHTML = "";
+      if (hexGrid.children.length !== 36) {
+        hexGrid.innerHTML = "";
+        for (let i = 0; i < 36; i++) {
+          const cell = document.createElement("div");
+          cell.addEventListener("mouseenter", () => { tooltip.textContent = cell.dataset.label || ""; });
+          hexGrid.appendChild(cell);
+        }
+      }
       for (let i = 0; i < 36; i++) {
         const meta = byteMeta(i, state, crc);
-        const cell = document.createElement("div");
+        const cell = hexGrid.children[i];
         cell.className = `hex-byte ${meta.cls}`;
         cell.textContent = buf[i].toString(16).toUpperCase().padStart(2, "0");
-        cell.addEventListener("mouseenter", () => { tooltip.textContent = meta.label; });
-        hexGrid.appendChild(cell);
+        cell.dataset.label = meta.label;
       }
     }
 
@@ -2002,8 +2029,8 @@
     });
 
     for (let i = 0; i < 4; i++) {
-      document.getElementById(`gain-${i}`).addEventListener("input", (e) => { state.rumble_gain[i] = Number(e.target.value); syncUI(); });
-      document.getElementById(`dz-${i}`).addEventListener("input", (e) => { state.deadzone[i] = Number(e.target.value); syncUI(); });
+      document.getElementById(`gain-${i}`).addEventListener("input", (e) => { state.rumble_gain[i] = Number(e.target.value); syncUI({ skipPaddles: true }); });
+      document.getElementById(`dz-${i}`).addEventListener("input", (e) => { state.deadzone[i] = Number(e.target.value); syncUI({ skipPaddles: true }); });
     }
 
     document.getElementById("btn-copy-json").addEventListener("click", () => copyText(JSON.stringify(state, null, 2), "cfg.json скопирован"));

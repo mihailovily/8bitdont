@@ -23,7 +23,11 @@ def cnt(b, p):
 
 def load_seed_table(path=None):
     p = Path(path) if path is not None else DEFAULT_MASKS
-    masks = [int(x, 16) for x in json.loads(p.read_text(encoding="utf-8"))]
+    raw_masks = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(raw_masks, list) or len(raw_masks) != 256:
+        got = len(raw_masks) if isinstance(raw_masks, list) else type(raw_masks).__name__
+        raise ValueError(f"r79 mask table must contain 256 entries, got {got}")
+    masks = [int(x, 16) for x in raw_masks]
     return [m >> 16 for m in masks]
 
 def block_mask(b, seed):
@@ -98,7 +102,6 @@ def verify_and_export():
         dat_path = _find_input_dat(dat)
         orig = dat_path.read_bytes()
         hdr, dec = decrypt_dat(dat_path, seed)
-        Path(out_bin).write_bytes(dec)
 
         img_end = struct.unpack('<I', dec[0x14:0x18])[0]
         cs1_file = struct.unpack('<I', dec[img_end:img_end+4])[0]
@@ -108,7 +111,10 @@ def verify_and_export():
 
         reenc = encrypt_dat(hdr, dec, seed)
         rt_ok = (reenc == orig)
-        all_ok &= cs1_file == cs1_calc and cs2_file == cs2_calc and rt_ok
+        ok = cs1_file == cs1_calc and cs2_file == cs2_calc and rt_ok
+        if ok:
+            Path(out_bin).write_bytes(dec)
+        all_ok &= ok
         print(f'{name}: img_end=0x{img_end:05x} | cs1={cs1_file:08x}=={cs1_calc:08x} ({cs1_file==cs1_calc}) | cs2={cs2_file:08x}=={cs2_calc:08x} ({cs2_file==cs2_calc}) | roundtrip={rt_ok}')
     if not all_ok:
         raise RuntimeError('Firmware checksum or round-trip verification failed')
@@ -117,9 +123,10 @@ if __name__ == '__main__':
     if len(sys.argv) == 4 and sys.argv[1] == 'pack':
         seed = load_seed_table()
         hdr = Path(sys.argv[2]).read_bytes()[:28]
-        patched = fix_checksums(Path(sys.argv[3]).read_bytes())
-        out_path = sys.argv[3].rsplit('.', 1)[0] + '_patched.dat'
-        Path(out_path).write_bytes(encrypt_dat(hdr, patched, seed))
+        in_bin = Path(sys.argv[3])
+        patched = fix_checksums(in_bin.read_bytes())
+        out_path = in_bin.with_name(f"{in_bin.stem}_patched.dat")
+        out_path.write_bytes(encrypt_dat(hdr, patched, seed))
         print('Packed:', out_path)
     else:
         verify_and_export()

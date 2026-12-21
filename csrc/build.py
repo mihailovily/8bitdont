@@ -68,7 +68,8 @@ def va_to_file_off(va: int) -> int:
 
 
 def parse_elf(elf_bytes: bytes):
-    assert elf_bytes[:4] == b"\x7fELF" and elf_bytes[4] == 1 and elf_bytes[5] == 1
+    if elf_bytes[:4] != b"\x7fELF" or elf_bytes[4] != 1 or elf_bytes[5] != 1:
+        raise RuntimeError("Invalid 32-bit little-endian ELF output")
     e_shoff = struct.unpack_from("<I", elf_bytes, 32)[0]
     e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", elf_bytes, 46)
 
@@ -140,15 +141,19 @@ def build_profile(gcc: str, key: str, spec: dict, tmpdir: Path) -> dict:
 
     sections, symbols = parse_elf(elf_path.read_bytes())
 
-    assert symbols.get("hook_rumble_entry") == 0x000126FC, f"Bad hook_rumble_entry: {symbols.get('hook_rumble_entry')}"
-    assert symbols.get("hid_report_map") == 0x0003922C, f"Bad hid_report_map: {symbols.get('hid_report_map')}"
-    assert symbols.get("build_input_report") == 0x200037FE, f"Bad build_input_report: {symbols.get('build_input_report')}"
+    if symbols.get("hook_rumble_entry") != 0x000126FC:
+        raise RuntimeError(f"Bad hook_rumble_entry: {symbols.get('hook_rumble_entry')}")
+    if symbols.get("hid_report_map") != 0x0003922C:
+        raise RuntimeError(f"Bad hid_report_map: {symbols.get('hid_report_map')}")
+    if symbols.get("build_input_report") != 0x200037FE:
+        raise RuntimeError(f"Bad build_input_report: {symbols.get('build_input_report')}")
 
     chunks = []
     for sec_name in (".hook_rumble", ".rmap", ".tail_text", ".input_slot"):
         va, data = sections[sec_name]
         if sec_name == ".hook_rumble":
-            assert len(data) <= 44 and len(data) % 2 == 0
+            if len(data) > 44 or len(data) % 2 != 0:
+                raise RuntimeError(f"Invalid .hook_rumble size: {len(data)} (limit 44, even)")
             data = data + b"\x01\x00" * ((44 - len(data)) // 2)
         chunks.append({
             "name": sec_name,
@@ -161,8 +166,10 @@ def build_profile(gcc: str, key: str, spec: dict, tmpdir: Path) -> dict:
     tail_va, tail_data = sections[".tail_text"]
     _, input_data = sections[".input_slot"]
     tail_used = (tail_va + len(tail_data)) - 0x0003922C
-    assert tail_used <= 464, f"Flash tail overflow: {tail_used} > 464"
-    assert len(input_data) <= 614, f"Input slot overflow: {len(input_data)} > 614"
+    if tail_used > 464:
+        raise RuntimeError(f"Flash tail overflow: {tail_used} > 464")
+    if len(input_data) > 614:
+        raise RuntimeError(f"Input slot overflow: {len(input_data)} > 614")
 
     return {
         "name": spec["name"],

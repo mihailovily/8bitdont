@@ -86,12 +86,17 @@ def main():
 
         sections, symbols = parse_elf_v2(elf_path.read_bytes())
 
-    assert symbols.get("hook_boot_entry") == 0x00013666
-    assert symbols.get("hook_name_entry") == 0x00012A72
-    assert symbols.get("hook_rumble_entry") == 0x000126FC
-    assert symbols.get("hook_usb_entry") == 0x00014590
-    assert symbols.get("build_input_report") == 0x200037FE
-    assert symbols.get("g_v2") == 0x20003A3C
+    expected_syms = {
+        "hook_boot_entry": 0x00013666,
+        "hook_name_entry": 0x00012A72,
+        "hook_rumble_entry": 0x000126FC,
+        "hook_usb_entry": 0x00014590,
+        "build_input_report": 0x200037FE,
+        "g_v2": 0x20003A3C,
+    }
+    for sym_name, sym_addr in expected_syms.items():
+        if symbols.get(sym_name) != sym_addr:
+            raise RuntimeError(f"Bad {sym_name}: {symbols.get(sym_name)} (expected 0x{sym_addr:08X})")
 
     chunks = []
     for name, pad_len in V2_SECTIONS.items():
@@ -99,7 +104,8 @@ def main():
             continue
         va, data = sections[name]
         if pad_len is not None:
-            assert len(data) <= pad_len and len(data) % 2 == 0, f"{name}: {len(data)} > {pad_len}"
+            if len(data) > pad_len or len(data) % 2 != 0:
+                raise RuntimeError(f"Invalid {name} size: {len(data)} (limit {pad_len}, even)")
             data = data + b"\x01\x00" * ((pad_len - len(data)) // 2)
         chunks.append({
             "name": name,
@@ -110,8 +116,14 @@ def main():
 
     tail_end = max(va + len(data) for n, (va, data) in sections.items() if n.startswith(".tail_"))
     tail_used = tail_end - 0x0003922C
+    if tail_used > 3536:
+        raise RuntimeError(f"MultiV2 tail overflow: {tail_used} > 3536")
     ram_used = len(sections[".ram_state"][1])
+    if ram_used > 40:
+        raise RuntimeError(f"MultiV2 RAM_STATE overflow: {ram_used} > 40")
     input_used = len(sections[".input_slot"][1])
+    if input_used > 574:
+        raise RuntimeError(f"MultiV2 INPUT_SLOT overflow: {input_used} > 574")
 
     print(f"  tail:       {tail_used}/3536 B (0x0003922C..0x{tail_end:08X})")
     print(f"  ram_state:  {ram_used}/40 B @ 0x20003A3C")

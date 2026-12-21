@@ -13,13 +13,15 @@ assert(scriptMatch, "Could not locate inline <script> in flash.html");
 
 function makeElement(id = "") {
   const classes = new Set();
-  return {
+  const children = [];
+  const el = {
     id,
     value: "",
     textContent: "",
-    innerHTML: "",
+    children,
     checked: false,
     disabled: false,
+    title: "",
     dataset: {},
     style: {},
     className: "",
@@ -40,7 +42,10 @@ function makeElement(id = "") {
     },
     addEventListener: () => {},
     removeEventListener: () => {},
-    appendChild: () => {},
+    appendChild: (child) => {
+      children.push(child);
+      return child;
+    },
     querySelector: () => makeElement(),
     querySelectorAll: () => [],
     closest: () => makeElement(),
@@ -48,6 +53,15 @@ function makeElement(id = "") {
     select: () => {},
     click: () => {},
   };
+  let _html = "";
+  Object.defineProperty(el, "innerHTML", {
+    get: () => _html,
+    set: (v) => {
+      _html = String(v);
+      if (_html === "") children.length = 0;
+    },
+  });
+  return el;
 }
 
 const elements = new Map();
@@ -94,12 +108,16 @@ vm.runInContext(
       buildBinaryConfig,
       parseBinaryConfig,
       detectHidReports,
+      isDumperInfo,
       hidSend,
       hidExchange,
       hidReadMemory,
       onInputReport,
       updateHidUi,
+      syncUI,
       hidState,
+      state,
+      PADDLE_BUTTONS,
       DEFAULT_CFG,
     };`,
   context,
@@ -112,12 +130,16 @@ const {
   buildBinaryConfig,
   parseBinaryConfig,
   detectHidReports,
+  isDumperInfo,
   hidSend,
   hidExchange,
   hidReadMemory,
   onInputReport,
   updateHidUi,
+  syncUI,
   hidState,
+  state,
+  PADDLE_BUTTONS,
   DEFAULT_CFG,
 } = context.__exports;
 
@@ -299,4 +321,21 @@ await assert.rejects(() => hidReadMemory(0, 120, 1), /отменён/);
 // 8. hidSend rejects oversized payloads
 await assert.rejects(() => hidSend(0xa2, new Uint8Array(62)), /Слишком длинный payload/);
 
-console.log("[PASS] flash.html JS/WebHID logic (CRC, ConfigV1 parity, validation, HID framing, 0xAE, 2.4G guards)");
+// 9. Star bit, isDumperInfo bitmask check, and hex-grid DOM node reuse
+const starEntry = PADDLE_BUTTONS.find((b) => b.name === "Star");
+assert.ok(starEntry && starEntry.bit === 16 && starEntry.mask === (1 << 16));
+assert.equal(isDumperInfo({ version: 0, features: 0x80 }), true);
+assert.equal(isDumperInfo({ version: 0, features: 0x81 }), true);
+assert.equal(isDumperInfo({ version: 1, features: 0x80 }), false);
+assert.equal(isDumperInfo({ version: 0, features: 0x01 }), false);
+
+syncUI();
+const hexGridEl = getEl("hex-grid");
+assert.equal(hexGridEl.children.length, 36);
+const firstCell = hexGridEl.children[0];
+const oldPaddlesHtml = getEl("paddles-list").children.length;
+syncUI({ skipPaddles: true });
+assert.equal(hexGridEl.children[0], firstCell, "hex-grid should reuse existing DOM cells");
+assert.equal(getEl("paddles-list").children.length, oldPaddlesHtml);
+
+console.log("[PASS] flash.html JS/WebHID logic (CRC, ConfigV1 parity, validation, HID framing, 0xAE, 2.4G guards, UI helpers)");

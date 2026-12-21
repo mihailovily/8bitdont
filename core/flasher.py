@@ -73,6 +73,9 @@ def parse_dat(path: Path) -> list[DatSection]:
             raise ValueError(f"Truncated .dat section at 0x{off:x}: need {plen}B")
         sections.append(DatSection(ver, addr, plen, pid, beta, rev, rsv, raw[off + 28 : end]))
         off = end
+    else:
+        if off < len(raw):
+            raise ValueError(f"Trailing truncated header at 0x{off:x}: {len(raw) - off}B")
     if not sections:
         raise ValueError(f"No valid firmware sections in {path}")
     return sections
@@ -322,9 +325,19 @@ def enumerate_devices() -> list[dict]:
     for d in hid.enumerate(BOOT_VID):
         pid = d["product_id"]
         up = d.get("usage_page", 0)
+        ifnum = d.get("interface_number", None)
         if pid in BOOT_PIDS:
             role = "boot"
-        elif pid in RUNTIME_PIDS and (up == VENDOR_USAGE_PAGE or up == 0):
+        elif pid in RUNTIME_PIDS and (
+            up == VENDOR_USAGE_PAGE
+            or (
+                up == 0
+                and (
+                    ifnum in (None, -1, 1)
+                    or (pid == 0x207D and ifnum == 0)
+                )
+            )
+        ):
             role = "runtime"
         else:
             continue
@@ -614,9 +627,18 @@ def main():
     if devs:
         dev = select_device(devs, args.device, "bootloader (2DC8:2065)")
     elif args.auto_boot:
-        rt = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2066]
+        auto_boot_pids = (0x2066, 0x2069) if args.allow_any_pid else (0x2066,)
+        sec_pids = {s.pid for s in sections}
+        target_pids = tuple(p for p in auto_boot_pids if p in sec_pids)
+        if not target_pids:
+            print(
+                "Skipping --auto-boot: image PID is not a supported auto-boot runtime device (0x2066/0x2069).",
+                file=sys.stderr,
+            )
+        rt = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] in target_pids]
         if rt:
-            rt_dev = select_device(rt, args.device, "running gamepad (2DC8:2066)")
+            rt_label = ", ".join(f"2DC8:{p:04X}" for p in target_pids)
+            rt_dev = select_device(rt, args.device, f"running device ({rt_label})")
             boot_sel = boot_selector_for(rt_dev)
             tr_rt = open_transport(rt_dev)
             try:

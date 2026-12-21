@@ -77,6 +77,7 @@ PADDLE_BUTTON_BITS = {
     "Menu": 1 << 0,
     "L3": 1 << 1,
     "R3": 1 << 2,
+    "Star": 1 << 16,
     "Home": 1 << 17,
     "D-Pad Up": 1 << 9,
     "D-Pad Down": 1 << 8,

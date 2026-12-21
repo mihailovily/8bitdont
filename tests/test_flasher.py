@@ -24,6 +24,7 @@ from core.flasher import (
     build_enter_boot_packet,
     build_packet,
     crc16_modbus,
+    enumerate_devices,
     parse_dat,
     parse_hid_report_caps,
     open_transport,
@@ -323,6 +324,39 @@ def run_tests():
     BootloaderClient(tr_retry, sleep_fn=lambda _: None).flash_sections(tiny, verify=False)
     assert any(d == "TX" for d, _ in traced_pkts) and any(d == "RX" for d, _ in traced_pkts)
     print("[PASS] Device selection, open_transport retries, TracingTransport, verify=False")
+
+    import tempfile, types
+    with tempfile.TemporaryDirectory() as td:
+        bad_dat = Path(td) / "trailing.dat"
+        valid_sec = struct.pack("<7I", 102, 0x6000, 16, 0x2066, 0, 79, 0) + b"\x00" * 16
+        bad_dat.write_bytes(valid_sec + b"\x01\x02\x03")
+        try:
+            parse_dat(bad_dat)
+            raise AssertionError("Expected trailing truncated header rejection")
+        except ValueError as exc:
+            assert "Trailing truncated header" in str(exc)
+
+    fake_hid = types.ModuleType("hid")
+    fake_hid.enumerate = lambda vid: [
+        {"vendor_id": 0x2DC8, "product_id": 0x2066, "usage_page": 0, "interface_number": 0, "path": b"gp/if0"},
+        {"vendor_id": 0x2DC8, "product_id": 0x2066, "usage_page": 0, "interface_number": 1, "path": b"gp/if1"},
+        {"vendor_id": 0x2DC8, "product_id": 0x2069, "usage_page": 0, "interface_number": 0, "path": b"ad/if0"},
+        {"vendor_id": 0x2DC8, "product_id": 0x2069, "usage_page": 0, "interface_number": 1, "path": b"ad/if1"},
+        {"vendor_id": 0x2DC8, "product_id": 0x207D, "usage_page": 0, "interface_number": 0, "path": b"idle/if0"},
+        {"vendor_id": 0x2DC8, "product_id": 0x2066, "usage_page": 0xFFA0, "interface_number": 1, "path": b"gp/ffa0"},
+    ]
+    old_hid = sys.modules.get("hid")
+    sys.modules["hid"] = fake_hid
+    try:
+        found = enumerate_devices()
+        paths = [d["path"] for d in found]
+        assert paths == [b"gp/ffa0", b"gp/if1", b"ad/if1", b"idle/if0"], f"Unexpected enumerate_devices: {paths}"
+    finally:
+        if old_hid is None:
+            sys.modules.pop("hid", None)
+        else:
+            sys.modules["hid"] = old_hid
+    print("[PASS] parse_dat trailing header check & Linux usage_page=0 interface filtering")
 
     print("\nALL FLASHER TESTS PASSED")
 

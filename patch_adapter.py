@@ -86,7 +86,11 @@ def main() -> None:
 
     patched = apply_adapter_dumper(orig_bin)
     _, pcs1_s, pcs1_c, pcs2_s, pcs2_c = calc_checksums(patched)
-    assert pcs1_s == pcs1_c and pcs2_s == pcs2_c
+    if pcs1_s != pcs1_c or pcs2_s != pcs2_c:
+        raise RuntimeError(
+            f"Post-patch adapter checksum verification failed: "
+            f"CS1 {pcs1_s:08X}!={pcs1_c:08X}, CS2 {pcs2_s:08X}!={pcs2_c:08X}"
+        )
 
     out_dat = dat_path.with_name(f"{dat_path.stem}_Dumper0xAE.dat")
     out_bin = dat_path.with_name(f"{dat_path.stem}_Dumper0xAE.bin")
