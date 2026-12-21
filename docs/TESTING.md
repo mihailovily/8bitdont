@@ -168,10 +168,8 @@ Do not test an extended image first. The risk order is stock rollback → stock-
 
 ### Gate C — extended MultiV2 *(Passed on gamepad hardware)*
 
-1. **Done (52- & 56-sector):** accepted by real bootloader; `0xA0..0xA4` and `0xAE` work over USB and 2.4G (`read_memory(0x7FFD, 3, kind=1)` → `ffffff`, `2.4G reboot OK`); `0..31` and `0x200..0x5FF` DataFlash preserved; `BD_ADDR` reconnect, `HOOK_DISC`, `HOOK_RCURVE` (`0x14FEC`), `OP_FINISH` ACK, and hotkey hold rate (`120` ticks) verified; Windows `HID\...&IG_00` starts cleanly (`Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`).
-2. **Remaining host checks (optional/secondary):**
-   - **Isolated SNV bonding across multiple hosts:** pair `0B22` and `0B13` with separate hosts and switch back and forth.
-   - **iOS `0B13` DIS spoofing:** tap *Forget This Device* on iOS, re-pair `0B13`, and confirm `"Microsoft"` (`0x2A29`) + `"5.23.6.0"` (`0x2A26`) + `"1914"` (`0x2A24`) + `0x0523` (`0x2A50`) clear any warning.
+1. **Done (52- & 56-sector):** accepted by real bootloader (`r79` parity verified through at least 63 sectors); `0xA0..0xA4` and `0xAE` work over USB and 2.4G (`read_memory(0x7FFD, 3, kind=1)` → `ffffff`, `2.4G reboot OK`); `0..31` and `0x200..0x5FF` DataFlash preserved; `BD_ADDR` reconnect, `HOOK_DISC`, `HOOK_RCURVE` (`0x14FEC`), `OP_FINISH` ACK, and hotkey hold rate (`120` ticks) verified; Windows `HID\...&IG_00` starts cleanly (`Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`); iOS `0B13` pairs without warnings and isolated multi-host switching (`Windows 0B22 ↔ iPhone 0B13 ↔ DInput`) keeps bonds intact.
+2. **Untested platforms:** Linux and macOS are hypothetical/expected compatibility (not yet hardware-tested).
 
 ### Quick hardware diagnostics
 
@@ -229,7 +227,7 @@ Attach logs rather than paraphrasing them when diagnosing bootloader or HID fail
 
 - The RV32 simulator does not model the complete CSR/IRQ/concurrency environment.
 - Real DataFlash power loss, failed-write recovery, and wear remain unverified.
-- Full multi-host matrix (iOS `0B13` DIS spoofing, Linux, macOS) and multiple-device selection need physical tests.
+- Linux and macOS compatibility is hypothetical (not yet tested on hardware; Windows and iOS `0B13` are verified).
 - Alternative entries into replaced stock highcode require ongoing static analysis.
 - **Stage 5 (2.4G adapter):** adapter BOOT PID/recovery, `ad_dumper` dumps (`stock_df_read @ 0x000107A4` alignment and real bootloader Flash ceiling), atomic A/B `ad_cfg_save`, and live `Adapter v2` (`XInput`/`045E:0B22`, `0xA4` TMOS delay `80`, MS OS string `0xEE` STALL, real RF delivery/timing for `9 B` `[0x03, ...]` frames) require hardware testing. *(On the gamepad side, `0xAE` tail read `0x7FFD` and `0xA4` reboot over the 2.4G tunnel are already confirmed on hardware.)*
 - Remaining open items are tracked in [AUDIT_NOTES.md](AUDIT_NOTES.md).

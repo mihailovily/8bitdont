@@ -30,7 +30,7 @@ Target hardware and stock image:
 | MultiV2 decrypted payload | `229376` bytes (`0x38000`, 56 sectors) |
 | MultiV2 `.dat` size | `229404` bytes |
 
-The physical gamepad completed **Gates A–C** including the **56-sector (`0x38000`) MultiV2** build: stock recovery, `dumper`/`bootloader_stock.bin`/`dataflash_stock.bin` dumps, real bootloader acceptance (permits up to `0x00070000`, 106 sectors / 424 KB), Windows `HID\...&IG_00` (`Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`), unaligned `0xAE` DataFlash tail read (`0x7FFD`, `3 B`), `0xA4` reboot over the 2.4G RF tunnel, `OP_FINISH` ACK, and hotkey hold-rate calibration. Remaining open work is **Stage 5 (2.4G adapter)** bring-up and dumps — see [AUDIT_NOTES.md](AUDIT_NOTES.md).
+The physical gamepad completed **Gates A–C** including the **56-sector (`0x38000`) MultiV2** build: stock recovery, `dumper`/`bootloader_stock.bin`/`dataflash_stock.bin` dumps, real bootloader acceptance (permits up to `0x00070000`, 106 sectors / 424 KB; `r79` parity verified through at least 63 sectors), Windows `HID\...&IG_00` (`Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`), iOS `0B13` without warnings, isolated `Windows 0B22 ↔ iPhone 0B13 ↔ DInput` switching, unaligned `0xAE` DataFlash tail read (`0x7FFD`, `3 B`), `0xA4` reboot over the 2.4G RF tunnel, `OP_FINISH` ACK, and hotkey hold-rate calibration. Linux/macOS compatibility is expected (hypothetical, not yet hardware-tested). Remaining open work is **Stage 5 (2.4G adapter)** bring-up and dumps — see [AUDIT_NOTES.md](AUDIT_NOTES.md).
 
 ## 2. Repository map
 
@@ -98,7 +98,7 @@ HidEmu name hook
 - Pairing completion passes through `HOOK_BOND` (`0x000129CC` → `v2_bond_post_pair`) and `HOOK_BOND_ERASE` (`0x00013956` → `v2_erase_inactive_snv`): saves updated `bd_addr[prof]` into `PersistV2` only when it changed (never touching page 0 when `CFG_FLAG_SAME_BDADDR == 0`), skips `v2_erase_inactive_snv()` if `persist_save()` fails, and erases only the inactive SNV page of the active profile. Normal reconnects perform zero DataFlash writes/erases. Stock factory wipe (`0x13692` when `*(uint32_t *)0x20017F84 == 0x9ABCDEF0`) is intercepted by `HOOK_WIPE` (`v2_factory_wipe_hook`), calling `stock_factory_wipe()` (`0x00014C3E`) and also erasing `0x7900..0x7C00` (`0B13`/`0B22`).
 - Hardware paddle remaps pass through `HOOK_PAD` (`0x200036FC` → `v2_paddle_remap` in `RAM_HELPER`), reading `pad_src[4]`/`pad_slot[4]` from SRAM `.input_rodata` and clearing the raw paddle bit whenever its remap slot is non-zero so 2.4G `rf14` packets do not emit duplicate `remapped button + P1–P4` inputs. `build_input_report_v2` iterates `orig_btns` to prevent paddle remap chaining.
 - USB vendor commands `0xA0..0xA4` and `0xAE` provide configuration and memory-read services (`0xA2` stops active rumble immediately on `RUMBLE_OFF`/zero-gain; `0xA2`/`0xA3` restore `stock_led_preset()` in BT mode when leaving `LED_OFF`). The stock 2.4G adapter (`2DC8:2069`) transparently tunnels `route = 0x80` packets over RF channel 3 to the same dispatcher (`0x00014DE6` masks `route &= 0x1F` → `0x0001450A`), enabling wireless config and `0xAE` dumps without patching the adapter.
-- With Adapter v2 (`patch_adapter.py -p v2`, local `route = 0x00`), `AdConfigV1` switches the dongle at boot between stock XInput (`2DC8:2069`) and native USB HID Xbox Elite 2 (`045E:0B22`), converting `rf14` into 20-byte HID reports and forwarding 7+ byte `[0x03, ...]` OUT reports over RF channel `2`.
+- With Adapter v2 (`patch_adapter.py -p v2`, local `route = 0x00`), `AdConfigV1` switches the dongle at boot between stock XInput (`2DC8:2069`) and native USB HID Xbox Elite 2 (`045E:0B22`), converting `rf14` into 20-byte HID reports and forwarding `7..9 B` `[0x03, ...]` OUT reports (`len >= 7`, clamped `<= 9 B`) over RF channel `2`.
 - Profile hotkeys (`v2_hotkey_tick`, `Menu + LB + RB + A/B/X` for 120 ticks) save `PersistV2` to A/B DataFlash (`0x400`/`0x500`), play gain-scaled tactile rumble feedback (`(60 * gain) / 100`, skipped when `RUMBLE_OFF` or both grip gains are `0`), wait in state `0xFE` until all hotkey buttons (`0x3C11`) are released (so the bootloader does not trap held `LB + RB`), and then set `tmos_action = 2` and schedule TMOS event `0x2000` (`160` ticks / `100 ms`) on `*RAM_TMOS_TASK` (`0x200097C7`).
 
 Changing the persisted `ble_profile` does not change the already initialized `active_profile`; a reboot is required to rebuild the BLE identity, name, Report Map, and address. Deadzones, inversion, rumble settings, and paddle slots can affect the running session without reflashing.
@@ -289,7 +289,7 @@ These are regression-test requirements, not merely historical notes.
 | Browser WebHID helper (`flash.html`) | Yes | JS logic/protocol tested (Node) | No |
 | 2.4G wireless config tunnel (`--via-24g`) | Yes | Yes, simulated route strip | **Yes** (`0xAE` tail `0x7FFD` & `0xA4` reboot verified) |
 | Extended bootloader acceptance | Yes (`0x38000`, 56 sectors) | Self-consistent mock (`0x70000`) | **Yes** (`0x38000` / 56 sectors accepted; bootloader allows `0x6000..0x70000`) |
-| Windows/Linux/iOS/macOS interoperability | Intended | Descriptor/report checks (`0x0F:0x97`, 18 GATT attrs, `"Microsoft"`) | **Windows OK** (`IG_00` `Prob: 0 / 0x00000000`, `slot: 0`); iOS `0B13` / Linux / macOS pending |
+| Windows/iOS/Linux/macOS interoperability | Yes | Descriptor/report checks (`0x0F:0x97`, 18 GATT attrs, `"Microsoft"`) | **Windows & iOS OK** (`IG_00` `Prob: 0 / 0x00000000`, `slot: 0`, iOS `0B13` no warnings, isolated `0B22 ↔ 0B13 ↔ DInput`); Linux/macOS hypothetical (untested) |
 | PySide6 GUI | No | No | No |
 | BLE Feature 48 configuration | No | No | No |
 | Macros | No | No | No |
@@ -299,7 +299,7 @@ These are regression-test requirements, not merely historical notes.
 ## 11. Current limitations and open questions
 
 - The simulator is not a complete CH585 IRQ/CSR/concurrency model.
-- iOS `0B13` firmware-update warning check after spoofing `"Microsoft"` / `"5.23.6.0"` / `"1914"` / `0x0523` (plus Linux/macOS host checks) has not yet been recorded.
+- Linux and macOS interoperability is expected (hypothetical) from standard Xbox HID/SDL compatibility, but has not yet been hardware-tested (Windows and iOS `0B13` are verified).
 - Remaining open hardware items are all **Stage 5 (2.4G adapter)**: BOOT PID/recovery, `ad_dumper` dumps (`stock_df_read` @ `0x000107A4` alignment and real bootloader ceiling), atomic A/B `ad_cfg_save`, and live `Adapter v2` `045E:0B22` bring-up (`0xA4` TMOS delay `80`, MS OS string STALL, RF delivery/timing; `stock_rf_enqueue` payload limit is statically confirmed as `64 B`).
 
 See [ROADMAP.md](ROADMAP.md) for next steps.

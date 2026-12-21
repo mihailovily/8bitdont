@@ -69,7 +69,7 @@ Dumped from physical hardware (`bootloader_stock.bin`, `24 576 B`, SHA-256 `ed41
 
 - **Footprint & startup:** occupies `0x0000..0x3458` (`13 400 / 24 576 B`), entry `0x0000 -> j 0x24FC (_start)`, copies `.highcode` to `0x20000000..0x200001FC`, jumps to `0x20000150` (`sp = 0x20017F80`, `gp = 0x20002CF8`).
 - **App verification at boot (`0x20001C0A`, `verify_image`):** checks `VID:PID = 2DC8:2066` at `0x6004`, reads `img_end` (`[0x6014]`, stock `0x33228`), and verifies the 32-bit additive sum `CS1` over `0x6000..0x6000+img_end`. **Tail bytes after `CS1` (`0x3922C..`) and `CS2` do not cap the image length at startup.** (`0x20001E02` is a deferred OTA check reading DataFlash offset `0x300`.)
-- **Flash erase/write bounds (`0x25DA` / `0x2646`):** enforces `(addr - 0x6000) < 0x6A000` and `addr + len <= 0x00070000` — the real bootloader permits erasing/writing the **entire CH585 Code Flash `0x00006000..0x00070000` (424 KB / 106 sectors)**.
+- **Flash erase/write bounds (`0x25DA` / `0x2646`):** enforces `(addr - 0x6000) < 0x6A000` and `addr + len <= 0x00070000` — the real bootloader permits erasing/writing the **entire CH585 Code Flash `0x00006000..0x00070000` (424 KB / 106 sectors)**. `r79` decryption matches `r79_tool.py` through at least **63 sectors**.
 - **Host expansion path:** `core/flasher.py` now sets `APP_FLASH_END = 0x70000` (106 sectors / 424 KB, matching `0x25DA`/`0x2646`), and MultiV2 uses **56 sectors (`0x38000`)** while keeping `img_end`/`CS1` intact.
 - **Hardware BOOT trigger:** holding **`LB + RB`** during power-on or reset forces the bootloader into `2DC8:2065`.
 
@@ -289,7 +289,7 @@ In **Mode 1 (`045E:0B22`, `bcdDevice=0x0513`)**:
 
 - **USB config descriptor (`73 B`):** `if0` HID gamepad (`233 B` Report Map with `0x0F:0x97` `75 04 95 01` fix, EP `0x81` IN 32 B / 1 ms, EP `0x02` OUT 32 B / 2 ms) + `if1` vendor HID (`0xFFA0`, stock `33 B` Report Map at `0x0002FC5C`, EP `0x83` IN / `0x03` OUT 64 B / 1 ms).
 - **Strings / EP0:** index `1` `"Microsoft"` (`20 B`), index `2` `"Xbox Wireless Controller"` (`50 B`); MS OS string (`0xEE`) and `wIndex` high byte `!= 0` are STALLed; LangID (`0`) falls through to stock EP0.
-- **Data path:** `ad_validate_ep1` accepts `pkt[0] == 1` in Mode 1 (`pkt[0] == 0 && pkt[1] == 20` in Mode 0); `ad_build_0b22_report` converts `rf14` to a `20 B` Report ID `0x01` Elite 2 input packet (trigger locks + 10-bit triggers + `hat_lut` + `SHARE_STAR` or `View+Menu` Share + `P1–P4` byte); `ad_ep2_rumble_hook` forwards `a3 == 3 && len >= 7` (`[0x03, ...]`) to RF channel `2` (`stock_rf_enqueue @ 0x20000D44`), pairing with MultiV2 `HOOK_RF_RMB`.
+- **Data path:** `ad_validate_ep1` accepts `pkt[0] == 1` in Mode 1 (`pkt[0] == 0 && pkt[1] == 20` in Mode 0); `ad_build_0b22_report` converts `rf14` to a `20 B` Report ID `0x01` Elite 2 input packet (trigger locks + 10-bit triggers + `hat_lut` + `SHARE_STAR` or `View+Menu` Share + `P1–P4` byte); `ad_ep2_rumble_hook` forwards `a3 == 3` packets of **`7..9 B`** (`len >= 7`, clamped `<= 9 B`, `[0x03, ...]`) to RF channel `2` (`stock_rf_enqueue @ 0x20000D44`), pairing with MultiV2 `HOOK_RF_RMB`.
 
 ```mermaid
 flowchart LR
@@ -300,7 +300,7 @@ flowchart LR
   Adapter -->|"IN 0x02 [0x00, cmd, ...]"| Host
 ```
 
-**Windows USB HID note:** `045E:0B22` is a Bluetooth PID; Windows' native `xinputhid.sys` matches BLE GATT service `0x1812` rather than USB HID `0B22`. Native `0B22` works on Linux, macOS, and Steam Input/SDL at 1000 Hz, while non-Steam Windows games still require Mode 0 (`2DC8:2069`).
+**Windows USB HID note:** `045E:0B22` is a Bluetooth PID; Windows' native `xinputhid.sys` matches BLE GATT service `0x1812` rather than USB HID `0B22`. Native `0B22` is **expected** (not yet hardware-tested) to work on Linux and macOS, as well as Steam Input/SDL at 1000 Hz, while non-Steam Windows games still require Mode 0 (`2DC8:2069`).
 
 **Verified on gamepad hardware over 2.4G tunnel:** unaligned `0xAE` DataFlash tail read (`0x7FFD`, `3 B` → `ffffff`) and `0xA4` soft reset (`80` ticks / `50 ms` → `2.4G reboot OK`).
 

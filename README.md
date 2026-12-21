@@ -4,7 +4,7 @@ Custom multi-profile BLE firmware patcher, HID flasher/configurator, and `r79` c
 
 Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10-bit triggers with trigger-lock support, `View + Menu` Share combo, and 4-channel independent vibration. MultiV2 can also retain the stock DInput profile.
 
-> **Status:** Gamepad **Gates A–C passed on physical hardware** (stock recovery, `dumper`/`0xAE`, `bootloader_stock.bin`/`dataflash_stock.bin`, 56-sector MultiV2 `0x38000` / `229 376 B`, Windows `HID\...&IG_00` `Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`, `0xAE` unaligned tail `0x7FFD`, `0xA4` reboot over 2.4G, `OP_FINISH` ACK, and hotkey hold rate). All 18 host/simulator checks pass (`verify.py -q --check-blobs`). Remaining open items are **Stage 5 (2.4G adapter)** bring-up and dumps — see [AUDIT_NOTES.md](docs/AUDIT_NOTES.md).
+> **Status:** Gamepad **Gates A–C passed on physical hardware** (stock recovery, `dumper`/`0xAE`, `bootloader_stock.bin`/`dataflash_stock.bin`, 56-sector MultiV2 `0x38000` / `229 376 B`, Windows `HID\...&IG_00` `Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`, iOS `0B13` without warnings, isolated `Windows 0B22 ↔ iPhone 0B13 ↔ DInput` multi-host switching, `0xAE` unaligned tail `0x7FFD`, `0xA4` reboot over 2.4G, `OP_FINISH` ACK, and hotkey hold rate). Linux/macOS support is expected by HID/SDL compatibility (not yet hardware-tested). All 18 host/simulator checks pass (`poetry run python verify.py -q --check-blobs`). Remaining open items are **Stage 5 (2.4G adapter)** bring-up and dumps — see [AUDIT_NOTES.md](docs/AUDIT_NOTES.md).
 
 ## Documentation
 
@@ -20,8 +20,8 @@ Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10
 
 | Profile                                         | Flag       | VID:PID                                  | Input Report           | Windows           | Steam Input (`P1-P4`) | iOS / macOS       | Output Suffix           |
 | ----------------------------------------------- | ---------- | ---------------------------------------- | ---------------------- | ----------------- | ----------------------- | ----------------- | ----------------------- |
-| **Xbox Series X\|S**                      | `0b13`   | `045E:0B13` (v5.23 in MultiV2, `Microsoft`, `FW Rev 5.23.6.0`, `Model 1914`) | 16 B                   | OK (`IG_00` verified) | Standard Xbox           | Testing (`0x2A29`/`0x2A26`/`0x2A24`) | `_XboxBLE.dat`        |
-| **Xbox Elite Series 2**                   | `0b22`   | `045E:0B22` (v5.13, `Microsoft`, `FW Rev 5.23.6.0`, `Model 1797` in MultiV2) | 19 B                   | OK (`IG_00` slot 0)   | Independent `P1-P4`   | OK (Standard Xbox)          | `_XboxElite2.dat`     |
+| **Xbox Series X\|S**                      | `0b13`   | `045E:0B13` (v5.23 in MultiV2, `Microsoft`, `FW Rev 5.23.6.0`, `Model 1914`) | 16 B                   | OK (`IG_00` verified) | Standard Xbox           | OK (no warnings)    | `_XboxBLE.dat`        |
+| **Xbox Elite Series 2**                   | `0b22`   | `045E:0B22` (v5.13, `Microsoft`, `FW Rev 5.23.6.0`, `Model 1797` in MultiV2) | 19 B                   | OK (`IG_00` slot 0)   | Independent `P1-P4`   | OK (Standard Xbox)  | `_XboxElite2.dat`     |
 | **MultiV2**                               | `v2`     | Switchable DInput / `0B13` / `0B22`  | 31 / 16 / 19 B         | Profile-dependent | Profile-dependent       | Profile-dependent | `_MultiV2.dat`        |
 | **0xAE Service Dumper**                   | `dumper` | `2DC8:2066` (Stock BLE)                | Stock (31 B)           | Stock             | Stock                   | Stock             | `_Dumper0xAE.dat`     |
 | **Adapter Dumper** (`patch_adapter.py`) | `dumper` | `2DC8:2069` (Stock XInput)             | Stock XInput           | Stock             | Stock                   | Stock             | `_Dumper0xAE.dat`     |
@@ -156,7 +156,7 @@ Then open [http://localhost:8000/flash.html](http://localhost:8000/flash.html). 
 ## Technical Notes
 
 - **MCU:** WCH CH585 (QingKe V4C, RV32IMAC + Zba/Zbb/Zbs + WCH XW compressed byte/halfword extensions), application flash base `0x00006000`.
-- **r79 cipher:** 512-byte blocks (128 x 32-bit LE words), intra-block chaining (`CHAIN_ROT = 18`), `MASK_ROT = 17`, `STEP = 0x59505805`, `block_base = b * 0x04204200 + (b >> 6)`, and a 256-entry mirrored 16-bit seed table (`r79_masks.json`, XOR `0xF9`, including the block-383 `b & 0x80` quirk).
+- **r79 cipher:** 512-byte blocks (128 x 32-bit LE words), intra-block chaining (`CHAIN_ROT = 18`), `MASK_ROT = 17`, `STEP = 0x59505805`, `block_base = b * 0x04204200 + (b >> 6)`, and a 256-entry mirrored 16-bit seed table (`r79_masks.json`, XOR `0xF9`, including the block-383 `b & 0x80` quirk). Verified to match the hardware bootloader through at least 63 sectors.
 - **Checksums:** Dual 32-bit additive byte sums: CS1 at `0x33228` (`sum(bin[:img_end])`) and CS2 at `len - 4` (`sum(bin[:-4])`).
 
 For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see [PROJECT_CONTEXT.md](docs/PROJECT_CONTEXT.md).
