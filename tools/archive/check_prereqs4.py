@@ -4,13 +4,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "csrc"))
 
 from build import find_gcc
 from r79_tool import decrypt_dat, load_seed_table
-from tools.check_prereqs2 import find_calls
+from tools.archive.check_prereqs2 import find_calls
 
 gcc = Path(find_gcc(None))
 objdump = str(gcc.with_name(gcc.name.replace("gcc", "objdump")))

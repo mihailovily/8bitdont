@@ -2,7 +2,7 @@
 
 This document is the technical handoff for the 8bitdont project. It describes the current implementation and verification boundary. It is not a claim that the firmware has passed hardware testing.
 
-See [PROTOCOL.md](PROTOCOL.md) for wire formats, [TESTING.md](TESTING.md) for verification procedures, [ROADMAP.md](ROADMAP.md) for proposed work, and [AUDIT_NOTES.md](AUDIT_NOTES.md) for pending code-review items.
+See [PROTOCOL.md](PROTOCOL.md) for wire formats, [TESTING.md](TESTING.md) for verification procedures, [ROADMAP.md](ROADMAP.md) for proposed work, [TOOLS.md](TOOLS.md) for helper scripts under `tools/`, and [AUDIT_NOTES.md](AUDIT_NOTES.md) for pending code-review items.
 
 ## 1. Goal and target
 

@@ -1,10 +1,10 @@
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
-from tools.re_adapter_bridge import dump
+from tools.archive.re_adapter_bridge import dump
 
 dump("RF RX/TX callbacks (0x200022FC..0x20002494)", 0x200022FC, 0x198)
 dump("RF TMOS task (0x20002494..0x20002596)", 0x20002494, 0x102)

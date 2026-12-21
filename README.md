@@ -206,13 +206,15 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 │   ├── test_config_proto.py# ConfigV1, dumper & 2.4G tunnel integration tests
 │   ├── test_adapter_sim.py # Adapter dumper, Adapter v2 & E2E GP<->AD simulator suite
 │   └── test_flash_html.mjs # Node.js tests for flash.html ConfigV1/AdConfigV1/WebHID logic
-├── tools/
+├── tools/                  # See docs/TOOLS.md for full map & diagram
+│   ├── inspect_adapter.py  # Decrypts/verifies adapter .dat, dumps USB descriptors & saves 3c_plus_ad.bin
+│   ├── inspect_boot.py     # Disassembles bootloader _start and scans key constants
 │   ├── make_elf.py         # Builds gamepad ELF with CH585 Flash/SRAM segments
 │   ├── make_elf_ad.py      # Builds 2.4G adapter ELF
 │   ├── check_ad_layout.py  # Verifies adapter & gamepad hook/RAM layout via objdump
 │   ├── find_paddles.py     # Scans firmware for paddle bits and remap slots
 │   ├── audit_v2_spots.py   # Audits MultiV2 hook & RAM locations
-│   └── re_*.py             # Static reverse-engineering helpers for 2.4G adapter & bridge
+│   └── archive/            # One-off RE scripts (re_*.py, check_prereqs*.py, analyze_adapter.py, diag_bt_rumble.py)
 └── firmware/               # Local .dat / .bin / .elf files (gitignored)
 ```
 

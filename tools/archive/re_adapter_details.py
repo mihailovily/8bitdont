@@ -2,11 +2,11 @@ import struct
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
 from r79_tool import decrypt_dat, load_seed_table
-from tools.re_adapter_bridge import dump, raw as ad_raw
+from tools.archive.re_adapter_bridge import dump, raw as ad_raw
 
 # 1. Дочитываем адаптер (3c_plus_ad.bin)
 dump("AD: XInput builder tail (0x20003DB8..0x20003EA0)", 0x20003DB8, 0xE8)

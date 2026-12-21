@@ -2,10 +2,10 @@ import struct
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
-from tools.check_prereqs import ad, ad_slice, dis, gp, gp_slice, sext
+from tools.archive.check_prereqs import ad, ad_slice, dis, gp, gp_slice, sext
 
 
 def find_calls(raw_bin: bytes, high_len: int, text_end: int, target_vas: set[int]) -> list[tuple[str, int, int]]:

@@ -2,11 +2,11 @@ import struct
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
-from tools.re_adapter_bridge import dump as dump_ad
-from tools.re_gp_24g import dump as dump_gp, gp, sext
+from tools.archive.re_adapter_bridge import dump as dump_ad
+from tools.archive.re_gp_24g import dump as dump_gp, gp, sext
 
 # 1. Геймпад: send_vendor_rsp (0x00014490..0x0001450A) — куда уходит ответ при 2.4G?
 dump_gp("GP: send_vendor_rsp & TX helper (0x00014480..0x0001450A)", 0x00014480, 0x8A)

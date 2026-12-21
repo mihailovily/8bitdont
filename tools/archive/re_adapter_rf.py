@@ -2,10 +2,10 @@ import struct
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
-from tools.re_adapter_proto import dump, raw, va_to_off
+from tools.archive.re_adapter_proto import dump, raw, va_to_off
 
 print("=== Vendor jump table @ 0x0002F8C4 (cmds 0x51..0x5B) ===")
 jt_va = 0x0002F8C4

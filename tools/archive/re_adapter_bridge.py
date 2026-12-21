@@ -1,7 +1,7 @@
 import struct
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 raw = (ROOT / "firmware" / "3c_plus_ad.bin").read_bytes()
 
 FLASH_BASE = 0x00006000
@@ -53,7 +53,8 @@ def dis32(va: int, ins: int) -> str:
         imm = sext(ins>>20, 12)
         if f3 in (1, 5): return f"{'slli' if f3==1 else ('srai' if f7&0x20 else 'srli')} {REGS[rd]}, {REGS[rs1]}, {rs2}"
         mn = {0:"addi",2:"slti",3:"sltiu",4:"xori",6:"ori",7:"andi"}.get(f3, f"opI{f3}")
-        return f"{mn} {REGS[rd]}, {REGS[rs1]}, {imm}"
+        note = f" # -> 0x{(GP + imm) & 0xFFFFFFFF:08x}" if (f3 == 0 and rs1 == 3) else ""
+        return f"{mn} {REGS[rd]}, {REGS[rs1]}, {imm}{note}"
     if op == 0x33:
         mn = {(0,0):"add",(0,32):"sub",(4,0):"xor",(6,0):"or",(7,0):"and"}.get((f3,f7), f"r{f3}_{f7}")
         return f"{mn} {REGS[rd]}, {REGS[rs1]}, {REGS[rs2]}"
@@ -115,10 +116,23 @@ def dump(title: str, start_va: int, length: int) -> None:
             i += 2
 
 
-dump("main()", 0x200025DA, 0x100)
-dump("USB Vendor Dispatcher (around 0x20003426)", 0x200033E0, 0x1E0)
+mode_byte = raw[va_to_off(0x2000827C)]
+print(f"=== Initial .data[0x2000827C] = {mode_byte} (0x{mode_byte:02X}) ===")
+print("  0x20008270..0x20008290:", raw[va_to_off(0x20008270):va_to_off(0x20008290)].hex(" "))
 
-print("\n=== Search for BOOT magic lui 0x5A5AB000 / 0x20017F84 & RF registers (0x4000Cxxx) ===")
+dump("Main loop 0x20002596", 0x20002596, 0x44)
+dump("Branch a5==2: 0x0000F0BE", 0x0000F0BE, 0x70)
+dump("Branch a5==2: 0x0000F7EE", 0x0000F7EE, 0x90)
+
+print("\n=== GP-relative XREFs to mode (0x2000827C) & USB EP ptrs (0x200084D8..84E8) ===")
+watch = {
+    0x2000827C: "mode_2000827C",
+    0x200084E8: "EP0_buf_ptr",
+    0x200084E4: "EP1_XInput_IN_ptr",
+    0x200084E0: "EP2_XInput_OUT_ptr",
+    0x200084DC: "EP3_Vendor_ptr",
+    0x200084D8: "EP4_ptr",
+}
 for rname, base, buf in [("HIGH", 0x20000000, raw[4 : 0x7D78]), ("TEXT", 0x0000DD78, raw[0x7D78 : 0x2ABAC])]:
     i = 0
     while i + 2 <= len(buf):
@@ -126,9 +140,12 @@ for rname, base, buf in [("HIGH", 0x20000000, raw[4 : 0x7D78]), ("TEXT", 0x0000D
         va = base + i
         if (hw & 3) == 3 and i + 4 <= len(buf):
             ins = struct.unpack_from("<I", buf, i)[0]
-            op, uimm = ins & 0x7F, ins & 0xFFFFF000
-            if op == 0x37 and uimm in (0x5A5AB000, 0x5A5AA000, 0x20018000, 0x4000C000, 0x40008000):
-                print(f"  {rname} 0x{va:08X}: {dis32(va, ins)}")
+            op, rd, f3, rs1 = ins & 0x7F, (ins>>7)&31, (ins>>12)&7, (ins>>15)&31
+            if rs1 == 3 and op in (0x03, 0x13, 0x23):
+                imm = sext(((ins>>25)<<5)|rd, 12) if op == 0x23 else sext(ins>>20, 12)
+                tgt = (GP + imm) & 0xFFFFFFFF
+                if tgt in watch:
+                    print(f"  {rname} 0x{va:08X} -> {watch[tgt]} ({dis32(va, ins)})")
             i += 4
         else:
             i += 2
