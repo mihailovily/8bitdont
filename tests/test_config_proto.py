@@ -288,6 +288,9 @@ def run_all():
     assert cli_24g.get_info().active_profile == PROFILE_0B13
     assert cli_24g.read_config() == ConfigV1()
     assert cli_24g.dump_dataflash(64)[:32] == bytes(range(32))
+    env.tmos_tasks.clear()
+    cli_24g.reboot()
+    assert env.tmos_tasks == [(5, 0x2000, 80)]
     print("[PASS] 2.4G wireless tunnel (route=0x80 -> 0x00) ping/info/read/dump")
 
     assert info.is_dumper is False and info_dumper.is_dumper is True

@@ -433,17 +433,29 @@ class RumbleOscillogram:
 
 def parse_hid_report_map(rmap: bytes):
     i, depth, rid, rsize, rcount = 0, 0, 0, 0, 0
+    stack: list[tuple[int, int, int]] = []
     in_bits, out_bits = {}, {}
     while i < len(rmap):
         b = rmap[i]
+        if b == 0xFE:
+            assert i + 2 < len(rmap), f"Truncated long item header @ {i}"
+            ln = rmap[i + 1]
+            assert i + 3 + ln <= len(rmap), f"Truncated long item payload @ {i}"
+            i += 3 + ln
+            continue
         sz = b & 3
         if sz == 3:
             sz = 4
+        assert i + 1 + sz <= len(rmap), f"Truncated HID item @ {i}"
         tag = b & 0xFC
         val = int.from_bytes(rmap[i + 1 : i + 1 + sz], "little")
         if tag == 0x84: rid = val
         elif tag == 0x74: rsize = val
         elif tag == 0x94: rcount = val
+        elif tag == 0xA4: stack.append((rid, rsize, rcount))
+        elif tag == 0xB4:
+            assert stack, f"Unbalanced HID Pop @ {i}"
+            rid, rsize, rcount = stack.pop()
         elif tag == 0xA0: depth += 1
         elif tag == 0xC0: depth -= 1
         elif tag == 0x80: in_bits[rid] = in_bits.get(rid, 0) + rsize * rcount

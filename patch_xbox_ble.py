@@ -31,6 +31,11 @@ def load_v2_blob(path: Path = V2_BLOB_PATH) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"Missing v2 blob: {path} (run python csrc/build_v2.py)")
     raw = json.loads(path.read_text(encoding="utf-8"))
+    if raw.get("target") != "3c_plus_r79_v1.02" or raw.get("format") != 2:
+        raise ValueError(
+            f"Unexpected v2 blob metadata in {path}: "
+            f"target={raw.get('target')!r}, format={raw.get('format')!r}"
+        )
     chunks = [
         {
             "name": c["name"],
@@ -62,6 +67,11 @@ def load_dumper_blob(path: Path = DUMPER_BLOB_PATH) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"Missing dumper blob: {path} (run python csrc/build_dumper.py)")
     raw = json.loads(path.read_text(encoding="utf-8"))
+    if raw.get("target") != "3c_plus_r79_v1.02" or raw.get("format") != 3:
+        raise ValueError(
+            f"Unexpected dumper blob metadata in {path}: "
+            f"target={raw.get('target')!r}, format={raw.get('format')!r}"
+        )
     chunks = [
         {
             "name": c["name"],
@@ -97,6 +107,11 @@ def load_profiles(
     if not path.is_file():
         raise FileNotFoundError(f"Missing patch blobs: {path} (run python csrc/build.py)")
     raw = json.loads(path.read_text(encoding="utf-8"))
+    if raw.get("target") != "3c_plus_r79_v1.02" or raw.get("format") != 1:
+        raise ValueError(
+            f"Unexpected v1 blob metadata in {path}: "
+            f"target={raw.get('target')!r}, format={raw.get('format')!r}"
+        )
     out = {}
     for key, p in raw["profiles"].items():
         out[key] = {
@@ -216,7 +231,7 @@ def select_dat_file(work_dir: Path, script_dir: Path, profiles: dict) -> Path:
             continue
         for p in search_dir.glob("*.dat"):
             rp = p.resolve()
-            if rp in seen or p.name.endswith(skip_suffixes):
+            if rp in seen or p.name.endswith(skip_suffixes) or "adapter" in p.name.lower():
                 continue
             seen.add(rp)
             candidates.append(p)
@@ -346,6 +361,7 @@ def _apply_v2_blob(orig_bin: bytes, cfg: dict):
 
     v2_checks = [
         ("Hook boot (0x0D666)", buf[0x0D666:0x0D66C] == bytes.fromhex("13858186ed2a")),
+        ("Hook wipe (0x0D692)", buf[0x0D692:0x0D696] == bytes.fromhex("ef10c05a")),
         ("Hook name (0x0CA72)", buf[0x0CA72:0x0CA76] == bytes.fromhex("ef703016")),
         ("Hook USB  (0x0E590)", buf[0x0E590:0x0E594] == bytes.fromhex("13077007")),
         ("Hook RF rumble (0x0ED6C)", buf[0x0ED6C:0x0ED76] == bytes.fromhex("ade31831a147631ef704")),
@@ -497,9 +513,10 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
 
     UI.section(f"3. Apply {cfg['name']} ({cfg['vid_pid']}) Patches")
     if cfg["format"] == 2:
-        UI.log("STEP", "Boot hook -> ConfigV1 DataFlash loader + BD_ADDR/PnP/RMAP init", "@ 0x0D666 (6B)")
+        UI.log("STEP", "Boot/Wipe hooks -> PersistV2 A/B (0x400/0x500) + BD_ADDR/PnP/RMAP", "@ 0x0D666/0x0D692")
+        UI.log("STEP", "Isolated SNV pairs + HOOK_MFG/HOOK_GATT/HOOK_RPTM/HOOK_DISC/HOOK_BLE_CONN", "@ 0x0A954..0x0D956")
         UI.log("STEP", "HidEmu_Init hook -> Xbox Wireless Controller name + LED blink", "@ 0x0CA72 (4B)")
-        UI.log("STEP", "BLE Rumble hook -> 4-ch native / merge-to-grips / gain / off", "@ 0x0C6FC (44B)")
+        UI.log("STEP", "BLE/RF Rumble hooks -> 4-ch native/merge/gain/off + HOOK_RCURVE", "@ 0x0C6FC/0x0ED6C/0x0F14E")
         UI.log("STEP", "USB if1 hook -> ConfigV1 (0xA0..0xA4) + memory dump (0xAE)", "@ 0x0E590 (18B)")
         UI.log("STEP", "Input trampoline + 3-profile builder (DInput / 0B13 / 0B22)", "@ 0x003802 -> tail")
         UI.log("STEP", f"Extended flash tail to 56 full sectors ({len(patched_bin)} B)", f"({meta['tail_used']}/{meta['tail_limit']}B used)")

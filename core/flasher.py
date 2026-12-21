@@ -91,7 +91,7 @@ def parse_hid_report_caps(desc: bytes) -> tuple[int, int, int, int]:
     while i < len(desc):
         b = desc[i]
         if b == 0xFE:
-            if i + 1 >= len(desc):
+            if i + 2 >= len(desc) or i + 3 + desc[i + 1] > len(desc):
                 break
             i += 3 + desc[i + 1]
             continue
@@ -496,10 +496,10 @@ class BootloaderClient:
     def query_info(self, size: int = 46) -> bytes:
         for _ in range(5):
             self._send(OP_INIT, addr=0, param_len=0x30, chunk_len=MAX_CHUNK)
-            self._sleep(0.2)
-            resp = parse_response(self.tr.read(100), self.tr.in_rid)
+            resp = parse_response(self.tr.read(200), self.tr.in_rid)
             if resp and resp[0] == STATUS_OK and resp[1] == OP_INIT:
                 return resp[4][:size]
+            self._sleep(0.05)
         raise TimeoutError("Bootloader did not respond to OP_INIT (0xC0)")
 
     def query_sector_crc(self, addr: int, size: int, addr_flag: int = 0) -> int | None:
@@ -778,4 +778,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)

@@ -63,6 +63,8 @@ class V2Env:
         self.usb_rsps: list[tuple[int, bytes]] = []
         self.nv27_saves: list[bytes] = []
         self.rumble_calls: list[tuple[int, ...]] = []
+        self.stop_rumble_calls = 0
+        self.factory_wipe_calls = 0
         self.df_erases: list[tuple[int, int]] = []
         self.df_writes: list[tuple[int, int]] = []
         self.is_pairing = 0
@@ -127,6 +129,8 @@ class V2Env:
             0x000103D6: self._mock_led_preset,
             0x00010334: self._mock_led_gpio,
             0x000144B8: self._mock_vendor_rsp,
+            0x00014C3E: self._mock_factory_wipe,
+            0x0001517E: self._mock_stop_rumble,
             0x00015BAC: self._mock_tmos_start,
             0x000139D8: self._mock_sys_reset,
         }
@@ -242,6 +246,12 @@ class V2Env:
     def _mock_rumble_4ch(self):
         self.rumble_calls.append(tuple(self.sim.x[10 + i] for i in range(7)))
 
+    def _mock_stop_rumble(self):
+        self.stop_rumble_calls += 1
+
+    def _mock_factory_wipe(self):
+        self.factory_wipe_calls += 1
+
     def boot(self, boot_mode: int = 1):
         self.sim.reset_ram()
         self.sim.w8(0x200097BF, boot_mode)
@@ -304,10 +314,13 @@ class V2Env:
         self.sim.x[8] = buf_va
         mocks = {
             0x00010334: self._mock_led_gpio,
+            0x000103D6: self._mock_led_preset,
+            0x00012A00: self._mock_is_pairing,
             0x000141C6: self._mock_df_read,
             0x000141EE: self._mock_df_erase,
             0x00014294: self._mock_df_write,
             0x000144B8: self._mock_vendor_rsp,
+            0x0001517E: self._mock_stop_rumble,
             0x00015BAC: self._mock_tmos_start,
             0x000139D8: self._mock_sys_reset,
         }
@@ -625,7 +638,46 @@ def run_all():
     env.df_erases.clear()
     env._run(0x00013956)
     assert env.df_erases == [(0x7900, 256)]
-    print("[PASS] Isolated SNV pairs + HOOK_BOND + HOOK_BOND_ERASE (0 writes on reconnect, p0 untouched)")
+
+    # #1: v2_bond_post_pair must NOT erase inactive SNV if persist_save fails
+    env.dataflash[0x7900 : 0x7910] = b"\x55" * 16
+    env.df_erases.clear()
+    env.df_write_ret = 1
+    fail_bd = bytes([0x92, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+    env.sim.write_bytes(0x20010500, fail_bd)
+    env._run(0x000129CC, args=(0x20010500, 0x20010510, 6), stop_va=0x000129D0)
+    assert env.sim.read_bytes(G_V2 + OFF_BD_ADDR + 2 * 6, 6) == new_bd
+    assert (0x7900, 256) not in env.df_erases, f"Must not erase inactive SNV on persist_save failure: {env.df_erases}"
+    env.df_write_ret = 0
+
+    # #2: HOOK_WIPE (0x13692) calls stock_factory_wipe (0x14C3E) and erases 0x7900..0x7C00
+    env.factory_wipe_calls = 0
+    env.df_erases.clear()
+    for addr in (0x7900, 0x7A00, 0x7B00, 0x7C00):
+        env.dataflash[addr : addr + 16] = b"\x66" * 16
+    env._run(0x00013692, stop_va=0x00013696)
+    assert env.factory_wipe_calls == 1
+    assert env.df_erases == [(0x7900, 256), (0x7A00, 256), (0x7B00, 256), (0x7C00, 256)]
+
+    # #3: v2_boot_init with empty persist.bd_addr[prof] and RAM_PAIR_MAGIC=0x87654321
+    # must NOT double-rotate and must keep persist.bd_addr[prof] zeroed so first pair saves!
+    env_p = V2Env(fw)
+    env_p.bd_addr_src = bytes([0x15, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+    def _mock_load_bd_pair():
+        env_p.sim.write_bytes(env_p.sim.x[10], env_p.bd_addr_src)
+        env_p.sim.w32(0x20009A2C, 0x87654321)
+    env_p.sim.reset_ram()
+    env_p.sim.w8(0x200097BF, 1)
+    env_p._run(0x00013666, stop_va=0x0001366C, extra_mocks={0x00013864: _mock_load_bd_pair})
+    assert env_p.sim.read_bytes(0x200097C0, 6) == bytes([0x95, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+    assert env_p.sim.read_bytes(G_V2 + OFF_BD_ADDR + 2 * 6, 6) == b"\x00" * 6
+    env_p.sim.write_bytes(0x20010500, bytes([0x95, 0x22, 0x33, 0xD8, 0x17, 0xE4]))
+    env_p.sim.write_bytes(0x20010510, bytes(6))
+    env_p.df_writes.clear()
+    env_p._run(0x000129CC, args=(0x20010500, 0x20010510, 6), stop_va=0x000129D0)
+    assert env_p.sim.read_bytes(G_V2 + OFF_BD_ADDR + 2 * 6, 6) == bytes([0x95, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+    assert env_p.df_writes, "First bond must persist bd_addr[prof] to PersistV2"
+    print("[PASS] Isolated SNV pairs + HOOK_BOND + HOOK_BOND_ERASE + HOOK_WIPE + first-pair BD_ADDR")
 
     # 7. Rumble merge + gain test (LT=80 -> merged into L=80 -> 50% gain = 40; LT=0)
     env.sim.w8(0x20009B2D, 1)
@@ -662,7 +714,40 @@ def run_all():
         ticks.append(tuple(pwm))
     assert ticks[0] == (100, 100, 0, 0), f"Unexpected kick PWM: {ticks[0]}"
     assert ticks[6] == (64, 76, 0, 0), f"Unexpected curved PWM: {ticks[6]}"
-    print("[PASS] Rumble MERGE_GRIP + 50% L-gain (kick 100/100, curved L=64, R=76, LT=0, RT=0)")
+
+    # #4: v2_rf_rumble_hook applies rumble_gain and RUMBLE_OFF to XInput 2.4G (00 08 ...)
+    rf_buf = 0x20010900
+    env.sim.write_bytes(rf_buf, bytes([0x00, 0x08, 0x00, 100, 80]))
+    env.sim.x = [0] * 32
+    env.sim.x[2], env.sim.x[3], env.sim.x[8], env.sim.x[10], env.sim.x[11] = SP_INIT, GP_INIT, rf_buf, rf_buf, 5
+    hit = env.sim.run_until(0x00014D6C, {0x00014D76, 0x00014DCE})
+    assert hit == 0x00014D76 and env.sim.read_bytes(rf_buf + 3, 2) == bytes([50, 80])
+    # Set RUMBLE_OFF via 0xA2 -> must stop active rumble immediately (#5) and mute XInput 2.4G
+    env.stop_rumble_calls = 0
+    cfg_off = env.pack_cfg(profile=1, flags=0x05, rumble_mode=2, led_mode=2, gain=(50, 100, 100, 100))
+    assert env.send_usb(0xA2, cfg_off) == [(0xA2, b"\x00")]
+    assert env.stop_rumble_calls == 1
+    env.stop_rumble_calls = 0
+    env.sim.write_bytes(rf_buf, bytes([0x00, 0x08, 0x00, 100, 80]))
+    env.sim.x = [0] * 32
+    env.sim.x[2], env.sim.x[3], env.sim.x[8], env.sim.x[10], env.sim.x[11] = SP_INIT, GP_INIT, rf_buf, rf_buf, 5
+    env.sim.run_until(0x00014D6C, {0x0001517E})
+    env._mock_stop_rumble()
+    hit = env.sim.run_until(env.sim.x[1], {0x00014D76, 0x00014DCE})
+    assert hit == 0x00014DCE and env.stop_rumble_calls == 1
+    # Test 0xA2 zero-gain stop + 0xA3 LED recovery in BT mode
+    env.stop_rumble_calls = 0
+    cfg_zgain = env.pack_cfg(profile=1, flags=0x05, rumble_mode=0, led_mode=2, gain=(0, 0, 0, 0))
+    assert env.send_usb(0xA2, cfg_zgain) == [(0xA2, b"\x00")]
+    assert env.stop_rumble_calls == 1
+    env.led_presets.clear()
+    env.sim.w8(0x200097BF, 1)
+    env.sim.w8(G_V2 + OFF_BLE_CONNECTED, 1)
+    assert env.send_usb(0xA3) == [(0xA3, b"\x00")]
+    assert env.led_presets == [(1, 1)]
+    assert env.send_usb(0xA2, cfg_0b13) == [(0xA2, b"\x00")]
+    env.sim.w8(G_V2 + OFF_BLE_CONNECTED, 0)
+    print("[PASS] Rumble MERGE_GRIP + 50% L-gain + XInput 2.4G gain/off + 0xA2 stop / 0xA3 LED restore")
 
     # 8. Profile 0 (DInput) 1:1 parity + stock GAP name + BLE rumble
     cfg_di = env.pack_cfg(profile=0, led_mode=1, paddles=(0x2000, 0, 0, 0))
@@ -739,7 +824,25 @@ def run_all():
     env.call_input(0, mock_rumble=True)
     assert env.tmos_tasks == [(5, 0x2000, 160)]
     env.sim.w8(G_V2 + OFF_HOTKEY_TICKS, 0)
-    print("[PASS] Hotkey LB+RB+Menu+B -> saves PersistV2, rumbles, waits release, tmos_action=2")
+    # #6: hotkey tactile rumble respects rumble_gain[0..1]
+    env.rumble_calls.clear()
+    env.sim.write_bytes(G_V2 + OFF_CFG + 8, bytes([0, 0, 100, 100]))
+    env.sim.w8(G_V2 + OFF_ACTIVE_PROFILE, 2)
+    env.sim.w8(G_V2 + OFF_CFG_PROFILE, 2)
+    for _ in range(120):
+        env.call_input(0x0C01 | 0x1000, mock_rumble=True)
+    assert not env.rumble_calls and env.sim.r8(G_V2 + OFF_HOTKEY_TICKS) == 0xFE
+    env.sim.w8(G_V2 + OFF_HOTKEY_TICKS, 0)
+    env.sim.write_bytes(G_V2 + OFF_CFG + 8, bytes([50, 100, 100, 100]))
+    env.sim.w8(G_V2 + OFF_ACTIVE_PROFILE, 2)
+    env.sim.w8(G_V2 + OFF_CFG_PROFILE, 2)
+    for _ in range(120):
+        env.call_input(0x0C01 | 0x1000, mock_rumble=True)
+    assert env.rumble_calls == [(30, 60, 0, 0, 80, 0, 0)]
+    env.sim.w8(G_V2 + OFF_HOTKEY_TICKS, 0)
+    env.sim.w8(G_V2 + OFF_ACTIVE_PROFILE, 0)
+    env.sim.write_bytes(G_V2 + OFF_CFG + 8, bytes([100, 100, 100, 100]))
+    print("[PASS] Hotkey LB+RB+Menu+B -> saves PersistV2, gain-scaled rumble, waits release, tmos_action=2")
 
     # 10. USB 0xAE bounds + 0xA3 factory reset + 0xA4 reboot (tmos_action=2)
     r_flash = env.send_usb(0xAE, struct.pack("<IBB", 0x0003783C, 19, 0))
@@ -783,6 +886,12 @@ def run_all():
         assert call_disc(0x08) == 0x000128A6
         assert env.sim.r8(G_V2 + OFF_DISC_STREAK) == 0
         assert env.sim.r8(G_V2 + OFF_BLE_CONNECTED) == 0
+    for i in range(4):
+        assert call_disc(0x13) == 0x000128A6
+        assert env.sim.r8(G_V2 + OFF_DISC_STREAK) == i + 1
+    # #7: non-0x13/0x15 reason resets disc_streak
+    assert call_disc(0x08) == 0x000128A6
+    assert env.sim.r8(G_V2 + OFF_DISC_STREAK) == 0
     for i in range(4):
         assert call_disc(0x13) == 0x000128A6
         assert env.sim.r8(G_V2 + OFF_DISC_STREAK) == i + 1

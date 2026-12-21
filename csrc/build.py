@@ -70,6 +70,9 @@ def va_to_file_off(va: int) -> int:
 def parse_elf(elf_bytes: bytes):
     if elf_bytes[:4] != b"\x7fELF" or elf_bytes[4] != 1 or elf_bytes[5] != 1:
         raise RuntimeError("Invalid 32-bit little-endian ELF output")
+    e_machine = struct.unpack_from("<H", elf_bytes, 18)[0]
+    if e_machine != 243:
+        raise RuntimeError(f"Unexpected ELF machine: {e_machine} (expected EM_RISCV=243)")
     e_shoff = struct.unpack_from("<I", elf_bytes, 32)[0]
     e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", elf_bytes, 46)
 

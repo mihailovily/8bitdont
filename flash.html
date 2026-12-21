@@ -933,9 +933,9 @@
           <div class="card">
             <div class="card-header">
               <h2 class="card-title">Индикация LED <span class="code-tag">led_mode</span></h2>
-              <span class="badge badge-reboot">Нужен ребут</span>
+              <span class="badge badge-reboot">Частично на лету</span>
             </div>
-            <p class="hint">Поведение светодиодов (PB14, PA8, PA12) при инициализации BLE-стека.</p>
+            <p class="hint">Поведение светодиодов (PB14, PA8, PA12). Режим <span class="mono">2</span> (<span class="mono">Выкл</span>) и возврат из него применяются сразу по <span class="mono">0xA2</span>; <span class="mono">0</span> мигает профилем (<span class="mono">1/2/3</span> в BT → сток).</p>
             <div class="seg-group" id="led-mode-group" style="margin-bottom: 0;">
               <button type="button" class="seg-btn active" data-lmode="0">
                 0 — Мигнуть профилем + сток
@@ -1124,7 +1124,7 @@
             <ul style="margin: 6px 0 0 18px; color: var(--text-muted);">
               <li><span class="mono">ble_profile</span> (пересборка PnP ID, Report Map, имени и длин пакетов)</li>
               <li>Флаг <span class="mono">SAME_BDADDR</span> (пересчёт MAC-адреса при старте)</li>
-              <li><span class="mono">led_mode</span> (применяется в <span class="mono">HidEmu_Init</span> при загрузке)</li>
+              <li><span class="mono">led_mode</span> (<span class="mono">2</span> и выход из <span class="mono">2</span> применяются сразу по <span class="mono">0xA2</span>; вспышки <span class="mono">0</span> — при старте в BT)</li>
             </ul>
           </div>
 
@@ -1192,9 +1192,9 @@
         <div class="card">
           <div class="card-header">
             <h2 class="card-title">Карта DataFlash (WCH CH585)</h2>
-            <span class="badge badge-info">Страница 0 = 256 Б</span>
+            <span class="badge badge-info">MultiV2: A/B 0x400 / 0x500</span>
           </div>
-          <p class="hint">При каждом сохранении <span class="mono">ConfigV1</span> прошивка читает всю 256-байтную страницу 0, меняет только байты <span class="mono">32..67</span>, пересчитывает <span class="mono">CRC-16/MODBUS</span> на <span class="mono">254..255</span> и перезаписывает страницу. Блок заводских калибровок <span class="mono">0x200..0x5FF</span> не затрагивается.</p>
+          <p class="hint"><strong>MultiV2</strong> (56 секторов) хранит <span class="mono">PersistV2</span> (<span class="mono">ConfigV1</span> + 3 per-profile MAC) атомарно в чередующихся A/B слотах <span class="mono">0x400</span> и <span class="mono">0x500</span> — страница <span class="mono">0</span> не стирается, а бонды лежат в 3 изолированных SNV-парах (<span class="mono">0x7E00/7D00</span>, <span class="mono">0x7C00/7B00</span>, <span class="mono">0x7A00/7900</span>). Адаптер v2 по-прежнему пишет <span class="mono">AdConfigV1</span> в байты <span class="mono">32..39</span> страницы <span class="mono">0</span> с пересчётом <span class="mono">CRC-16/MODBUS</span> на <span class="mono">254..255</span>.</p>
           <div class="df-bar">
             <div class="df-seg" style="width: 14%; background: rgba(148,163,184,0.22); color: #e2e8f0;" title="0..31 (32 Б): сток NV (BD_ADDR, ID 26..33)">0..31 Сток</div>
             <div class="df-seg" style="width: 18%; background: rgba(34,211,238,0.25); color: #67e8f9;" title="32..67 (36 Б): наш ConfigV1">32..67 ConfigV1</div>
@@ -1688,6 +1688,9 @@
       document.getElementById("btn-hid-write").disabled = !canCfg;
       document.getElementById("btn-hid-write-reboot").disabled = !canCfg;
       document.getElementById("btn-hid-reboot").disabled = !(canCfg || canAd);
+      if (!hidState.isAdapterV2) {
+        document.getElementById("btn-hid-reboot").classList.remove("btn-amber");
+      }
       document.getElementById("btn-hid-reset").disabled = !(canCfg || canAd);
       document.getElementById("hid-adapter-row").style.display = hidState.isAdapterV2 ? "" : "none";
       document.getElementById("btn-ad-write").disabled = !canAd;
@@ -1714,7 +1717,9 @@
         modeBadge.className = "badge badge-live";
         modeBadge.textContent = `Adapter v2 • ${AD_MODE_NAMES[hidState.info.active_profile] || "?"}`;
         const saved = hidState.adCfg ? (AD_MODE_NAMES[hidState.adCfg.usb_mode] || "?") : "?";
-        meta.textContent = `локально • сохранено: ${saved}`;
+        const adDirty = Boolean(hidState.adCfg && hidState.adCfg.usb_mode !== hidState.info.active_profile);
+        meta.textContent = `локально • сохранено: ${saved}${adDirty ? " • нужен ребут (0xA4)" : ""}`;
+        document.getElementById("btn-hid-reboot").classList.toggle("btn-amber", adDirty);
       } else if (hidState.info) {
         dot.className = "hid-dot online";
         statusText.textContent = hidState.dev.productName || "8BitDo Ultimate 3C+";
@@ -1740,7 +1745,9 @@
       try {
         await fn();
       } catch (err) {
-        showToast(err.message || String(err), true);
+        if (hidState.dev && hidState.dev.opened) {
+          showToast(err.message || String(err), true);
+        }
       } finally {
         hidState.busy = false;
         updateHidUi();
@@ -1754,16 +1761,18 @@
       while (stack.length) {
         const col = stack.shift();
         if (col.usagePage === 0xFFA0) {
-          if (col.inputReports?.length) {
-            const inRep = col.inputReports.find((r) => r.reportId === 0x02) || col.inputReports[0];
-            inRid = inRep.reportId;
+          if (!col.inputReports?.length) {
+            throw new Error("У интерфейса 0xFFA0 отсутствуют HID Input Reports");
           }
-          if (col.outputReports?.length) {
-            const outRep = col.outputReports.find((r) => r.reportId === 0x81) || col.outputReports[0];
-            outRid = outRep.reportId;
-            const bits = (outRep.items || []).reduce((s, it) => s + (it.reportSize || 0) * (it.reportCount || 0), 0);
-            if (bits > 0) outPayloadLen = Math.ceil(bits / 8);
+          const inRep = col.inputReports.find((r) => r.reportId === 0x02) || col.inputReports[0];
+          inRid = inRep.reportId;
+          if (!col.outputReports?.length) {
+            throw new Error("У интерфейса 0xFFA0 отсутствуют HID Output Reports");
           }
+          const outRep = col.outputReports.find((r) => r.reportId === 0x81) || col.outputReports[0];
+          outRid = outRep.reportId;
+          const bits = (outRep.items || []).reduce((s, it) => s + (it.reportSize || 0) * (it.reportCount || 0), 0);
+          if (bits > 0) outPayloadLen = Math.ceil(bits / 8);
           break;
         }
         if (col.children?.length) stack.push(...col.children);
@@ -2096,11 +2105,12 @@
 
     const CLI_GROUPS = {
       "cli-build": [
-        { desc: "Полный прогон: сборка v1/v2/dumper/ad_dumper, сверка блобов, патчинг, 5 Python тест-сьютов (+ JS-тест flash.html при наличии node)", cmd: "python verify.py -q --check-blobs" },
+        { desc: "Полный прогон: сборка v1/v2/dumper/ad_dumper/ad_v2, сверка блобов, патчинг, 5 Python тест-сьютов (+ JS-тест flash.html при наличии node)", cmd: "python verify.py -q --check-blobs" },
         { desc: "Локальный сервер для работы WebHID в браузере (http://localhost:8000/flash.html)", cmd: "python -m http.server 8000" },
         { desc: "Интерактивный выбор файла и профиля (0b13, 0b22, v2, dumper)", cmd: "python patch_xbox_ble.py" },
         { desc: "Собрать стоковый 0xAE-дампер (209 920 Б) для безопасного дампа бутлоадера", cmd: "python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p dumper" },
         { desc: "Собрать MultiV2 .dat из стока", cmd: "python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p v2" },
+        { desc: "Собрать Adapter v2 (Switchable XInput / 045E:0B22) из стока", cmd: "python patch_adapter.py -i firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat -p v2" },
       ],
       "cli-flasher": [
         { desc: "Список подключённых 8BitDo-устройств с id (для --device)", cmd: "python -m core.flasher list" },
@@ -2117,6 +2127,8 @@
         { desc: "Обычный софт-ребут в рабочую прошивку (cmd 0xA4)", cmd: "python -m core.config_proto reboot" },
         { desc: "Снять дамп DataFlash (4 КБ, MultiV2 или dumper; калибровки 0x200..0x5FF)", cmd: "python -m core.config_proto dump-df dataflash.bin" },
         { desc: "Снять дамп 24 КБ бутлоадера (0x0000..0x5FFF, MultiV2 или dumper)", cmd: "python -m core.config_proto dump-boot bootloader.bin" },
+        { desc: "Статус Adapter v2 и переключение режима на USB HID 045E:0B22 с ребутом", cmd: "python -m core.config_proto --adapter info" },
+        { desc: "Переключить Adapter v2 в режим 045E:0B22 и перезагрузить (0xA4)", cmd: "python -m core.config_proto --adapter ad-mode 0b22 --reboot" },
       ],
     };
 

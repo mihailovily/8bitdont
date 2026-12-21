@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.config_proto import ROUTE_LOCAL, VendorHidClient
-from core.flasher import HidTransport
+from core.flasher import HidTransport, crc16_modbus
 from patch_adapter import apply_adapter_dumper, apply_adapter_v2, find_adapter_dat
 from patch_xbox_ble import apply_v2_patch
 from r79_tool import decrypt_dat, load_seed_table
@@ -341,8 +341,13 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert env.send_usb(0xA4) == [(0xA4, b"\x00")]
     assert env.tmos_tasks == [(7, 4, 80)]
 
-    # Reject bad flags (> 1) before touching DataFlash
-    assert env.send_usb(0xA2, struct.pack("<H4BH", 0x4441, 1, 8, 1, 2, 0)) == [(0xA2, b"\x01")]
+    # Reject bad flags (> 1) with valid CRC, and bad CRC with valid flags, before touching DataFlash
+    bad_flags = struct.pack("<H4B", 0x4441, 1, 8, 1, 2)
+    bad_flags += struct.pack("<H", crc16_modbus(bad_flags))
+    assert env.send_usb(0xA2, bad_flags) == [(0xA2, b"\x01")]
+    bad_crc_body = struct.pack("<H4B", 0x4441, 1, 8, 1, 1)
+    bad_crc = bad_crc_body + struct.pack("<H", crc16_modbus(bad_crc_body) ^ 0xFFFF)
+    assert env.send_usb(0xA2, bad_crc) == [(0xA2, b"\x01")]
 
     # Reboot into Mode 1 (045E:0B22)
     env.boot()

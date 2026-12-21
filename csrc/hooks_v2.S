@@ -65,6 +65,11 @@ hook_boot_entry:
     jal   ra, v2_boot_init
     c.nop
 
+.section .hook_wipe, "ax", @progbits
+.globl hook_wipe_entry
+hook_wipe_entry:
+    jal   ra, v2_factory_wipe_hook
+
 .section .hook_bond_erase, "ax", @progbits
 .globl hook_bond_erase_entry
 hook_bond_erase_entry:
@@ -168,7 +173,7 @@ v2_disc_hook:
     li    a5, 21
     beq   s0, a5, 1f
     li    a5, 19
-    bne   s0, a5, 2f
+    bne   s0, a5, 3f
     lbu   a5, 68(a4)
     addi  a5, a5, 1
     sb    a5, 68(a4)
@@ -182,6 +187,8 @@ v2_disc_hook:
     lw    a5, 4(sp)
     addi  sp, sp, 16
     j     stock_disc_poweroff
+3:
+    sb    zero, 68(a4)
 2:
     lw    a4, 0(sp)
     lw    a5, 4(sp)

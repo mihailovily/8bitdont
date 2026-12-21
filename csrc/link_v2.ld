@@ -12,6 +12,7 @@ MEMORY {
   HOOK_GATT       (rx)  : ORIGIN = 0x00012B34, LENGTH = 4
   HOOK_RPTM       (rx)  : ORIGIN = 0x00012B98, LENGTH = 4
   HOOK_BOOT       (rx)  : ORIGIN = 0x00013666, LENGTH = 6
+  HOOK_WIPE       (rx)  : ORIGIN = 0x00013692, LENGTH = 4
   HOOK_BOND_ERASE (rx)  : ORIGIN = 0x00013956, LENGTH = 6
   HOOK_TMOS       (rx)  : ORIGIN = 0x00013C14, LENGTH = 8
   HOOK_USB        (rx)  : ORIGIN = 0x00014590, LENGTH = 18
@@ -43,6 +44,7 @@ PROVIDE(stock_rptm_cont          = 0x00012B9C);
 PROVIDE(stock_save_nv27          = 0x0001385A);
 PROVIDE(stock_load_bd_addr       = 0x00013864);
 PROVIDE(stock_soft_reset         = 0x000139D8);
+PROVIDE(stock_factory_wipe       = 0x00014C3E);
 PROVIDE(stock_tmos_epilogue      = 0x00013AE2);
 PROVIDE(stock_tmos_boot          = 0x00013C1C);
 PROVIDE(stock_df_read            = 0x000141C6);
@@ -71,6 +73,7 @@ SECTIONS {
   .hook_gatt       : { KEEP(*(.hook_gatt))       } > HOOK_GATT
   .hook_rptm       : { KEEP(*(.hook_rptm))       } > HOOK_RPTM
   .hook_boot       : { KEEP(*(.hook_boot))       } > HOOK_BOOT
+  .hook_wipe       : { KEEP(*(.hook_wipe))       } > HOOK_WIPE
   .hook_bond_erase : { KEEP(*(.hook_bond_erase)) } > HOOK_BOND_ERASE
   .hook_tmos       : { KEEP(*(.hook_tmos))       } > HOOK_TMOS
   .hook_usb        : { KEEP(*(.hook_usb))        } > HOOK_USB

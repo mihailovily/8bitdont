@@ -9,6 +9,7 @@ extern uint32_t stock_is_pairing(void);
 extern void stock_save_nv27(const uint8_t *addr);
 extern void stock_load_bd_addr(uint8_t *dst);
 extern void stock_soft_reset(void);
+extern void stock_factory_wipe(void);
 extern uint8_t stock_df_read(uint32_t off, void *buf, uint32_t len, uint32_t flag);
 extern uint8_t stock_df_erase(uint32_t off, uint32_t len, uint32_t flag);
 extern uint8_t stock_df_write(uint32_t off, const void *buf, uint32_t len, uint32_t flag);
@@ -323,12 +324,11 @@ void v2_boot_init(void) {
     if (!(g_v2.persist.cfg.flags & CFG_FLAG_SAME_BDADDR)) {
         if (bd_addr_is_valid(g_v2.persist.bd_addr[prof])) {
             byte_copy(RAM_BD_ADDR, g_v2.persist.bd_addr[prof], 6u);
+            if (*RAM_PAIR_MAGIC == 0x87654321u) {
+                RAM_BD_ADDR[0] = (uint8_t)((RAM_BD_ADDR[0] & 0xC0u) | ((RAM_BD_ADDR[0] + 1u) & 0x3Fu));
+            }
         } else {
             RAM_BD_ADDR[0] = (uint8_t)((RAM_BD_ADDR[0] & 0x3Fu) | (uint8_t)(prof << 6));
-            byte_copy(g_v2.persist.bd_addr[prof], (const uint8_t *)RAM_BD_ADDR, 6u);
-        }
-        if (*RAM_PAIR_MAGIC == 0x87654321u) {
-            RAM_BD_ADDR[0] = (uint8_t)((RAM_BD_ADDR[0] & 0xC0u) | ((RAM_BD_ADDR[0] + 1u) & 0x3Fu));
         }
     }
 
@@ -355,6 +355,14 @@ void v2_boot_init(void) {
     *HK_LEN_DEDUP1 = dlen;
     *HK_LEN_DEDUP2 = dlen;
     *HK_LEN_NOTIFY = encode_c_li_a2(nlen);
+}
+
+__attribute__((section(".tail_text"), used))
+void v2_factory_wipe_hook(void) {
+    stock_factory_wipe();
+    for (uint32_t addr = 0x7900u; addr <= 0x7C00u; addr += 0x100u) {
+        stock_df_erase(addr, 256u, 0u);
+    }
 }
 
 __attribute__((section(".tail_text"), used))
@@ -418,7 +426,9 @@ uint32_t v2_bond_post_pair(const uint8_t *cur_addr, const uint8_t *nv27_addr) {
         PersistV2 tmp __attribute__((aligned(4)));
         byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_v2.persist, sizeof(PersistV2));
         byte_copy(tmp.bd_addr[prof], cur_addr, 6u);
-        persist_save(&tmp);
+        if (persist_save(&tmp) != 0u) {
+            return 0u;
+        }
     }
     v2_erase_inactive_snv();
     return 0u;
@@ -498,8 +508,12 @@ static void v2_hotkey_tick(uint32_t btns) {
             }
         }
         if (st->persist.cfg.rumble_mode != RUMBLE_OFF) {
-            *(volatile uint8_t *)0x20009B3Cu = 0u;
-            stock_set_rumble_4ch(60u, 60u, 0u, 0u, 80u, 0u, 0u);
+            uint32_t gl = (60u * st->persist.cfg.rumble_gain[0]) / 100u;
+            uint32_t gr = (60u * st->persist.cfg.rumble_gain[1]) / 100u;
+            if ((gl | gr) != 0u) {
+                *(volatile uint8_t *)0x20009B3Cu = 0u;
+                stock_set_rumble_4ch(gl, gr, 0u, 0u, 80u, 0u, 0u);
+            }
         }
         st->hotkey_ticks = 0xFEu;
     }
@@ -578,7 +592,7 @@ void ble_rumble_handler(const uint8_t *data, uint16_t len, uint32_t report_id) {
 }
 
 __attribute__((section(".tail_text"), used))
-uint32_t v2_rf_rumble_hook(const uint8_t *buf, uint32_t len) {
+uint32_t v2_rf_rumble_hook(uint8_t *buf, uint32_t len) {
     if (len == 0u) {
         return 1u;
     }
@@ -586,7 +600,18 @@ uint32_t v2_rf_rumble_hook(const uint8_t *buf, uint32_t len) {
         ble_rumble_handler(buf + 1u, (uint16_t)(len - 1u), 3u);
         return 1u;
     }
-    return (len >= 5u && buf[0] == 0x00u && buf[1] == 0x08u) ? 0u : 1u;
+    if (len >= 5u && buf[0] == 0x00u && buf[1] == 0x08u) {
+        if (g_v2.persist.cfg.rumble_mode == RUMBLE_OFF) {
+            stock_stop_rumble();
+            return 1u;
+        }
+        uint32_t gl = g_v2.persist.cfg.rumble_gain[0];
+        uint32_t gr = g_v2.persist.cfg.rumble_gain[1];
+        if (gl < 100u) buf[3] = (uint8_t)(((uint32_t)buf[3] * gl) / 100u);
+        if (gr < 100u) buf[4] = (uint8_t)(((uint32_t)buf[4] * gr) / 100u);
+        return 0u;
+    }
+    return 1u;
 }
 
 __attribute__((section(".tail_text"), noinline))
@@ -636,6 +661,7 @@ void usb_custom_cmd(const uint8_t *buf) {
     }
 
     if (cmd == 0xA2u) {
+        uint8_t prev_led = g_v2.persist.cfg.led_mode;
         PersistV2 tmp __attribute__((aligned(4)));
         byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_v2.persist, sizeof(PersistV2));
         byte_copy((volatile uint8_t *)&tmp.cfg, buf + 2u, sizeof(ConfigV1));
@@ -647,6 +673,13 @@ void usb_custom_cmd(const uint8_t *buf) {
             sync_paddles_to_ram();
             if (g_v2.persist.cfg.led_mode == LED_OFF) {
                 stock_led_gpio(7u, 0u);
+            } else if (prev_led == LED_OFF && *RAM_BOOT_MODE == 1u) {
+                stock_led_preset(1u, g_v2.ble_connected ? 1u : (stock_is_pairing() ? 16u : 4u));
+            }
+            if (g_v2.persist.cfg.rumble_mode == RUMBLE_OFF ||
+                (g_v2.persist.cfg.rumble_gain[0] | g_v2.persist.cfg.rumble_gain[1] |
+                 g_v2.persist.cfg.rumble_gain[2] | g_v2.persist.cfg.rumble_gain[3]) == 0u) {
+                stock_stop_rumble();
             }
             rsp[0] = 0u;
         }
@@ -655,6 +688,7 @@ void usb_custom_cmd(const uint8_t *buf) {
     }
 
     if (cmd == 0xA3u) {
+        uint8_t prev_led = g_v2.persist.cfg.led_mode;
         PersistV2 tmp __attribute__((aligned(4)));
         byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_v2.persist, sizeof(PersistV2));
         cfg_set_defaults(&tmp.cfg);
@@ -662,6 +696,9 @@ void usb_custom_cmd(const uint8_t *buf) {
             rsp[0] = 2u;
         } else {
             sync_paddles_to_ram();
+            if (prev_led == LED_OFF && *RAM_BOOT_MODE == 1u) {
+                stock_led_preset(1u, g_v2.ble_connected ? 1u : (stock_is_pairing() ? 16u : 4u));
+            }
             rsp[0] = 0u;
         }
         stock_send_vendor_rsp(0xA3u, rsp, 1u);
@@ -718,10 +755,10 @@ static const uint8_t btn_dst[11] = {
     0, 1, 3, 4, 6, 7, 10, 11, 12, 13, 14
 };
 
-__attribute__((section(".tail_rodata")))
+__attribute__((section(".input_rodata")))
 static const uint8_t pad_src[4] = { 30, 25, 21, 26 };
 
-__attribute__((section(".tail_rodata")))
+__attribute__((section(".input_rodata")))
 static const uint8_t pad_slot[4] = { 3, 0, 2, 1 };
 
 __attribute__((section(".ram_helper"), used))

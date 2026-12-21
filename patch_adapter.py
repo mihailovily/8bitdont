@@ -14,10 +14,19 @@ AD_DUMPER_BLOB = ROOT / "patches" / "ad_dumper_blob.json"
 AD_V2_BLOB = ROOT / "patches" / "ad_v2_blob.json"
 
 
-def load_ad_dumper_blob(path: Path = AD_DUMPER_BLOB, build_hint: str = "csrc/build_ad_dumper.py") -> dict:
+def load_ad_dumper_blob(
+    path: Path = AD_DUMPER_BLOB,
+    build_hint: str = "csrc/build_ad_dumper.py",
+    expected_format: int = 3,
+) -> dict:
     if not path.is_file():
         raise FileNotFoundError(f"Missing adapter blob: {path} (run python {build_hint})")
     raw = json.loads(path.read_text(encoding="utf-8"))
+    if raw.get("target") != "3c_plus_ad_r79_v1.02" or raw.get("format") != expected_format:
+        raise ValueError(
+            f"Unexpected adapter blob metadata in {path}: "
+            f"target={raw.get('target')!r}, format={raw.get('format')!r} (expected format={expected_format})"
+        )
     return {
         "image_size": raw["image_size"],
         "chunks": [
@@ -55,7 +64,7 @@ def apply_adapter_dumper(orig_bin: bytes, blob_path: Path = AD_DUMPER_BLOB) -> b
 
 
 def apply_adapter_v2(orig_bin: bytes, blob_path: Path = AD_V2_BLOB) -> bytes:
-    blob = load_ad_dumper_blob(blob_path, build_hint="csrc/build_ad_v2.py")
+    blob = load_ad_dumper_blob(blob_path, build_hint="csrc/build_ad_v2.py", expected_format=2)
     if len(orig_bin) != blob["image_size"]:
         raise ValueError(f"Unexpected adapter image size: {len(orig_bin)} != {blob['image_size']}")
     checks = [
