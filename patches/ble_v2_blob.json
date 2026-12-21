@@ -62,6 +62,12 @@
       "data": "6ff0ffe9"
     },
     {
+      "name": ".hook_disc",
+      "va": "0x00012884",
+      "file_off": "0x0000C884",
+      "data": "2d1419c06f00e001"
+    },
+    {
       "name": ".tail_rodata",
       "va": "0x0003922C",
       "file_off": "0x0003322C",

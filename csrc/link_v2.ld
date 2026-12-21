@@ -9,6 +9,7 @@ MEMORY {
   HOOK_USB    (rx)  : ORIGIN = 0x00014590, LENGTH = 18
   HOOK_RF_RMB (rx)  : ORIGIN = 0x00014D6C, LENGTH = 10
   HOOK_RCURVE (rx)  : ORIGIN = 0x0001514E, LENGTH = 4
+  HOOK_DISC   (rx)  : ORIGIN = 0x00012884, LENGTH = 8
   TAIL        (rx)  : ORIGIN = 0x0003922C, LENGTH = 3536
   RAM_STATE   (rwx) : ORIGIN = 0x20003A3C, LENGTH = 40
   HOOK_PAD    (rwx) : ORIGIN = 0x200036FC, LENGTH = 4
@@ -21,6 +22,7 @@ PROVIDE(stock_led_gpio_cont     = 0x00010338);
 PROVIDE(stock_led_blink         = 0x00010514);
 PROVIDE(stock_rumble_fallback   = 0x00012728);
 PROVIDE(stock_rumble_epilogue   = 0x0001276E);
+PROVIDE(stock_disc_resume       = 0x000128A6);
 PROVIDE(stock_load_bd_addr      = 0x00013864);
 PROVIDE(stock_soft_reset        = 0x000139D8);
 PROVIDE(stock_tmos_epilogue     = 0x00013AE2);
@@ -62,6 +64,8 @@ SECTIONS {
   .hook_rf_rumble : { KEEP(*(.hook_rf_rumble)) } > HOOK_RF_RMB
 
   .hook_rcurve : { KEEP(*(.hook_rcurve)) } > HOOK_RCURVE
+
+  .hook_disc : { KEEP(*(.hook_disc)) } > HOOK_DISC
 
   .tail_rodata : ALIGN(4) {
     KEEP(*(.rmap_0b22))

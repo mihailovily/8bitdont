@@ -353,6 +353,7 @@ def _apply_v2_blob(orig_bin: bytes, cfg: dict):
         ("Hook LED gpio (0x0A334)",  buf[0x0A334:0x0A338] == bytes.fromhex("93771500")),
         ("Hook TMOS evt (0x0DC14)",  buf[0x0DC14:0x0DC1C] == bytes.fromhex("11656d8de30505ec")),
         ("Hook rmb curve (0x0F14E)", buf[0x0F14E:0x0F152] == bytes.fromhex("13878187")),
+        ("Hook BLE disc (0x0C884)",  buf[0x0C884:0x0C88C] == bytes.fromhex("35141374d40f11ec")),
     ]
     failed = [name for name, ok in v2_checks if not ok]
     if failed:

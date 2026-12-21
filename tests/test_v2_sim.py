@@ -677,6 +677,12 @@ def run_all():
         assert env.sim.run_until(0x00010334, {0x00010338}) == 0x00010338
         assert env.sim.x[11] == want_a1 and env.sim.x[15] == 1
 
+    # BLE disconnect hook @ 0x00012884: HCI 0x13/0x08 -> resume advertising (0x128A6), 0x15 -> shutdown (0x1288C)
+    for reason, want_pc in ((0x13, 0x000128A6), (0x15, 0x0001288C), (0x08, 0x000128A6)):
+        env.sim.x = [0] * 32
+        env.sim.x[2], env.sim.x[3], env.sim.x[8] = SP_INIT, GP_INIT, reason
+        assert env.sim.run_until(0x00012884, {0x0001288C, 0x000128A6}) == want_pc
+
     # DInput 8-bit stick symmetry (INV_LY: 0x80->0x80, 0x7F->0x81, 0x81->0x7F)
     cfg_sym = env.pack_cfg(profile=0, flags=0x01, led_mode=1)
     assert env.send_usb(0xA2, cfg_sym) == [(0xA2, b"\x00")]

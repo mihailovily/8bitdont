@@ -98,3 +98,11 @@ v2_tmos_hook:
 .globl hook_rcurve_entry
 hook_rcurve_entry:
     j     stock_rumble_curve
+
+.section .hook_disc, "ax", @progbits
+.globl hook_disc_entry
+hook_disc_entry:
+    c.addi s0, -21
+    c.beqz s0, 1f
+    j      stock_disc_resume
+1:
