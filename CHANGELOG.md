@@ -1,0 +1,65 @@
+# Changelog
+
+All resolved bugs, firmware fixes, host/patcher hardening, UI updates, and test additions moved out of [docs/AUDIT_NOTES.md](docs/AUDIT_NOTES.md) are recorded here. Pending items, hardware checks, and intentional boundaries remain in [docs/AUDIT_NOTES.md](docs/AUDIT_NOTES.md).
+
+## Stage 4 Audit Fixes (56-sector MultiV2, post-`786f5c9`)
+
+Verified build footprint (`python verify.py -q --check-blobs`, `ALL 18 STEPS PASSED`):
+
+- MultiV2 (`0x38000` / `229 376 B`, 56 sectors): `TAIL 5772/19920 B (28.98%)`, `RAM_STATE 80/484 B (16.53%)`, `RAM_HELPER 88/120 B (73.33%)`, `INPUT_SLOT 8/10 B (80.00%)`, `HOOK_WIPE 4/4 B`.
+- Adapter v2 (`0x2B200` / `176 640 B`): `DEAD_BLE1 1816/2590 B`, `DEAD_BLE2 530/566 B`, `RAM_STATE 12/16 B`.
+
+### Firmware (`csrc/`)
+
+- **High — `v2_bond_post_pair()` SNV data-loss guard (`csrc/xbox_ble_v2.c`):** in non-`SAME_BDADDR` mode, now checks the return value of `persist_save(&tmp)` and skips `v2_erase_inactive_snv()` on failure so the previous working SNV bond page is not destroyed if saving the new `bd_addr[prof]` fails.
+- **Medium — `HOOK_WIPE @ 0x00013692` (`csrc/link_v2.ld`, `csrc/hooks_v2.S`, `csrc/xbox_ble_v2.c`, `csrc/build_v2.py`):** added `v2_factory_wipe_hook()` wrapping `stock_factory_wipe()` (`0x00014C3E`, triggered by `*(uint32_t *)0x20017F84 == 0x9ABCDEF0`) so `0B13` (`0x7C00/0x7B00`) and `0B22` (`0x7A00/0x7900`) SNV bond pairs are erased alongside stock `0x0D00` and DInput `0x7E00/0x7D00`.
+- **Medium — `v2_boot_init()` first-pair `BD_ADDR` & double-rotation fix (`csrc/xbox_ble_v2.c`):** removed the RAM pre-write into uninitialized `g_v2.persist.bd_addr[prof]` (which previously caused `diff == 0` in `v2_bond_post_pair()`, preventing the first bond's MAC from persisting) and moved the `+1` rotation for `RAM_PAIR_MAGIC == 0x87654321` inside `if (bd_addr_is_valid(...))` to prevent double-rotation on uninitialized slots.
+- **Medium — `v2_rf_rumble_hook()` XInput 2.4G mute & gain (`csrc/xbox_ble_v2.c`):** frames matching `buf[0] == 0x00 && buf[1] == 0x08 && len >= 5` now honor `RUMBLE_OFF` (`stock_stop_rumble()` and exit via `0x00014DCE`) and scale `buf[3]`/`buf[4]` by `rumble_gain[0..1]` before jumping to `stock_rf_rumble_xinput` (`0x00014D76`).
+- **Low — Immediate rumble stop and `LED_OFF` recovery on `0xA2`/`0xA3` (`csrc/xbox_ble_v2.c`):** `0xA2` calls `stock_stop_rumble()` immediately when setting `RUMBLE_OFF` or all-zero `rumble_gain`; both `0xA2` and `0xA3` restore `stock_led_preset(1, ble_connected ? 1 : (stock_is_pairing() ? 16 : 4))` in BT mode when leaving `LED_OFF`.
+- **Low — `v2_hotkey_tick()` gain-scaled tactile pulse (`csrc/xbox_ble_v2.c`):** scales the profile-switch rumble pulse `(60, 60, 0, 0, 80, 0, 0)` by `rumble_gain[0..1]` and skips calling `stock_set_rumble_4ch()` when both grip gains are `0`.
+- **Low — `v2_disc_hook()` streak reset (`csrc/hooks_v2.S`):** resets `disc_streak` to `0` on all disconnect reasons other than `HCI 0x13` and `HCI 0x15` (so unrelated timeouts such as `HCI 0x08` break a prior `0x13` streak).
+- **SRAM self-containment for `v2_paddle_remap()` (`csrc/xbox_ble_v2.c`):** moved `pad_src[4]` and `pad_slot[4]` from Flash `.tail_rodata` to SRAM `.input_rodata` so `.ram_helper` has no cross-region Flash read dependency.
+
+### Host Tools, Patchers & Build Scripts
+
+- **`core/flasher.py`:** added end-bounds check for `0xFE` long items in `parse_hid_report_caps()`; removed unconditional `0.2 s` sleep in `query_info()` (reads with `200 ms` timeout and sleeps `0.05 s` only before retries); wrapped `main()` in a top-level `try/except` with exit code `1`.
+- **`patch_xbox_ble.py`:** added `HOOK_WIPE` signature check (`0x0D692: ef10c05a`), `target`/`format` metadata validation in `load_profiles()`, `load_v2_blob()`, and `load_dumper_blob()`, filtering of adapter `.dat` files in `select_dat_file()`, and updated the MultiV2 summary log to list `PersistV2 A/B`, isolated SNV, and all hooks.
+- **`patch_adapter.py`:** added `target`/`format` metadata validation in `load_ad_dumper_blob()` (`format=3` for `dumper`, `format=2` for `v2`).
+- **`csrc/build.py`:** added `e_machine == 243` (`EM_RISCV`) check in `parse_elf()`.
+
+### Browser WebHID Client (`flash.html`)
+
+- Added reboot-pending indicator for Adapter v2 (`• нужен ребут (0xA4)` + `btn-amber` on `btn-hid-reboot`) when saved `usb_mode` differs from `active_profile`.
+- Guarded `runHidAction` error toasts with `hidState.dev && hidState.dev.opened` so mid-dump disconnects do not overwrite the disconnect toast.
+- Updated `detectHidReports()` to throw explicit errors when `col.inputReports` or `col.outputReports` is empty instead of silently falling back to `63 B`.
+- Updated `led_mode` label/copy (`Частично на лету`), `tab-memory` DataFlash description (`PersistV2` A/B + isolated SNV pairs), `Gate C` card (`56 секторов` / `229 376 Б`), and `CLI_GROUPS` (`ad_v2`, `patch_adapter.py`, `core.config_proto --adapter ...`).
+
+### Tests (`tests/`)
+
+- **`tests/test_v2_sim.py`:** added mocks for `0x00014C3E` (`stock_factory_wipe`), `0x0001517E` (`stop_rumble`), `0x000103D6` (`led_preset`), and `0x00012A00` (`is_pairing`), plus regression checks for `v2_bond_post_pair` failure handling, `HOOK_WIPE`, `v2_boot_init` first-pair `BD_ADDR` & no double-rotation, `v2_rf_rumble_hook` XInput 2.4G gain/`RUMBLE_OFF`, `0xA2`/`0xA3` instant stop & LED recovery, `v2_hotkey_tick` gain scaling, and `v2_disc_hook` `0x08` streak reset.
+- **`tests/test_adapter_sim.py`:** split `0xA2` rejection into separate valid-CRC/bad-flags (`flags=2`) and bad-CRC/valid-flags (`flags=1`) tests using `crc16_modbus`.
+- **`tests/test_config_proto.py`:** added `cli_24g.reboot()` check (`0xA4` over the `route=0x80` 2.4G tunnel).
+- **`tests/test_patch_sim.py`:** added `0xFE` long-item, `Push`/`Pop` (`0xA4`/`0xB4`), and bounds checking to `parse_hid_report_map()`.
+
+### Static Confirmations (No Code Change Needed)
+
+- `stock_rf_enqueue` (`0x20000D44` on Adapter v2) confirmed to have a `71 B` slot stride with a `7 B` header (`64 B` max payload), so the `9 B` `[0x03, ...]` rumble frame fits cleanly.
+- `0x10896` (hardcoded `0x7E00/0x7D00` check) confirmed dead/bypassed by `HOOK_SNV @ 0x10954 -> 0x109AA` (called only from `0x10966`).
+- `v2_tmos_hook` passing `mv a0, s0` to `v2_on_tmos_2000` confirmed safe (`0x13A9A: c.mv s0, a1`).
+- `bd_addr_is_valid()` OUI `E4:17:D8` confirmed to match `stock_load_bd_addr` (`0x13864..0x13904`).
+- `HOOK_SNV` skipping `0x10958` (`addi s0, gp, -1945`) confirmed safe (`s0` unused between `0x109AA` and `0x10A1C`).
+- `df_read_aligned` / `ad_df_read_aligned` / `dumper_0xae.c` buffer and `0x8000` boundary math confirmed safe; `xbox_adv_data`, `xbox_scan_rsp`, `usb_cfg_0b22`, and all 5 HID report maps pass length, balance, bit-sum, and `0x0F:0x97` checks.
+
+---
+
+## Stage 4 Initial 56-Sector Update (commits `7d6206d` / `39df12c` / `ad6c937` / `3f7753c`)
+
+- **Atomic A/B `PersistV2` (`0x400`/`0x500`):** replaced MultiV2 page-0 read-modify-write; stock DataFlash page 0 is no longer erased or modified by MultiV2 (legacy `p0[32..67]` migrates automatically when both slots are empty).
+- **56-sector expansion (`0x38000` / `229 376 B`):** raised `APP_FLASH_END` to `0x70000` in `core/flasher.py` after dumping the real bootloader; moved `0B13`/`0B22` Report Maps directly into Flash `.tail_rodata`.
+- **Isolated per-profile SNV bond pairs:** added `HOOK_SNV @ 0x00010954`, `HOOK_BOND @ 0x000129CC`, and `HOOK_BOND_ERASE @ 0x00013956` isolating `DInput` (`0x7E00/7D00`), `0B13` (`0x7C00/7B00`), and `0B22` (`0x7A00/7900`).
+- **Windows `Problem : 10` (`0xC0110004`) fixes (awaiting live HW check):** changed `0x0F:0x97` from `75 01 95 04` (`ButtonCaps`) to `75 04 95 01` (`ValueCaps`) plus padding in `v1`/`MultiV2`/`Adapter v2`, and added `HOOK_GATT @ 0x00012B34` / `HOOK_RPTM @ 0x00012B98` (18 attrs, Feature 48 `mode=0`; also patched directly in v1).
+- **DIS `0x2A29` Manufacturer Name:** added `HOOK_MFG @ 0x000120A2` serving `"Microsoft"` (9 B, clamped by `s1 = maxLen`).
+- **BT-only white LED profile blink & `HOOK_BLE_CONN`:** added `HOOK_BLE_CONN @ 0x00012982` tracking `ble_connected` and cancelling `tmos_action = 1`, blinking `active_profile + 1` times in BT mode (`*RAM_BOOT_MODE == 1`) when `led_mode == 0`.
+- **Hotkey tactile rumble & release-before-reboot:** added short tactile pulse (`60, 60, 0, 0, 80, 0, 0` unless `RUMBLE_OFF`) and `0xFE` wait-for-release before scheduling TMOS `0x2000` (`tmos_action = 2`).
+- **Bug & safety fixes:** fixed in-place paddle remap chaining using `orig_btns` (`xbox_ble.c`, `xbox_ble_v2.c`), `0xAE` bounds and 32-bit wraparound checks (`xbox_ble_v2.c`, `adapter_v2.c`, `dumper_0xae.c`), 1-LSB Y-axis inversion center offset (`0x8000 -> 0x8000`), missing `len < 6` guard in v1 `ble_rumble_handler`, and moved `--backup-dir` before `--auto-boot` in `core/flasher.py`.
+- **Pre-Stage-4 host/tool/patcher fixes (`dbf9a41` and earlier):** fixed `parse_hid_report_caps()` (`Push`/`Pop`, `0xFFA0` priority, `rid == 0` `+1`, descriptor error handling), `enumerate_devices()` (`ifnum` and BLE `bus_type == 2` filters), `wait_for_bootloader()` empty-serial handling, `core/config_proto.py` (`--adapter reset`, `0xA4` ACK, monotonic `_exchange()`, `read_memory()` retries, `is_dumper`/`is_adapter_v2` guards, `ad-mode` `SHARE_STAR` preservation), `patch_xbox_ble.py`/`patch_adapter.py`/`r79_tool.py` header, checksum, overlap, and round-trip cleanup checks, `flash.html` (`hidReboot()` ACK, `hidReadMemory()` retries, `isLocalAdapter` wording, `0x02`/`0x81` report-ID preference), and helper scripts in `tools/`.

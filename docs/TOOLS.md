@@ -189,6 +189,6 @@ python tools/inspect_boot.py backups/bootloader_stock.bin
 
 ## Особенности и ограничения
 
-- **Выполнение при импорте:** `check_ad_layout.py`, `find_paddles.py`, `audit_v2_spots.py`, `inspect_boot.py` и большинство скриптов в `tools/archive/` (кроме `inspect_adapter.py`, у которого есть `if __name__ == "__main__":`) читают файлы и печатают вывод сразу при импорте. Запускайте их напрямую из корня репозитория.
+- **Выполнение при импорте:** `check_ad_layout.py`, `find_paddles.py`, `audit_v2_spots.py`, `inspect_boot.py` и скрипты в `tools/archive/` (в отличие от `tools/inspect_adapter.py` и `tools/diag_stage4.py`, у которых есть `if __name__ == "__main__":`) читают файлы и печатают вывод сразу при импорте. Запускайте их напрямую из корня репозитория.
 - **Кастомный `objdump`:** `check_ad_layout.py`, `inspect_boot.py`, `diag_bt_rumble.py`, `check_prereqs3.py` и `check_prereqs4.py` вызывают `find_gcc()` из `csrc/build.py` и используют рядом лежащий `riscv-none-elf-objdump`.
 - **Граница ответственности:** все скрипты в `tools/archive/` содержат захардкоженные адреса под конкретные стоковые образы (`V1.02 / r79`) и не предназначены для переиспользования в рантайме или тестах.
