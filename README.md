@@ -4,7 +4,7 @@ Custom multi-profile BLE firmware patcher, HID flasher/configurator, and `r79` c
 
 Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10-bit triggers with trigger-lock support, `View + Menu` Share combo, and 4-channel independent vibration. MultiV2 can also retain the stock DInput profile.
 
-> **Status:** Patches, `r79` encryption/decryption, checksums, HID descriptors, stock DInput parity, ABI preservation, and 10 ms rumble timelines are checked by simulator tests. Hardware testing is pending; acceptance of the extended 52-sector MultiV2 image by the real bootloader is not yet proven.
+> **Status:** Gates A–C are **passed on physical gamepad hardware**: stock recovery, `dumper` (`0xAE`), `bootloader_stock.bin`/`dataflash_stock.bin` dumps, and real bootloader acceptance of 52-sector `MultiV2` (`212 992 B`; real bootloader permits Code Flash up to `0x00070000`, 106 sectors / 424 KB). All 18 host/simulator checks pass (`verify.py -q --check-blobs`). Open hardware items: Windows `HID\...&IG_00` `Problem : 10` (`0xC0110004`), on-device check of release-before-reboot profile hotkeys, iOS `0B13` DIS spoofing (`5.23.6.0` / `1914` / `0x0523`), and 2.4G adapter bring-up.
 
 ## Documentation
 
@@ -18,8 +18,8 @@ Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10
 
 | Profile                                         | Flag       | VID:PID                                  | Input Report           | Windows           | Steam Input (`P1-P4`) | iOS / macOS       | Output Suffix           |
 | ----------------------------------------------- | ---------- | ---------------------------------------- | ---------------------- | ----------------- | ----------------------- | ----------------- | ----------------------- |
-| **Xbox Series X\|S**                      | `0b13`   | `045E:0B13` (v5.09)                    | 16 B                   | Native XInput     | Standard Xbox           | Native            | `_XboxBLE.dat`        |
-| **Xbox Elite Series 2**                   | `0b22`   | `045E:0B22` (v5.13)                    | 19 B                   | Native XInput     | Independent `P1-P4`   | Standard Xbox     | `_XboxElite2.dat`     |
+| **Xbox Series X\|S**                      | `0b13`   | `045E:0B13` (v5.23 in MultiV2, `FW Rev 5.23.6.0`, `Model 1914`) | 16 B                   | Native XInput     | Standard Xbox           | Testing (`0x2A26`/`0x2A24`) | `_XboxBLE.dat`        |
+| **Xbox Elite Series 2**                   | `0b22`   | `045E:0B22` (v5.13, `FW Rev 5.23.6.0`, `Model 1797` in MultiV2) | 19 B                   | Native XInput     | Independent `P1-P4`   | OK (Standard Xbox)          | `_XboxElite2.dat`     |
 | **MultiV2**                               | `v2`     | Switchable DInput / `0B13` / `0B22`  | 31 / 16 / 19 B         | Profile-dependent | Profile-dependent       | Profile-dependent | `_MultiV2.dat`        |
 | **0xAE Service Dumper**                   | `dumper` | `2DC8:2066` (Stock BLE)                | Stock (31 B)           | Stock             | Stock                   | Stock             | `_Dumper0xAE.dat`     |
 | **Adapter Dumper** (`patch_adapter.py`) | `dumper` | `2DC8:2069` (Stock XInput)             | Stock XInput           | Stock             | Stock                   | Stock             | `_Dumper0xAE.dat`     |
@@ -34,7 +34,8 @@ Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10
 - **Smart paddles (`0b22`):** Exposes `R4` (`P1`), `PR` (`P2`), `L4` (`P3`), and `PL` (`P4`) with `profile = 0` so Steam Input reads them independently. When a paddle has an onboard hardware remap assigned (`0x2000DC1C..0x2000DC28`), the remap fires normally and its `P1-P4` bit is suppressed.
 - **USB & 2.4G scope:** BLE patches are designed to preserve stock wired and dongle behavior; hardware regression checks are still required.
 - **Rollback design:** The bootloader region (`0x0000..0x5FFF`) is never modified. Verify stock recovery before experimenting with patched images.
-- **MultiV2 configuration & 2.4G integration:** Persistent `ConfigV1`, runtime USB commands, wireless 2.4G config tunnel (`--via-24g` via stock `2DC8:2069` adapter), RF ch `2` 4-channel rumble hook (`HOOK_RF_RMB`), paddle-remap bit suppression (`v2_paddle_remap`), profile hotkeys, deadzones, Y inversion, paddle remaps, LED control, and per-channel rumble gain.
+- **MultiV2 configuration & 2.4G integration:** Persistent `ConfigV1`, runtime USB commands (`0xA0..0xA4`, `0xAE`), wireless 2.4G config tunnel (`--via-24g` via stock `2DC8:2069` adapter), RF ch `2` 4-channel rumble hook (`HOOK_RF_RMB`), stock curved 4-ch rumble (`HOOK_RCURVE @ 0x0001514E -> 0x00014FEC`), disconnect-to-advertising guard (`HOOK_DISC @ 0x00012884`, prevents 1-blink shutdown on `HCI 0x13`), idempotent `BD_ADDR` (`[7:6] = profile`), preserved stock LED indication (`led_mode 0/1`, force-off via `HOOK_LED` for `led_mode 2`), release-before-reboot profile hotkeys (`v2_hotkey_tick` → TMOS `evt 0x2000`), DIS `0x2A26`/`0x2A24` spoofing for Xbox profiles, paddle-remap bit suppression (`v2_paddle_remap`), deadzones, Y inversion, and per-channel rumble gain.
+- **Bootloader expansion headroom:** The dumped real bootloader (`0x0000..0x3458`, `LB + RB` hardware BOOT trigger) allows erasing/writing the full CH585 Code Flash `0x00006000..0x00070000` (106 sectors / 424 KB) and checks only `VID:PID` + `CS1` (`img_end`) at startup; MultiV2 currently uses `3524/3536 B` in its 52-sector `TAIL` (`12 B` free) and can expand cleanly past 52 sectors in Stage 4.
 - **Stock-size `0xAE` dumpers:** Minimal images for both gamepad (`209 920 B`, BLE untouched) and 2.4G adapter (`176 640 B`, radio/USB untouched) to dump bootloaders and DataFlash before riskier experiments.
 - **Switchable 2.4G Adapter v2 (`patch_adapter.py -p v2`):** Stock-size (`176 640 B`) adapter firmware switching between stock XInput (`2DC8:2069`) and native USB HID Xbox Elite 2 (`045E:0B22`, 229 B Report Map, `if1` `0xFFA0`, independent `P1-P4`, and 4-channel rumble forwarded over RF ch `2` to MultiV2) with persistent `AdConfigV1` (`0xA0..0xA4`) and `0xAE` dump support.
 - **Browser WebHID helper (`flash.html`):** Single-file ConfigV1 editor, USB/2.4G-tunnel/local-adapter WebHID client (including Adapter v2 mode switching), and `0xAE` dumper (served over `localhost` in Chrome/Edge) while the PySide6 desktop app is planned.
@@ -185,7 +186,7 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 │   ├── link.ld             # v1 CH585 v1.02 memory map & stock symbol addresses
 │   ├── build.py            # Compiles v1 C/ASM patches into patches/ble_blobs.json
 │   ├── xbox_ble_v2.c       # MultiV2 profiles, ConfigV1, USB/RF rumble, paddle remap, 0xAE dumper
-│   ├── hooks_v2.S          # MultiV2 boot/name/rumble/USB/RF-rumble/pad/input hooks
+│   ├── hooks_v2.S          # MultiV2 boot/name/rumble/USB/RF-rumble/rcurve/disc/LED/TMOS/pad/input hooks
 │   ├── link_v2.ld          # MultiV2 52-sector memory map, RAM_HELPER & RAM_STATE layout
 │   ├── build_v2.py         # Builds patches/ble_v2_blob.json
 │   ├── dumper_0xae.c       # Stock-size 0xAE service dumper (shared by GP & adapter)

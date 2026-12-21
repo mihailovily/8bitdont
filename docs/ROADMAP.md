@@ -22,11 +22,17 @@ Already implemented and simulator-checked (**Done** on host/simulator):
 - 2.4G adapter stock-size `0xAE` dumper (`ad_dumper_blob.json`) and switchable Adapter v2 (`ad_v2_blob.json`: `2DC8:2069` XInput / `045E:0B22` USB HID Elite 2, `AdConfigV1`, `0xA0..0xA4`, `0xAE`, and E2E GP↔AD paddle & 4-ch RF rumble simulator tests);
 - `r79` container tools, safety-constrained HID flasher (`core/flasher.py`), `ConfigV1`/`AdConfigV1` host protocol (`core/config_proto.py`) with `--via-24g` wireless tunnel and `--adapter ad-mode` support, interim browser WebHID client (`flash.html`), static RE of the 2.4G adapter (`Ultimate_3C_Plus_Adapter_r79_V1.02.dat`), and unified build/patch/test runner (`verify.py --check-blobs`, 18 steps).
 
-Still hardware-unverified (**Blocked by hardware**):
+Hardware-verified on gamepad (**Done** on physical hardware):
 
-- real stock recovery, v1 behavior, and bootloader acceptance of the extended 52-sector MultiV2 image;
-- real bootloader binary (`0x0000..0x5FFF`) and exact HID trace parity with mock assumptions;
-- BLE interoperability, rumble timing, wired/2.4G non-regression, and real DataFlash behavior on hardware.
+- **Gates A–C bring-up:** repeatable stock recovery, `dumper` (`0xAE`), `bootloader_stock.bin` (`24 576 B`) and `dataflash_stock.bin` (`4 096 B`) dumps, and real bootloader acceptance of 52-sector `MultiV2` (`212 992 B`, `APP_FLASH_END` proven safe up to `0x00070000` / 106 sectors);
+- `0xA2` DataFlash write preservation (`0..31` and `0x200..0x5FF`), `0xA4` deferred TMOS soft reset (`evt 0x2000` → `0x000139D8` → `0x20000876`), idempotent `BD_ADDR` reconnect, `HOOK_DISC` (`HCI 0x13` → advertising), and `HOOK_RCURVE` (`0x0001514E -> 0x00014FEC`).
+
+Still open on hardware (**In progress**):
+
+- Windows native `HID\...&IG_00` `Problem : 10` (`NtStatus: 0xC0110004`, `HIDP_STATUS_USAGE_NOT_FOUND`);
+- on-device verification of `v2_hotkey_tick` release-before-reboot (`Menu + LB + RB + A/B/X` → release → TMOS `evt 0x2000`);
+- iOS `0B13` firmware-update warning check after spoofing `0x2A26 = "5.23.6.0"`, `0x2A24 = "1914"`, `0x2A50 = 0x0523`;
+- 2.4G adapter bring-up, wireless `--via-24g` timing, and Adapter v2 hardware validation.
 
 The stages below are ordered so all host-verifiable work finishes cleanly before hardware bring-up, and all risky firmware expansions wait for real bootloader proof.
 
@@ -64,9 +70,9 @@ The stages below are ordered so all host-verifiable work finishes cleanly before
 
 ---
 
-## Stage 2 — Cross-Platform Desktop GUI (PySide6)
+## Stage 2 — Cross-Platform UI (WebHID `flash.html` or PySide6)
 
-*Status: **Proposed** (interim browser WebHID client `flash.html` exists for USB/2.4G config and `0xAE` dumps; the target PySide6 desktop app remains planned and can be validated against `RV32Sim` and `MockBootloaderTransport`).*
+*Status: **Proposed** (interim browser WebHID client `flash.html` already covers USB/2.4G config, Adapter v2 mode switching, and `0xAE` dumps. Extending `flash.html` with a ~200-line JS bootloader flasher provides a zero-install cross-platform GUI without pulling in ~150 MB of Qt/PySide6; PySide6 remains an optional alternative).*
 
 ### Goals
 
@@ -97,7 +103,7 @@ The stages below are ordered so all host-verifiable work finishes cleanly before
 
 ## Stage 3 — Hardware Bring-Up & Bootloader Truth
 
-*Status: **Blocked by hardware**.*
+*Status: **In progress** (Gates A, B dumps, and C bootloader acceptance/USB/reconnect/rumble are **Done**; Windows `0xC0110004`, hotkey release-to-reboot, and iOS `0B13` checks remain open).*
 
 ### Goals
 
@@ -128,21 +134,23 @@ The stages below are ordered so all host-verifiable work finishes cleanly before
 
 ## Stage 4 — Flash Expansion & Extended Firmware Features
 
-*Status: **Proposed** (gated on Stage 3 bootloader proof).*
+*Status: **Proposed** (unblocked by Stage 3 bootloader proof: real bootloader permits `0x00006000..0x00070000`, **106 sectors / 424 KB**, and checks only `VID:PID` + `CS1` at startup).*
 
-Because MultiV2 currently uses `3470/3536 B` of the 52-sector `TAIL` (**66 B free**), any new firmware feature in this stage requires expanding the image beyond 52 sectors (e.g., 53–54+ sectors; >200 KB of free flash remains on CH585) once Stage 3 confirms the bootloader's upper bound.
+Because MultiV2 currently uses `3524/3536 B` of the 52-sector `TAIL` (**12 B free**), any new firmware feature in this stage should expand `APP_FLASH_END` in `core/flasher.py` and `TAIL` in `csrc/link_v2.ld` past 52 sectors (e.g., 53–56+ sectors; `0x3A000..0x70000` is unused Code Flash).
 
 ### Planned features
 
-1. **Flash layout expansion:** extend `TAIL` cleanly to 53–54+ sectors in `link_v2.ld` / `build_v2.py` / `core/flasher.py` according to the real bootloader rules discovered in Stage 3, with a dedicated hardware acceptance check.
-2. **BLE Feature Report 48 (`0x30`) configuration:** expose `ConfigV1` over the stock GATT Feature Report `48` path so settings can be changed wirelessly without USB, including framing for >32 B payloads, error handling, concurrency with USB writes, and recovery on malformed data.
-3. **Macros & extended remapping:**
+1. **Flash layout expansion:** extend `TAIL` past 52 sectors in `csrc/link_v2.ld` / `core/flasher.py` (keeping `img_end`/`CS1` intact).
+2. **`HOOK_MFG` (`0x000120A2`) & hotkey tactile feedback:** replace hardcoded 6-byte `"8BitDo"` on `0x2A29` with `"Microsoft"` for Xbox profiles (if iOS `0B13` still warns) and add a short rumble pulse when `v2_hotkey_tick` saves a profile before waiting for button release.
+3. **GATT cleanup for Windows `0xC0110004` (if confirmed):** hide extra stock characteristics absent from Xbox Report Maps (`ReportID=4`, `0x2A22`/`0x2A32`, `ReportID=48 Feature`) when active profile is `0B13`/`0B22`.
+4. **BLE Feature Report 48 (`0x30`) configuration:** expose `ConfigV1` over the stock GATT Feature Report `48` path so settings can be changed wirelessly without USB, including framing for >32 B payloads, error handling, concurrency with USB writes, and recovery on malformed data.
+5. **Macros & extended remapping:**
    - design storage format, event model, timing units, max count/length, and safe global disable before coding;
-   - place macro storage in a verified empty DataFlash page identified from the Stage 3 dump (never colliding with `0..255` or `0x200..0x5FF`);
+   - place macro storage and dual-slot config journal in verified empty DataFlash pages **`0x400..0xC00`** (pages 4–12) or **`0xE00..0xF00`** (pages 14–15) — never colliding with `0..255`, `0x200..0x5FF`, `0x300` (OTA), `0xD00`, or high SNV bond pages (`0x7D00`/`0x7E00`);
    - define interaction with hardware paddle remaps, independent `P1–P4` reporting, and all transport modes;
-   - add host editor (CLI + PySide6 GUI) and tests for stuck outputs, mid-macro reboot, and invalid sequences.
-4. **Live DInput battery level:** replace the constant `0xE3` in `build_input_report_v2` with the stock helper (`0x20002FD4`) after confirming its ABI and comparing charging/discharging reports on hardware.
-5. **Persistence & ConfigV2 evolution:**
+   - add host editor (CLI + UI) and tests for stuck outputs, mid-macro reboot, and invalid sequences.
+6. **Live DInput battery level:** replace the constant `0xE3` in `build_input_report_v2` with the stock helper (`0x20002FD4`) after confirming its ABI and comparing charging/discharging reports on hardware.
+7. **Persistence & ConfigV2 evolution:**
    - evaluate power-loss recovery, page wear, and optional dual-slot journaling if write frequency increases;
    - keep `ConfigV1` readers compatible; introduce versioned `ConfigV2` only when new fields justify it, and never silently reinterpret `reserved`.
 
@@ -172,7 +180,7 @@ Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [P
 1. ~~Recover the adapter memory map, USB modes (`2DC8:2069` / `2DC8:207D`), and RF↔USB bridge (`route = 0x80` tunnel).~~ *(Done statically; documented in `PROTOCOL.md`.)*
 2. Validate container/checksum handling and establish a separate stock recovery path for the adapter (`2DC8:2069` BOOT mode).
 3. Verify wireless `--via-24g` config/dump reliability and timing on physical hardware.
-4. ~~Design and simulator-verify switchable Adapter v2 (`XInput` / `045E:0B22`, 4-ch RF rumble, independent `P1–P4`).~~ *(Done in simulator; `DEAD_BLE1 1708/2590 B`, `DEAD_BLE2 524/566 B`.)* Hardware-verify `045E:0B22` enumeration, MS OS string STALL, `stock_rf_enqueue` `9 B` max payload, `0xA4` TMOS delay (`80`), and optional per-axis deadzone/inversion parity with MultiV2.
+4. ~~Design and simulator-verify switchable Adapter v2 (`XInput` / `045E:0B22`, 4-ch RF rumble, independent `P1–P4`).~~ *(Done in simulator; `DEAD_BLE1 1798/2590 B`, `DEAD_BLE2 518/566 B`.)* Hardware-verify `045E:0B22` enumeration, MS OS string STALL, `stock_rf_enqueue` `9 B` max payload, `0xA4` TMOS delay (`80`), and optional per-axis deadzone/inversion parity with MultiV2. Note that native Windows XInput outside Steam/SDL requires Mode 0 (`2DC8:2069`) since `xinputhid.sys` matches BLE `0x1812` rather than USB HID `0B22` — making an on-gamepad `XInput <-> 0B22` switch hotkey in `ad_input_dispatch` a strong future addition.
 
 ### Constraints
 
@@ -196,6 +204,6 @@ Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [P
 
 ## Next actions (in order)
 
-1. **Stage 2:** build the thin PySide6 GUI over `core/` and verify Flasher, Configurator, and Service tabs against `RV32Sim` + `MockBootloaderTransport`.
-2. **Stage 3** (when hardware arrives): run Gates A–C, dump the real bootloader and DataFlash, and verify MultiV2 on real hosts.
-3. **Stages 4 & 5:** expand flash sectors per real bootloader limits for BLE Feature 48, macros, and live battery; then move to 2.4G adapter patches.
+1. **Finish Stage 3 open checks:** verify hotkey release-before-reboot, iOS `0B13` DIS spoofing (`5.23.6.0` / `1914` / `0x0523`), and resolve Windows `IG_00` `Problem : 10` (`0xC0110004`).
+2. **Stage 4:** expand `APP_FLASH_END` / `TAIL` past 52 sectors (bootloader allows up to `0x00070000`, 106 sectors) to unblock `HOOK_MFG` (`"Microsoft"`), hotkey rumble feedback, BLE Feature 48, macros, dual-slot DF journal, and live DInput battery.
+3. **Stage 2 / Stage 5:** decide between WebHID flasher in `flash.html` vs PySide6 desktop GUI; dump/validate 2.4G adapter bootloader and test Adapter v2 on hardware.

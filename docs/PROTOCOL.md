@@ -63,6 +63,16 @@ Reverse-engineered documentation for the bootloader HID flashing protocol, USB v
 
 The updater transmits the raw encrypted payload straight from the `.dat` file in 4096-byte sectors starting at `base_addr` (`0x6000` for CH585); decryption happens inside the bootloader.
 
+### Real Bootloader Internals & Expansion Limits (`2DC8:2065`, hardware dump)
+
+Dumped from physical hardware (`bootloader_stock.bin`, `24 576 B`, SHA-256 `ed41319325bb0010ebe21a75a82e50754148ad938b96098171c00e922501a2ae`):
+
+- **Footprint & startup:** occupies `0x0000..0x3458` (`13 400 / 24 576 B`), entry `0x0000 -> j 0x24FC (_start)`, copies `.highcode` to `0x20000000..0x200001FC`, jumps to `0x20000150` (`sp = 0x20017F80`, `gp = 0x20002CF8`).
+- **App verification at boot (`0x20001C0A`, `verify_image`):** checks `VID:PID = 2DC8:2066` at `0x6004`, reads `img_end` (`[0x6014]`, stock `0x33228`), and verifies the 32-bit additive sum `CS1` over `0x6000..0x6000+img_end`. **Tail bytes after `CS1` (`0x3922C..`) and `CS2` do not cap the image length at startup.** (`0x20001E02` is a deferred OTA check reading DataFlash offset `0x300`.)
+- **Flash erase/write bounds (`0x25DA` / `0x2646`):** enforces `(addr - 0x6000) < 0x6A000` and `addr + len <= 0x00070000` — the real bootloader permits erasing/writing the **entire CH585 Code Flash `0x00006000..0x00070000` (424 KB / 106 sectors)**.
+- **Host expansion path:** `core/flasher.py` currently enforces a conservative `APP_FLASH_END = 0x3A000` (52 sectors). Expanding MultiV2 past 52 sectors in Stage 4 requires only extending `APP_FLASH_END`, `TAIL` in `csrc/link_v2.ld`, and keeping `img_end`/`CS1` intact.
+- **Hardware BOOT trigger:** holding **`LB + RB`** during power-on or reset forces the bootloader into `2DC8:2065`.
+
 ### `core/flasher.py` Safety Policy
 
 The Python client deliberately adds checks that are not supplied by the image header:
@@ -119,7 +129,7 @@ Incoming packets on `if1` (`OUT Report ID 0x81`) are checked for `buf[0]` route:
 | `0xA1` | Read the 36-byte `ConfigV1` |
 | `0xA2` | Validate and persist `ConfigV1`; status `0=OK`, `1=bad config`, `2=DataFlash error` |
 | `0xA3` | Reset `ConfigV1` to defaults and persist it |
-| `0xA4` | Reply, then reset the MCU |
+| `0xA4` | Reply `0x00`, then schedule deferred soft reset via TMOS event `0x2000` (`80` ticks / `50 ms`) on `*RAM_TMOS_TASK` (`0x200097C7`) → `0x000139D8` |
 | `0xAE` | Read `{u32 addr, u8 len <= 55, u8 kind}`; `kind=0` address space, `kind=1` DataFlash. Response is `{u32 echoed_addr, u8 status, data...}`. Nonzero status reports DataFlash failure or an invalid kind. |
 
 The stock-size `dumper` image (`format=3`, `209 920 B`) implements only `0x77`, `0xA0`, and `0xAE` on top of stock firmware: its `0xA0` reply is `['8', 'B', 0, 0, 0, 0x80]` (`version=0`, `cfg_size=0`, `features=0x80`).
@@ -155,7 +165,7 @@ JSON keys match the field names. `rumble_gain`, `deadzone`, and `paddles` are fo
 | `0xA1` | None | Exactly 36 ConfigV1 bytes |
 | `0xA2` | Exactly 36 ConfigV1 bytes | One status byte: `0=OK`, `1=validation/CRC`, `2=DataFlash` |
 | `0xA3` | None | One status byte: `0=OK`, `2=DataFlash` |
-| `0xA4` | None | One zero status byte, followed by MCU reset |
+| `0xA4` | None | One zero status byte, followed by deferred TMOS soft reset (`event 0x2000`, `80` ticks / `50 ms`) |
 | `0xAE` | Six bytes `<IBB`: address, length, kind | Four-byte echoed address, one zero status byte, then `length` data bytes |
 
 For `0xAE`, `kind=0` reads the MCU address space and `kind=1` reads DataFlash. The firmware silently clamps `len > 55` down to `55` while returning `status = 0` (to preserve flash tail headroom in MultiV2, `dumper`, `ad_dumper`, and `adapter_v2`) and reads DataFlash into a 4-byte-aligned scratch offset (`rsp + 8`) before shifting down to `rsp + 5`. Hosts (`core/config_proto.py` and `flash.html`) use `MEM_MAX_CHUNK = 52` (a multiple of 4) so successive chunk addresses and lengths stay word-aligned. Hosts validate the echoed address and explicit status, and reject a successful response shorter than `5+length`. Error responses contain the address and nonzero status without data, so fixed 64-byte HID reports cannot disguise an error as zero-filled data. Other `kind` values return an error rather than dereferencing an address. Callers must request only valid mapped addresses; arbitrary address reads are a service/debug facility, not a memory-safety boundary.
@@ -163,7 +173,7 @@ For `0xAE`, `kind=0` reads the MCU address space and `kind=1` reads DataFlash. T
 `0xA5..0xAD` and `0xAF` currently have no MultiV2 handler. Do not infer success from a missing response. The host also validates nonempty status responses and minimum lengths for BD_ADDR and info replies.
 
 
-### Software Entry into BOOT Mode (USB `if1`, cmd `0x50`)
+### Software Entry into BOOT Mode vs. Soft Reset
 
 Send a 64 B Output Report on `if1` with Report ID `0x81`, `buf[0] = 0x00`, `buf[1] = 0x50` and the rest zero:
 
@@ -171,11 +181,9 @@ Send a 64 B Output Report on `if1` with Report ID `0x81`, `buf[0] = 0x00`, `buf[
 [0x81, 0x00, 0x50, 0x00, 0x00, ... 0x00]   (64 B)
 ```
 
-Execution chain:
-
-1. Vendor HID dispatcher `0x0001450A` matches cmd `0x50` and posts TMOS event `0x4000` to the task stored at `[0x200097C7]`.
-2. The task's event handler `0x00013C1C` handles `0x4000` by calling `0x00013A34`.
-3. `0x00013A34` writes the BOOT magic `[0x20017F84] = 0x5A5AA5A5`, resets the USB peripheral and jumps to the reset vector (`jr 0`), so the bootloader starts and the device re-enumerates as `2DC8:2065`.
+- **Software BOOT (`cmd 0x50`):** `0x0001450A` posts TMOS event `0x4000` to task `[0x200097C7]` → `0x00013C1C` calls `0x00013A34` → writes BOOT magic `[0x20017F84] = 0x5A5AA5A5`, disables USB, delays 10 ms, jumps to `0x00000000` (`2DC8:2065`).
+- **Software soft reset (`cmd 0xA4` / hotkey release):** posts TMOS event `0x2000` → `0x00013AEC` calls `0x000139D8` → writes `[0x20017F88] = 1` (checked by app at `0x10492`, not bootloader magic), disables IRQ/USB, calls `0x141AC`, delays 10 ms, jumps to **`SYS_ResetExecute` (`0x20000876`)**. *(Note: `0x200003F2` is the epilogue of `FLASH_EEPROM_CMD @ 0x2000030A`, not `SYS_ResetExecute`.)*
+- **Profile hotkey reboot (`v2_hotkey_tick`):** saves `ConfigV1` on tick `120`, enters state `0xFE` waiting until all hotkey buttons (`0x3C11`: `Menu + LB + RB + A/B/X`) are released, then schedules TMOS event `0x2000` (`160` ticks / `100 ms`) and latches `0xFD`. Resetting while `LB + RB` are still held triggers the hardware bootloader (`2DC8:2065`).
 
 ---
 
@@ -184,24 +192,46 @@ Execution chain:
 - Low-level DataFlash drivers: `0x000141C6` (read), `0x000141EE` (erase), `0x00014294` (write).
 - Key-Value wrappers: `NV_read(id, buf, len)` at `0x00015618`, `NV_write(id, buf, len)` at `0x000156D6`.
 - Uses a single 256-byte DataFlash page at offset `0x0000`:
-  - `0..31`: stock fields `ID 26..33` (`ID 27/28` = 6-byte `BD_ADDR` slots, `ID 29` = `0x20009B60`, `ID 31` = `[0x200097D8]` rumble mirror flag).
-  - `32..253`: **222 bytes free** (preserved automatically on every stock `NV_write` read-modify-write cycle).
-  - `254..255`: page CRC-16 computed via `0x20000D1A`.
+  - `0..31`: stock fields `ID 26..33` (`ID 27` @ `0x04` and `ID 28` @ `0x0A` = 6-byte `BD_ADDR` slots, `ID 29` = `0x20009B60`, `ID 31` = `[0x200097D8]` rumble mirror flag).
+  - `32..253`: **222 bytes free** (preserved automatically on every stock `NV_write` read-modify-write cycle; `MultiV2` stores `ConfigV1` at `32..67`).
+  - `254..255`: page CRC-16/MODBUS computed via `0x20000D1A`.
+- **Real stock DataFlash map (`dataflash_stock.bin`, `4 096 B`, SHA-256 `69ce9449e0517ec8e9dd148e4f549c3d0211aac926d1c55434609ae940c1a852`):**
+  - Occupied pages at stock: `0x000` (17 B, `p0[32:68]` all `0xFF`, `p0 CRC = 0x935E`), `0x100` (12 B), `0x200` (36 B, factory calibration), `0x300` (8 B, OTA check), `0xD00` (256 B zeros).
+  - Empty (`0xFF`) pages in first 4 KB (available for Stage 4 journal/macros): `0x400..0xC00` (pages 4–12) and `0xE00..0xF00` (pages 14–15).
+  - Live BLE bonding (SNV) pages observed in high DataFlash: `0x7D00` and `0x7E00` (`0x7F00` empty).
 
 ---
 
-## 4. BLE Identity & LED Controller
+## 4. BLE Identity, DIS (`0x180A`), Disconnect, Rumble & LED Controller
 
-- **`BD_ADDR` loader (`0x00013864`):** loads 6-byte address into RAM `0x200097C0` (from NV `ID 27/28` or InfoFlash `0x0007F018` with OUI `E4:17:D8`). Byte `0` (`0x200097C0[0]`) is the LSB incremented by stock mode switching (`0x00013916`).
+- **`BD_ADDR` loader (`0x00013864`):** loads 6-byte address into RAM `0x200097C0` (from NV `ID 27/28` or InfoFlash `0x0007F018` with OUI `E4:17:D8`). MultiV2 writes the profile idempotently into the top 2 bits of byte `0` (`(RAM_BD_ADDR[0] & 0x3Fu) | (prof << 6)`) for all profiles (unless `CFG_FLAG_SAME_BDADDR` is set). Stock `0x129D8` (`jal 0x13956`, `erase_bond`) is kept intact, so switching `0B22 <-> 0B13` clears the SNV bond page on the first successful connection of the new profile.
 - **BLE Device Names (`HidEmu_Init`, `0x00012A22`):**
   - `adv_data`: RAM `0x200094A4` (file `0x32DB0`, 31 B).
   - `scan_rsp`: RAM `0x200094C4` (file `0x32DD0`, 21 B).
   - GAP Device Name: flash `0x0003783C` (file `0x3183C`, 19 B, `"8BitDo Ultimate 3C+"`).
+- **Device Information Service (`0x180A`, `DevInfo_ReadAttrCB @ 0x00011FA0..0x000120F0`):**
+
+| UUID | Characteristic | Code | RAM VA | Stock | Length rule | MultiV2 Xbox value |
+| --- | --- | --- | --- | --- | --- | --- |
+| `0x2A23` | System ID | `0x11FC0` | `0x200099F8` (`gp-1376`) | `ff..ff` | fixed 8 B | stock |
+| `0x2A24` | Model Number | `0x11FF4` | `0x2000985C` (`gp-1788`) | `"85HF"` | fixed 4 B | `"1914"` (`0B13`) / `"1797"` (`0B22`) |
+| `0x2A25` | Serial Number | `0x1200E` | `0x2000BE24` | runtime | `strlen()` | stock |
+| `0x2A26` | Firmware Revision | `0x1203C` | `0x20009470` | `"1.0.1"` | `strlen()` (`0x35FA4`, 12 B max) | `"5.23.6.0\0"` |
+| `0x2A27` | Hardware Revision | `0x1206A` | `0x20009858` (`gp-1792`) | `"1.0"` | fixed 3 B | stock |
+| `0x2A28` | Software Revision | `0x12084` | `0x00037828` | `"Software Revision"` | fixed 17 B | stock |
+| `0x2A29` | Manufacturer Name | `0x120A2` | `0x20009850` (`gp-1800`) | `"8BitDo"` | **hardcoded 6 B** (`0x120A2`/`0x120AA`) | stock (needs `HOOK_MFG` for `"Microsoft"`) |
+| `0x2A2A` | IEEE Regulatory | `0x120BC` | `0x00037818` | `fe 00 "experimental"` | fixed 14 B | stock |
+| `0x2A50` | PnP ID | `0x120DA` | `0x20009774` (`gp-2020`) | `01c82d67201001` | fixed 7 B | `025e04130b2305` (`0B13`, `0x0523`) / `025e04220b1305` (`0B22`, `0x0513`) |
+
+  *(DInput profile retains stock `"1.0.1"`, `"85HF"`, and `01c82d67201001`.)*
+- **GATT HID Service (`0x200094E8`, `gatt_hid_read_cb @ 0x0001233E`):** serves `RAM_RMAP_PTR`/`RAM_RMAP_LEN` in chunks without truncating to 127 B. Stock GATT also exposes characteristics absent from the Xbox Report Maps: Battery `ReportID=4 Type=1 (In)` (`0x20009304`), HID `0x2A22`/`0x2A32` (Boot KB), and HID `ReportID=48 (0x30) Type=3 (Feat)` (`0x20009798`).
+- **BLE disconnect handler (`HOOK_DISC @ 0x00012884`):** stock immediately powers off (`shdn_rsn = 6`, `event 32`, `delay = 0`) on both `HCI 0x13` (`REMOTE_USER_TERMINATED_CONNECTION`) and `HCI 0x15` (`POWER_OFF`), causing a 1-blink shutdown loop on stale bonds. MultiV2 redirects `HCI 0x13` and other reasons to advertising (`0x000128A6`, 60 s idle timeout via `event 16`), keeping instant power-off only for `HCI 0x15` (`0x0001288C`).
+- **4-channel rumble curve (`HOOK_RCURVE @ 0x0001514E -> 0x00014FEC`):** redirects the linear function called by `rumble_tick` to stock's curved `0x00014FEC` (same `(strength, ch)` signature, 60 ms kick: 100% grips / 80% triggers, floor 40..100% grips / 20..60% triggers).
 - **LED Controller (GPIO-driven, 3 channels):**
-  - Masks: `1` = `PB14`, `2` = `PA8`, `4` = `PA12` (state table at `0x20009D94`, 12 B stride).
-  - `0x00010334(mask, on)`: direct GPIO set/clear.
+  - Masks: `1` = `PB14` (white), `2` = `PA8` (red/charge), `4` = `PA12` (state table at `0x20009D94`, 12 B stride).
+  - `0x00010334(mask, on)`: direct GPIO set/clear (hooked by `HOOK_LED`; `led_mode` `0`/`1` leave stock LED indication untouched, `led_mode == 2` forces off).
   - `0x000103D6(mask, mode)`: stock preset patterns.
-  - `0x00010514(mask, blink_count, duty_pct, period_ticks)`: custom blink patterns (usable for 1..4 profile-selection blinks at boot).
+  - `0x00010514(mask, blink_count, duty_pct, period_ticks)`: custom blink patterns (1 tick = 0.625 ms).
 
 ---
 
@@ -258,5 +288,7 @@ flowchart LR
   Handler -->|"send_vendor_rsp (0x000144B8 -> 0x20000B00 ch 3)"| Adapter
   Adapter -->|"IN 0x02 [0x00, cmd, ...]"| Host
 ```
+
+**Windows USB HID note:** `045E:0B22` is a Bluetooth PID; Windows' native `xinputhid.sys` matches BLE GATT service `0x1812` rather than USB HID `0B22`. Native `0B22` works on Linux, macOS, and Steam Input/SDL at 1000 Hz, while non-Steam Windows games still require Mode 0 (`2DC8:2069`).
 
 **Still unverified on hardware:** adapter BOOT PID/recovery procedure, RF round-trip latency/timeout budget for `0xAE` dumps over 2.4G, `stock_rf_enqueue` max payload (`9 B` `[0x03, ...]`), Adapter v2 `0xA4` TMOS delay (`80` ticks), and real-host `045E:0B22` enumeration / MS OS string STALL behavior.
