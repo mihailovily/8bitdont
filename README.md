@@ -16,14 +16,14 @@ Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10
 
 ## Profiles
 
-| Profile | Flag | VID:PID | Input Report | Windows | Steam Input (`P1-P4`) | iOS / macOS | Output Suffix |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| **Xbox Series X\|S** | `0b13` | `045E:0B13` (v5.09) | 16 B | Native XInput | Standard Xbox | Native | `_XboxBLE.dat` |
-| **Xbox Elite Series 2** | `0b22` | `045E:0B22` (v5.13) | 19 B | Native XInput | Independent `P1-P4` | Standard Xbox | `_XboxElite2.dat` |
-| **MultiV2** | `v2` | Switchable DInput / `0B13` / `0B22` | 31 / 16 / 19 B | Profile-dependent | Profile-dependent | Profile-dependent | `_MultiV2.dat` |
-| **0xAE Service Dumper** | `dumper` | `2DC8:2066` (Stock BLE) | Stock (31 B) | Stock | Stock | Stock | `_Dumper0xAE.dat` |
-| **Adapter Dumper** (`patch_adapter.py`) | `dumper` | `2DC8:2069` (Stock XInput) | Stock XInput | Stock | Stock | Stock | `_Dumper0xAE.dat` |
-| **Adapter v2** (`patch_adapter.py`) | `v2` | Switchable `2DC8:2069` / `045E:0B22` | 20 B XInput / 20 B HID | Profile-dependent | `P1-P4` in `0B22` | Profile-dependent | `_Switchable0B22.dat` |
+| Profile                                         | Flag       | VID:PID                                  | Input Report           | Windows           | Steam Input (`P1-P4`) | iOS / macOS       | Output Suffix           |
+| ----------------------------------------------- | ---------- | ---------------------------------------- | ---------------------- | ----------------- | ----------------------- | ----------------- | ----------------------- |
+| **Xbox Series X\|S**                      | `0b13`   | `045E:0B13` (v5.09)                    | 16 B                   | Native XInput     | Standard Xbox           | Native            | `_XboxBLE.dat`        |
+| **Xbox Elite Series 2**                   | `0b22`   | `045E:0B22` (v5.13)                    | 19 B                   | Native XInput     | Independent `P1-P4`   | Standard Xbox     | `_XboxElite2.dat`     |
+| **MultiV2**                               | `v2`     | Switchable DInput / `0B13` / `0B22`  | 31 / 16 / 19 B         | Profile-dependent | Profile-dependent       | Profile-dependent | `_MultiV2.dat`        |
+| **0xAE Service Dumper**                   | `dumper` | `2DC8:2066` (Stock BLE)                | Stock (31 B)           | Stock             | Stock                   | Stock             | `_Dumper0xAE.dat`     |
+| **Adapter Dumper** (`patch_adapter.py`) | `dumper` | `2DC8:2069` (Stock XInput)             | Stock XInput           | Stock             | Stock                   | Stock             | `_Dumper0xAE.dat`     |
+| **Adapter v2** (`patch_adapter.py`)     | `v2`     | Switchable `2DC8:2069` / `045E:0B22` | 20 B XInput / 20 B HID | Profile-dependent | `P1-P4` in `0B22`   | Profile-dependent | `_Switchable0B22.dat` |
 
 ### Features
 
@@ -148,7 +148,7 @@ Serve the repository root over HTTP (WebHID requires `localhost` or HTTPS in Chr
 python -m http.server 8000
 ```
 
-Then open <http://localhost:8000/flash.html>. It supports ConfigV1 editing/validation, live USB `if1` (`2DC8:2066`), wireless 2.4G tunnel (`2DC8:2069`), and local adapter mode (including Adapter v2 `XInput`/`045E:0B22` switching and `0xAE` dumps with SHA-256), plus software BOOT (`0x50`, local USB only).
+Then open [http://localhost:8000/flash.html](http://localhost:8000/flash.html). It supports ConfigV1 editing/validation, live USB `if1` (`2DC8:2066`), wireless 2.4G tunnel (`2DC8:2069`), and local adapter mode (including Adapter v2 `XInput`/`045E:0B22` switching and `0xAE` dumps with SHA-256), plus software BOOT (`0x50`, local USB only).
 
 ## Technical Notes
 

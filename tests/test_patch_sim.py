@@ -324,7 +324,7 @@ class RumbleOscillogram:
         self.sim.reset_ram()
         self.sim.w8(0x20009B3C, pre_pause)
         self.sim.w8(0x20009B2D, 1)
-        self.sim.write_bytes(0x200097D0, b"\x00\x00\x00\x00")
+        self.sim.write_bytes(0x200097D0, b"\x00" * 8)
 
     def inject(self, rpt_id: int, payload, label: str = ""):
         pdata_va = 0x2000E000
@@ -585,16 +585,17 @@ def find_stock_dat() -> Path:
     raise FileNotFoundError("Stock Ultimate_3C_Plus_r79_V1.02.dat not found")
 
 
-def run_rumble_oscillograms(sim: RV32Sim, show: bool = False, csv_rows: list | None = None):
+def run_rumble_oscillograms(sim: RV32Sim, show: bool = False, csv_rows: list | None = None, curved: bool = False):
     traces = []
 
     t1 = RumbleOscillogram(sim, "1. Trigger-only pulse + delay + loop", pre_pause=1)
     assert t1.inject(3, [0x0C, 60, 80, 99, 99, 2, 1, 1], "LT=60 RT=80 dur=20ms del=10ms loop=1") == SENTINEL
     t1.tick(9)
+    trg_on = (0, 0, 80, 80) if curved else (0, 0, 60, 80)
     exp_seq = [
-        (0, 0, 60, 80), (0, 0, 60, 80),
+        trg_on, trg_on,
         (0, 0, 0, 0),   (0, 0, 0, 0),
-        (0, 0, 60, 80), (0, 0, 60, 80), (0, 0, 60, 80),
+        trg_on, trg_on, trg_on,
         (0, 0, 0, 0),   (0, 0, 0, 0),
     ]
     assert [s["pwm"] for s in t1.samples] == exp_seq
@@ -605,7 +606,13 @@ def run_rumble_oscillograms(sim: RV32Sim, show: bool = False, csv_rows: list | N
     assert t2.inject(3, [0x0F, 25, 35, 70, 85, 255, 0, 235], "4-ch dur=2.55s loop=235") == SENTINEL
     assert sim.r16(0x20009B42) == 3167 and sim.r8(0x20009B40) == 18
     t2.tick(320)
-    wrap_dips = [s["t_ms"] for s in t2.samples[:320] if s["pwm"] != (70, 85, 25, 35)]
+    if curved:
+        wrap_dips = [
+            s["t_ms"] for i, s in enumerate(t2.samples[:320])
+            if s["pwm"] != ((100, 100, 80, 80) if i < 6 else (82, 91, 30, 34))
+        ]
+    else:
+        wrap_dips = [s["t_ms"] for s in t2.samples[:320] if s["pwm"] != (70, 85, 25, 35)]
     assert not wrap_dips, f"Unexpected dips during continuous rumble: {wrap_dips}"
     assert t2.samples[319]["loop"] == 18 and t2.samples[319]["mode4"] == 1
     assert t2.inject(3, [0x0F, 25, 35, 70, 85, 0, 0, 0], "STOP dur=0") == SENTINEL
@@ -617,32 +624,58 @@ def run_rumble_oscillograms(sim: RV32Sim, show: bool = False, csv_rows: list | N
     t3 = RumbleOscillogram(sim, "3. Mid-flight override + malformed/foreign guard")
     assert t3.inject(3, [0x03, 99, 99, 90, 40, 15, 0, 0], "grips L=90 R=40 150ms") == SENTINEL
     t3.tick(4)
-    assert all(s["pwm"] == (90, 40, 0, 0) for s in t3.samples[0:4])
+    if curved:
+        assert all(s["pwm"] == (100, 100, 0, 0) for s in t3.samples[0:4])
+    else:
+        assert all(s["pwm"] == (90, 40, 0, 0) for s in t3.samples[0:4])
     assert t3.inject(3, [0x0F, 1, 2, 3, 4], "short len=5 (ignored)") == SENTINEL
     t3.tick(2)
-    assert all(s["pwm"] == (90, 40, 0, 0) for s in t3.samples[4:6])
+    if curved:
+        assert all(s["pwm"] == (100, 100, 0, 0) for s in t3.samples[4:6])
+    else:
+        assert all(s["pwm"] == (90, 40, 0, 0) for s in t3.samples[4:6])
     assert t3.inject(4, [0x0F, 1, 2, 3, 4, 5, 0, 0], "id=4 (fallback)") == 0x00012728
     t3.tick(2)
-    assert all(s["pwm"] == (90, 40, 0, 0) for s in t3.samples[6:8])
+    if curved:
+        assert all(s["pwm"] == (94, 64, 0, 0) for s in t3.samples[6:8])
+    else:
+        assert all(s["pwm"] == (90, 40, 0, 0) for s in t3.samples[6:8])
     assert t3.inject(3, [0x0A, 100, 50, 30, 80, 5, 0, 0], "override L=30 LT=100 50ms") == SENTINEL
     t3.tick(9)
-    assert all(s["pwm"] == (30, 0, 100, 0) for s in t3.samples[8:13])
+    if curved:
+        assert all(s["pwm"] == (58, 0, 80, 0) for s in t3.samples[8:13])
+    else:
+        assert all(s["pwm"] == (30, 0, 100, 0) for s in t3.samples[8:13])
     assert t3.samples[13]["pwm"] == (0, 0, 0, 0)
     traces.append((t3, ""))
 
     t4 = RumbleOscillogram(sim, "4. Dynamic 4-ch telemetry (road -> curb -> ABS -> tail)")
     assert t4.inject(3, [0x03, 0, 0, 20, 35, 30, 0, 0], "road L=20 R=35") == SENTINEL
     t4.tick(4)
-    assert all(s["pwm"] == (20, 35, 0, 0) for s in t4.samples[0:4])
+    if curved:
+        assert all(s["pwm"] == (100, 100, 0, 0) for s in t4.samples[0:4])
+    else:
+        assert all(s["pwm"] == (20, 35, 0, 0) for s in t4.samples[0:4])
     assert t4.inject(3, [0x0F, 0, 65, 55, 70, 20, 0, 0], "curb L=55 R=70 RT=65") == SENTINEL
     t4.tick(5)
-    assert all(s["pwm"] == (55, 70, 0, 65) for s in t4.samples[4:9])
+    if curved:
+        assert all(s["pwm"] == (100, 100, 0, 80) for s in t4.samples[4:6])
+        assert all(s["pwm"] == (73, 82, 0, 80) for s in t4.samples[6:9])
+    else:
+        assert all(s["pwm"] == (55, 70, 0, 65) for s in t4.samples[4:9])
     assert t4.inject(3, [0x0E, 95, 20, 80, 0, 20, 0, 0], "ABS L=80 LT=95 RT=20") == SENTINEL
     t4.tick(5)
-    assert all(s["pwm"] == (80, 0, 95, 20) for s in t4.samples[9:14])
+    if curved:
+        assert t4.samples[9]["pwm"] == (88, 0, 80, 80)
+        assert all(s["pwm"] == (88, 0, 80, 28) for s in t4.samples[10:14])
+    else:
+        assert all(s["pwm"] == (80, 0, 95, 20) for s in t4.samples[9:14])
     assert t4.inject(3, [0x04, 0, 40, 0, 0, 3, 0, 0], "tail RT=40 30ms") == SENTINEL
     t4.tick(7)
-    assert all(s["pwm"] == (0, 0, 0, 40) for s in t4.samples[14:17])
+    if curved:
+        assert all(s["pwm"] == (0, 0, 0, 36) for s in t4.samples[14:17])
+    else:
+        assert all(s["pwm"] == (0, 0, 0, 40) for s in t4.samples[14:17])
     assert t4.samples[17]["pwm"] == (0, 0, 0, 0)
     writes_t4 = sum(len(s["writes"]) for s in t4.samples)
     assert writes_t4 < len(t4.samples) * 4, "PWM dedup cache did not suppress redundant writes"

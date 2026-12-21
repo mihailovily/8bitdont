@@ -110,6 +110,9 @@ ad_ep2_rumble_hook:
     bne   a3, a5, 2f
     li    a5, 7
     bltu  a1, a5, 2f
+    li    a5, 9
+    bleu  a1, a5, 3f
+    mv    a1, a5
 3:
     li    a3, 2
     andi  a1, a1, 255

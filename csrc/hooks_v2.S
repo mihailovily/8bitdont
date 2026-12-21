@@ -85,11 +85,7 @@ v2_tmos_hook:
     lui   a0, 0x2
     and   a0, a0, a1
     beqz  a0, 1f
-    lui   t0, %hi(0x200003F2)
-    jalr  ra, %lo(0x200003F2)(t0)
-    lui   a0, 0x2
-    xor   a0, s0, a0
-    j     stock_tmos_epilogue
+    j     stock_soft_reset
 1:
     lui   a0, 0x4
     and   a0, a0, a1
@@ -97,3 +93,8 @@ v2_tmos_hook:
     j     stock_tmos_boot
 2:
     j     stock_tmos_epilogue
+
+.section .hook_rcurve, "ax", @progbits
+.globl hook_rcurve_entry
+hook_rcurve_entry:
+    j     stock_rumble_curve

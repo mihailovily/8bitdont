@@ -2,7 +2,6 @@
 #include "config_v1.h"
 
 extern void stock_led_gpio(uint32_t mask, uint32_t on);
-extern void stock_led_blink(uint32_t mask, uint32_t count, uint32_t duty, uint32_t period);
 extern void stock_load_bd_addr(uint8_t *dst);
 extern uint8_t stock_df_read(uint32_t off, void *buf, uint32_t len, uint32_t flag);
 extern uint8_t stock_df_erase(uint32_t off, uint32_t len, uint32_t flag);
@@ -21,7 +20,7 @@ typedef uint16_t (*crc16_fn_t)(const void *, uint32_t);
 typedef void (*void_fn_t)(void);
 
 #define CALL_CRC16(buf, len) (((crc16_fn_t)0x20000D1Au)((buf), (len)))
-#define CALL_SYS_RESET()     (((void_fn_t)0x200003F2u)())
+#define CALL_SYS_RESET()     (((void_fn_t)0x000139D8u)())
 
 #define RAM_BD_ADDR     ((volatile uint8_t *)0x200097C0u)
 #define RAM_TMOS_TASK   ((volatile uint8_t *)0x200097C7u)
@@ -95,7 +94,7 @@ const uint8_t hid_report_map_0b22[229] = {
 };
 
 __attribute__((section(".tail_rodata")))
-static const uint8_t pnp_0b13[7] = { 0x02, 0x5E, 0x04, 0x13, 0x0B, 0x09, 0x05 };
+static const uint8_t pnp_0b13[7] = { 0x02, 0x5E, 0x04, 0x13, 0x0B, 0x17, 0x05 };
 
 __attribute__((section(".tail_rodata")))
 static const uint8_t pnp_0b22[7] = { 0x02, 0x5E, 0x04, 0x22, 0x0B, 0x13, 0x05 };
@@ -199,15 +198,15 @@ void v2_boot_init(void) {
     } else {
         cfg_set_defaults(&g_v2.cfg);
     }
+    sync_paddles_to_ram();
 
     uint8_t prof = g_v2.cfg.ble_profile;
     g_v2.active_profile = prof;
+    if (!(g_v2.cfg.flags & CFG_FLAG_SAME_BDADDR)) {
+        RAM_BD_ADDR[0] = (uint8_t)((RAM_BD_ADDR[0] & 0x3Fu) | (uint8_t)(prof << 6));
+    }
     if (prof == PROFILE_DINPUT) {
         return;
-    }
-
-    if (!(g_v2.cfg.flags & CFG_FLAG_SAME_BDADDR)) {
-        RAM_BD_ADDR[0] = (uint8_t)(RAM_BD_ADDR[0] + prof);
     }
 
     *RAM_OUT_REF = 0x03u;
@@ -232,7 +231,6 @@ void v2_boot_init(void) {
 
 __attribute__((section(".tail_text"), used))
 void v2_hidemu_name_hook(uint32_t param, uint32_t len, const void *val) {
-    sync_paddles_to_ram();
     if (g_v2.active_profile == PROFILE_DINPUT) {
         stock_ggs_set_param(param, len, val);
     } else {
@@ -241,9 +239,7 @@ void v2_hidemu_name_hook(uint32_t param, uint32_t len, const void *val) {
         stock_ggs_set_param(0u, 24u, xbox_scan_rsp + 2u);
     }
 
-    if (g_v2.cfg.led_mode == LED_PROFILE_BLINK) {
-        stock_led_blink(1u, (uint32_t)g_v2.active_profile + 1u, 50u, 200u);
-    } else if (g_v2.cfg.led_mode == LED_OFF) {
+    if (g_v2.cfg.led_mode == LED_OFF) {
         stock_led_gpio(7u, 0u);
     }
 }

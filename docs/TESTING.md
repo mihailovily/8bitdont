@@ -24,7 +24,7 @@ The repository root contains the single `flash.html` WebHID flasher and ConfigV1
 python -m http.server 8000
 ```
 
-Then open <http://localhost:8000/flash.html>. Stop the local server with `Ctrl+C` when finished. It supports direct USB `if1` (`2DC8:2066`), wireless 2.4G tunnel (`2DC8:2069`, with `0x50` BOOT disabled), and local adapter mode (including Adapter v2 `XInput`/`045E:0B22` switching). Browser support and physical-device behavior still belong to the hardware validation track.
+Then open [http://localhost:8000/flash.html](http://localhost:8000/flash.html). Stop the local server with `Ctrl+C` when finished. It supports direct USB `if1` (`2DC8:2066`), wireless 2.4G tunnel (`2DC8:2069`, with `0x50` BOOT disabled), and local adapter mode (including Adapter v2 `XInput`/`045E:0B22` switching). Browser support and physical-device behavior still belong to the hardware validation track.
 
 ## 2. Automated test suites
 
@@ -46,14 +46,14 @@ python tests/test_patch_sim.py --csv rumble.csv
 
 All six suites pass in the current development environment (`verify.py` runs `tests/test_flash_html.mjs` automatically when `node` is on `PATH`). Their meaning is scoped below.
 
-| Suite | What it establishes | What it does not establish |
-| --- | --- | --- |
-| `test_patch_sim.py` | v1 Report Maps, input fields, paddle/share behavior, rumble timelines, selected RV32/WCH instructions, C.JALR same-register behavior | Real BLE enumeration, host drivers, interrupts, or hardware timing |
-| `test_v2_sim.py` | MultiV2 boot paths, profile identity, RAM-assembled `0B13` Report Map, ConfigV1 persistence, `flags` `0..0x0F` & non-mutating `0xA1`, `v2_paddle_remap` bit-clear (`0x200036FC`), `HOOK_RF_RMB` (`0x00014D6C`) 4-ch RF rumble, aligned DataFlash mock checks, USB commands, selected DataFlash errors, ABI preservation, stock DInput differential parity | Real flash endurance, concurrent IRQs, bootloader acceptance, or physical recovery |
-| `test_flasher.py` | Full/incremental mock flashing, post-write CRC failure, unsafe range/overlap rejection, wrong-address ACK rejection, bounded permanent-BUSY behavior, `parse_hid_report_caps` (`rid == 0`), `parse_dat` trailing header check, Linux `usage_page=0` interface filtering (incl. `045E:0B22`), device selection, open retries, tracing, `--no-verify` | The actual CH585 bootloader implementation or USB disconnect behavior |
-| `test_config_proto.py` | Python ConfigV1 ↔ emulated firmware integration, strict `validate()`/`from_dict()` key & `flags` guards, JSON round-trip, reboot, DataFlash/flash reads, stock-size `0xAE` dumper, simulated 2.4G tunnel (`route=0x80 -> 0x00`), short-response and invalid-kind rejection | Physical HID framing, RF tunnel latency/disconnects, or a real dump's correctness |
-| `test_adapter_sim.py` | Adapter stock-size `0xAE` dumper (`176 640 B`), Adapter v2 switchable `XInput`/`045E:0B22` (EP0 descriptors/STALL, EP1 validator, EP2 OUT rumble, `AdConfigV1` persistence & `0xA3` reset, `0xA4` TMOS task), cross-firmware E2E GP↔AD paddle suppression & 4-ch RF rumble, ABI preservation, and `kind=2` rejection | Real adapter bootloader recovery, `stock_rf_enqueue` max payload, `045E:0B22` USB enumeration, or CH585 DataFlash driver alignment rules on silicon |
-| `test_flash_html.mjs` | `flash.html` JS logic loaded directly via Node `vm`: CRC-16/MODBUS, `ConfigV1` binary/Python parity & strict validation (unknown keys, `flags`, `null`), `AdConfigV1` (`buildAdConfig`/`parseAdConfig`/`isAdapterV2Info`), `isDumperInfo`, `Star` bit & hex-grid reuse, `detectHidReports`, `hidExchange`, `hidReadMemory` (chunking/errors/abort), and 2.4G `route=0x80` / BOOT-disable guards | Real browser WebHID permissions, USB disconnects, or visual layout rendering |
+| Suite                    | What it establishes                                                                                                                                                                                                                                                                                                                                                                                                           | What it does not establish                                                                                                                              |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test_patch_sim.py`    | v1 Report Maps, input fields, paddle/share behavior, rumble timelines, selected RV32/WCH instructions, C.JALR same-register behavior                                                                                                                                                                                                                                                                                          | Real BLE enumeration, host drivers, interrupts, or hardware timing                                                                                      |
+| `test_v2_sim.py`       | MultiV2 boot paths, profile identity, RAM-assembled `0B13` Report Map, ConfigV1 persistence, `flags` `0..0x0F` & non-mutating `0xA1`, `v2_paddle_remap` bit-clear (`0x200036FC`), `HOOK_RF_RMB` (`0x00014D6C`) 4-ch RF rumble, aligned DataFlash mock checks, USB commands, selected DataFlash errors, ABI preservation, stock DInput differential parity                                                     | Real flash endurance, concurrent IRQs, bootloader acceptance, or physical recovery                                                                      |
+| `test_flasher.py`      | Full/incremental mock flashing, post-write CRC failure, unsafe range/overlap rejection, wrong-address ACK rejection, bounded permanent-BUSY behavior, `parse_hid_report_caps` (`rid == 0`), `parse_dat` trailing header check, Linux `usage_page=0` interface filtering (incl. `045E:0B22`), device selection, open retries, tracing, `--no-verify`                                                               | The actual CH585 bootloader implementation or USB disconnect behavior                                                                                   |
+| `test_config_proto.py` | Python ConfigV1 ↔ emulated firmware integration, strict `validate()`/`from_dict()` key & `flags` guards, JSON round-trip, reboot, DataFlash/flash reads, stock-size `0xAE` dumper, simulated 2.4G tunnel (`route=0x80 -> 0x00`), short-response and invalid-kind rejection                                                                                                                                         | Physical HID framing, RF tunnel latency/disconnects, or a real dump's correctness                                                                       |
+| `test_adapter_sim.py`  | Adapter stock-size `0xAE` dumper (`176 640 B`), Adapter v2 switchable `XInput`/`045E:0B22` (EP0 descriptors/STALL, EP1 validator, EP2 OUT rumble, `AdConfigV1` persistence & `0xA3` reset, `0xA4` TMOS task), cross-firmware E2E GP↔AD paddle suppression & 4-ch RF rumble, ABI preservation, and `kind=2` rejection                                                                                         | Real adapter bootloader recovery, `stock_rf_enqueue` max payload, `045E:0B22` USB enumeration, or CH585 DataFlash driver alignment rules on silicon |
+| `test_flash_html.mjs`  | `flash.html` JS logic loaded directly via Node `vm`: CRC-16/MODBUS, `ConfigV1` binary/Python parity & strict validation (unknown keys, `flags`, `null`), `AdConfigV1` (`buildAdConfig`/`parseAdConfig`/`isAdapterV2Info`), `isDumperInfo`, `Star` bit & hex-grid reuse, `detectHidReports`, `hidExchange`, `hidReadMemory` (chunking/errors/abort), and 2.4G `route=0x80` / BOOT-disable guards | Real browser WebHID permissions, USB disconnects, or visual layout rendering                                                                            |
 
 ### Important oracle rules
 
@@ -172,17 +172,17 @@ Do not test an extended image first. The risk order is stock rollback → stock-
 
 Record each result separately by profile and host OS.
 
-| Area | Required checks |
-| --- | --- |
-| DInput | All 16 D-pad nibbles where physically representable, simultaneous directions, all face/menu/stick buttons, triggers, stock vibration behavior |
-| `0B13` | 16-byte input, 16-bit axes, 10-bit triggers, Share, Xbox rumble, no Elite paddle fields |
-| `0B22` | 19-byte input, independent P1–P4, profile byte, four rumble channels, hardware-remap suppression |
-| Configuration | JSON export/import, invalid config rejection, persistence across reboot, defaults reset, page CRC and stock bytes preserved |
-| Hotkeys | Correct target profile, required hold duration, no reset on DataFlash failure, no accidental repeated reset |
-| Identity | Name, PnP ID, Report Map, BD_ADDR policy, no stale host pairing effects |
-| Rumble | Motor enable mask, zero strength, duration/delay/loop boundaries, merge mode, off mode, gain 0/50/100%, stop behavior |
-| Service | DataFlash dump, bootloader dump, short/error responses, disconnect handling |
-| Regression | Wired USB and 2.4G operation, stock factory paths needed by the user, charging/power behavior |
+| Area          | Required checks                                                                                                                               |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| DInput        | All 16 D-pad nibbles where physically representable, simultaneous directions, all face/menu/stick buttons, triggers, stock vibration behavior |
+| `0B13`      | 16-byte input, 16-bit axes, 10-bit triggers, Share, Xbox rumble, no Elite paddle fields                                                       |
+| `0B22`      | 19-byte input, independent P1–P4, profile byte, four rumble channels, hardware-remap suppression                                             |
+| Configuration | JSON export/import, invalid config rejection, persistence across reboot, defaults reset, page CRC and stock bytes preserved                   |
+| Hotkeys       | Correct target profile, required hold duration, no reset on DataFlash failure, no accidental repeated reset                                   |
+| Identity      | Name, PnP ID, Report Map, BD_ADDR policy, no stale host pairing effects                                                                       |
+| Rumble        | Motor enable mask, zero strength, duration/delay/loop boundaries, merge mode, off mode, gain 0/50/100%, stop behavior                         |
+| Service       | DataFlash dump, bootloader dump, short/error responses, disconnect handling                                                                   |
+| Regression    | Wired USB and 2.4G operation, stock factory paths needed by the user, charging/power behavior                                                 |
 
 Host targets are Windows, Linux, iOS, and macOS **as available**. An untested OS must remain marked `NOT TESTED`, not assumed compatible.
 

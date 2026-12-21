@@ -381,13 +381,15 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert rpt[17:20] == b"\x00\x00\x01"  # only P1 (R4), P2 (PR) suppressed!
 
     # Cross-firmware E2E: Adapter v2 EP2 OUT [0x03, ...] -> RF ch 2 -> MultiV2 HOOK_RF_RMB -> 4-ch PWM
-    usb_rumble = bytes([0x03, 0x0F, 30, 40, 80, 90, 5, 0, 0])
+    usb_rumble = bytes([0x03, 0x0F, 30, 40, 80, 90, 10, 0, 0])
     hit, ch, rf_payload = env.ep2_out(usb_rumble)
     assert hit == 0x20000D44 and ch == 2 and rf_payload == usb_rumble
+    hit32, ch32, rf32 = env.ep2_out(usb_rumble.ljust(32, b"\x00"))
+    assert hit32 == 0x20000D44 and ch32 == 2 and rf32 == usb_rumble
     assert env.ep2_out(bytes([0x00, 0x08, 0, 100, 100, 0, 0, 0]))[0] == SENTINEL
 
     gp_env.sim.w8(0x20009B2D, 1)
-    gp_env.sim.write_bytes(0x200097D0, b"\x00\x00\x00\x00")
+    gp_env.sim.write_bytes(0x200097D0, b"\x00" * 8)
     rf_buf = 0x20010540
     gp_env.sim.write_bytes(rf_buf, rf_payload)
     gp_env.sim.x = [0] * 32
@@ -396,16 +398,20 @@ def run_v2_tests(orig_ad_bin: bytes):
     gp_env.sim.x[10], gp_env.sim.x[11] = rf_buf, len(rf_payload)
     assert gp_env.sim.run_until(0x00014D6C, {0x00014D76, 0x00014DCE}, max_steps=20_000) == 0x00014DCE
     pwm = [0, 0, 0, 0]
-    gp_env.sim.x = [0] * 32
-    gp_env.sim.x[1], gp_env.sim.x[2], gp_env.sim.x[3] = SENTINEL, SP_INIT, 0x20009F58
-    pc = 0x000151A4
-    for _ in range(16):
-        hit = gp_env.sim.run_until(pc, {SENTINEL, 0x200051A8})
-        if hit == SENTINEL:
-            break
-        pwm[gp_env.sim.x[10]] = gp_env.sim.x[11]
-        pc = gp_env.sim.x[1]
-    assert tuple(pwm) == (80, 90, 30, 40), f"E2E 2.4G 4-ch PWM mismatch: {pwm}"
+    ticks = []
+    for _ in range(7):
+        gp_env.sim.x = [0] * 32
+        gp_env.sim.x[1], gp_env.sim.x[2], gp_env.sim.x[3] = SENTINEL, SP_INIT, 0x20009F58
+        pc = 0x000151A4
+        for _ in range(16):
+            hit = gp_env.sim.run_until(pc, {SENTINEL, 0x200051A8})
+            if hit == SENTINEL:
+                break
+            pwm[gp_env.sim.x[10]] = gp_env.sim.x[11]
+            pc = gp_env.sim.x[1]
+        ticks.append(tuple(pwm))
+    assert ticks[0] == (100, 100, 80, 80), f"E2E 2.4G kick PWM mismatch: {ticks[0]}"
+    assert ticks[6] == (88, 94, 32, 36), f"E2E 2.4G curved PWM mismatch: {ticks[6]}"
 
     # Preserve RAM config on DataFlash write failure (erase runs before write on single page 0)
     env.df_write_ret = 1

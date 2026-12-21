@@ -3,6 +3,7 @@ _ref/
 *.pyc
 .pytest_cache/
 firmware/
+backups/
 *.dat
 *.bin
 *.elf

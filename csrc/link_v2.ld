@@ -8,6 +8,7 @@ MEMORY {
   HOOK_RUMBLE (rx)  : ORIGIN = 0x000126FC, LENGTH = 44
   HOOK_USB    (rx)  : ORIGIN = 0x00014590, LENGTH = 18
   HOOK_RF_RMB (rx)  : ORIGIN = 0x00014D6C, LENGTH = 10
+  HOOK_RCURVE (rx)  : ORIGIN = 0x0001514E, LENGTH = 4
   TAIL        (rx)  : ORIGIN = 0x0003922C, LENGTH = 3536
   RAM_STATE   (rwx) : ORIGIN = 0x20003A3C, LENGTH = 40
   HOOK_PAD    (rwx) : ORIGIN = 0x200036FC, LENGTH = 4
@@ -21,6 +22,7 @@ PROVIDE(stock_led_blink         = 0x00010514);
 PROVIDE(stock_rumble_fallback   = 0x00012728);
 PROVIDE(stock_rumble_epilogue   = 0x0001276E);
 PROVIDE(stock_load_bd_addr      = 0x00013864);
+PROVIDE(stock_soft_reset        = 0x000139D8);
 PROVIDE(stock_tmos_epilogue     = 0x00013AE2);
 PROVIDE(stock_tmos_boot         = 0x00013C1C);
 PROVIDE(stock_df_read           = 0x000141C6);
@@ -30,6 +32,7 @@ PROVIDE(stock_send_vendor_rsp   = 0x000144B8);
 PROVIDE(stock_usb_epilogue      = 0x00014562);
 PROVIDE(stock_rf_rumble_xinput   = 0x00014D76);
 PROVIDE(stock_rf_rumble_epilogue = 0x00014DCE);
+PROVIDE(stock_rumble_curve      = 0x00014FEC);
 PROVIDE(stock_stop_rumble       = 0x0001517E);
 PROVIDE(stock_set_rumble_4ch    = 0x0001531C);
 PROVIDE(stock_tmos_start_task   = 0x00015BAC);
@@ -57,6 +60,8 @@ SECTIONS {
   } > HOOK_USB
 
   .hook_rf_rumble : { KEEP(*(.hook_rf_rumble)) } > HOOK_RF_RMB
+
+  .hook_rcurve : { KEEP(*(.hook_rcurve)) } > HOOK_RCURVE
 
   .tail_rodata : ALIGN(4) {
     KEEP(*(.rmap_0b22))

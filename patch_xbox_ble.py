@@ -352,6 +352,7 @@ def _apply_v2_blob(orig_bin: bytes, cfg: dict):
         ("Hook pad remap (0x03700)", buf[0x03700:0x03704] == bytes.fromhex("1c413705")),
         ("Hook LED gpio (0x0A334)",  buf[0x0A334:0x0A338] == bytes.fromhex("93771500")),
         ("Hook TMOS evt (0x0DC14)",  buf[0x0DC14:0x0DC1C] == bytes.fromhex("11656d8de30505ec")),
+        ("Hook rmb curve (0x0F14E)", buf[0x0F14E:0x0F152] == bytes.fromhex("13878187")),
     ]
     failed = [name for name, ok in v2_checks if not ok]
     if failed:

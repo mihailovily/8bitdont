@@ -88,7 +88,7 @@ class V2Env:
             0x00010514: self._mock_led_blink,
             0x00010334: self._mock_led_gpio,
             0x000144B8: self._mock_vendor_rsp,
-            0x200003F2: self._mock_sys_reset,
+            0x000139D8: self._mock_sys_reset,
         }
         end_vas = {SENTINEL}
         if stop_va is not None:
@@ -115,7 +115,7 @@ class V2Env:
                     assert self.sim.x[2] == SP_INIT, f"SP mismatch after 0x{start_va:08X}"
                     assert {r: self.sim.x[r] for r in saved_regs} == saved_vals, f"ABI clobber in 0x{start_va:08X}"
                     return hit
-                if hit == 0x200003F2:
+                if hit == 0x000139D8:
                     self.reset_called = True
                     return hit
                 mocks[hit]()
@@ -207,8 +207,9 @@ class V2Env:
             (0x200024AA, 0x200024AC),
             (0x200024CA, 0x200024CC),
             (0x2000251A, 0x2000251C),
+            (0x2000DC1C, 0x2000DC2C),
         ]
-        name_writes = [(SP_INIT - 0x600, SP_INIT), (0x2000DC1C, 0x2000DC2C)]
+        name_writes = [(SP_INIT - 0x600, SP_INIT)]
         self._run(0x00013666, stop_va=0x0001366C, allowed_writes=boot_writes)
         self._run(0x00012A72, args=(0, 19, 0x0003783C), stop_va=0x00012A76, allowed_writes=name_writes)
 
@@ -243,7 +244,7 @@ class V2Env:
             0x00014294: self._mock_df_write,
             0x000144B8: self._mock_vendor_rsp,
             0x00015BAC: self._mock_tmos_start,
-            0x200003F2: self._mock_sys_reset,
+            0x000139D8: self._mock_sys_reset,
         }
         stops = {SENTINEL} | set(mocks)
         self.sim.min_sp = SP_INIT
@@ -256,7 +257,7 @@ class V2Env:
                     assert self.sim.x[2] == SP_INIT + 144, "USB epilogue SP mismatch"
                     assert {r: self.sim.x[r] for r in saved_regs} == saved_vals, "USB ABI clobber"
                     break
-                if hit == 0x200003F2:
+                if hit == 0x000139D8:
                     self.reset_called = True
                     break
                 mocks[hit]()
@@ -283,7 +284,12 @@ def run_all():
 
     # 1. Default boot (empty DataFlash -> defaults to 0B22)
     env.boot()
-    assert env.sim.read_bytes(0x200097C0, 6) == bytes([0x12, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+    assert env.sim.read_bytes(0x200097C0, 6) == bytes([0x90, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+    orig_bd_addr_src = env.bd_addr_src
+    env.bd_addr_src = bytes([0x90, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+    env.boot()
+    assert env.sim.read_bytes(0x200097C0, 6) == bytes([0x90, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+    env.bd_addr_src = orig_bd_addr_src
     assert env.sim.read_bytes(0x20009774, 7) == bytes.fromhex("025e04220b1305")
     assert env.sim.r8(0x200097A0) == 0x03
     rmap_va, rmap_len = env.sim.r32(0x20009584), env.sim.r16(0x200097B0)
@@ -293,7 +299,7 @@ def run_all():
     assert (env.sim.r16(0x200024AA), env.sim.r16(0x200024CA), env.sim.r16(0x2000251A)) == (0x4651, 0x4651, 0x464D)
     assert env.ggs_calls == [(0, b"Xbox Wireless Controller")]
     assert len(env.gap_calls) == 2 and env.gap_calls[1][1][2:] == b"Xbox Wireless Controller"
-    assert env.led_blinks == [(1, 3, 50, 200)]
+    assert not env.led_blinks and not env.led_gpios
 
     p_0b22 = env.call_input(1 << 30, lx=0x1234, ly=0x5678, rx=0x9ABC, ry=0xDEF0, trig_8b=0xFF80)
     assert struct.unpack("<BHHHHHHBHB", p_0b22[:17]) == (1, 0x1234, 0x5678, 0x9ABC, 0xDEF0, 514, 1023, 0, 0, 0)
@@ -302,7 +308,7 @@ def run_all():
     p_0b22_remap = env.call_input(1 << 25)
     assert struct.unpack_from("<H", p_0b22_remap, 14)[0] & 1 and p_0b22_remap[19] == 0
     env.sim.w32(0x2000DC1C, 0)
-    print("[PASS] Boot defaults -> 0B22 (BD_ADDR+2, 229B RMAP, Xbox name, LED 3x, paddles)")
+    print("[PASS] Boot defaults -> 0B22 (BD_ADDR[7:6]=2, 229B RMAP, Xbox name, stock LED, paddles)")
 
     # 2. USB if1: ping 0x77, info 0xA0, read 0xA1, write 0xA2 (0B13 + DZ + INV_LY + SHARE_STAR + merge rumble)
     assert env.send_usb(0x77) == [(0x77, b"")]
@@ -345,7 +351,7 @@ def run_all():
     env.boot()
     assert env.sim.r32(0x2000DC1C) == 0x2000
     assert env.sim.read_bytes(0x200097C0, 6) == env.bd_addr_src
-    assert env.sim.read_bytes(0x20009774, 7) == bytes.fromhex("025e04130b0905")
+    assert env.sim.read_bytes(0x20009774, 7) == bytes.fromhex("025e04130b1705")
     rmap_va, rmap_len = env.sim.r32(0x20009584), env.sim.r16(0x200097B0)
     assert rmap_va == 0x20003808 and rmap_len == 198
     assert parse_hid_report_map(env.sim.read_bytes(rmap_va, rmap_len)) == ({1: 16 * 8}, {3: 64})
@@ -364,9 +370,9 @@ def run_all():
 
     # 4. Rumble merge + gain test (LT=80 -> merged into L=80 -> 50% gain = 40; LT=0)
     env.sim.w8(0x20009B2D, 1)
-    env.sim.write_bytes(0x200097D0, b"\x00\x00\x00\x00")
+    env.sim.write_bytes(0x200097D0, b"\x00" * 8)
     pdata, plen = 0x2000E000, 0x2000E040
-    env.sim.write_bytes(pdata, bytes([0x0C, 80, 60, 0, 0, 5, 0, 0]))
+    env.sim.write_bytes(pdata, bytes([0x0C, 80, 60, 0, 0, 10, 0, 0]))
     env.sim.w16(plen, 8)
     env.sim.w32(SP_INIT + 44, SENTINEL)
     env.sim.x = [0] * 32
@@ -383,17 +389,21 @@ def run_all():
     assert {reg: env.sim.x[reg] for reg in saved_regs} == saved_values
 
     pwm = [0, 0, 0, 0]
-    env.sim.x = [0] * 32
-    env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
-    pc = 0x000151A4
-    for _ in range(16):
-        hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
-        if hit == SENTINEL:
-            break
-        pwm[env.sim.x[10]] = env.sim.x[11]
-        pc = env.sim.x[1]
-    assert tuple(pwm) == (40, 60, 0, 0), f"Unexpected PWM: {pwm}"
-    print("[PASS] Rumble MERGE_GRIP + 50% L-gain (PWM L=40, R=60, LT=0, RT=0)")
+    ticks = []
+    for _ in range(7):
+        env.sim.x = [0] * 32
+        env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
+        pc = 0x000151A4
+        for _ in range(16):
+            hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
+            if hit == SENTINEL:
+                break
+            pwm[env.sim.x[10]] = env.sim.x[11]
+            pc = env.sim.x[1]
+        ticks.append(tuple(pwm))
+    assert ticks[0] == (100, 100, 0, 0), f"Unexpected kick PWM: {ticks[0]}"
+    assert ticks[6] == (64, 76, 0, 0), f"Unexpected curved PWM: {ticks[6]}"
+    print("[PASS] Rumble MERGE_GRIP + 50% L-gain (kick 100/100, curved L=64, R=76, LT=0, RT=0)")
 
     # 5. Profile 0 (DInput) 1:1 parity + stock GAP name + BLE rumble
     cfg_di = env.pack_cfg(profile=0, led_mode=1, paddles=(0x2000, 0, 0, 0))
@@ -434,7 +444,7 @@ def run_all():
     for rva in remap_map:
         env.sim.w32(rva, 0)
     env.sim.w8(0x20009B2D, 1)
-    env.sim.write_bytes(0x200097D0, b"\x00\x00\x00\x00")
+    env.sim.write_bytes(0x200097D0, b"\x00" * 8)
     env.sim.write_bytes(pdata, bytes([255, 128, 0, 0]))
     env.sim.w16(plen, 4)
     env.sim.w32(SP_INIT + 44, SENTINEL)
@@ -444,16 +454,20 @@ def run_all():
     assert env.sim.run_until(0x000126FC, {SENTINEL}) == SENTINEL
 
     pwm = [0, 0, 0, 0]
-    env.sim.x = [0] * 32
-    env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
-    pc = 0x000151A4
-    for _ in range(16):
-        hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
-        if hit == SENTINEL:
-            break
-        pwm[env.sim.x[10]] = env.sim.x[11]
-        pc = env.sim.x[1]
-    assert tuple(pwm) == (100, 50, 0, 0), f"Unexpected DInput PWM: {pwm}"
+    ticks = []
+    for _ in range(7):
+        env.sim.x = [0] * 32
+        env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
+        pc = 0x000151A4
+        for _ in range(16):
+            hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
+            if hit == SENTINEL:
+                break
+            pwm[env.sim.x[10]] = env.sim.x[11]
+            pc = env.sim.x[1]
+        ticks.append(tuple(pwm))
+    assert ticks[0] == (100, 100, 0, 0), f"Unexpected DInput kick PWM: {ticks[0]}"
+    assert ticks[6] == (100, 70, 0, 0), f"Unexpected DInput curved PWM: {ticks[6]}"
     print("[PASS] Profile 0 DInput (stock PnP/RMAP/name + 1:1 report parity)")
 
     # 6. Hotkey profile switch (LB+RB+Menu+B -> 0B13 after 120 ticks)
@@ -496,10 +510,10 @@ def run_all():
     env.reset_called = False
     r_reb = env.send_usb(0xA4)
     assert r_reb == [(0xA4, b"\x00")] and env.tmos_tasks == [(5, 0x2000, 80)]
-    # Fire TMOS event 0x2000 -> SYS_ResetExecute; 0x4000 -> stock BOOT; 0x0000 -> epilogue a0=0
+    # Fire TMOS event 0x2000 -> stock soft_reset (0x000139D8); 0x4000 -> stock BOOT; 0x0000 -> epilogue a0=0
     env.sim.x = [0] * 32
     env.sim.x[2], env.sim.x[3], env.sim.x[8], env.sim.x[11] = SP_INIT, GP_INIT, 0x2000, 0x2000
-    assert env.sim.run_until(0x00013C14, {0x200003F2, 0x00013AE2}) == 0x200003F2
+    assert env.sim.run_until(0x00013C14, {0x000139D8, 0x00013AE2}) == 0x000139D8
     env.sim.x = [0] * 32
     env.sim.x[2], env.sim.x[3], env.sim.x[8], env.sim.x[11] = SP_INIT, GP_INIT, 0x4000, 0x4000
     assert env.sim.run_until(0x00013C14, {0x00013C1C, 0x00013AE2}) == 0x00013C1C
@@ -511,7 +525,7 @@ def run_all():
     # 7b. Edge cases: RUMBLE_OFF, gain=0, DInput rumble guards, INV_RY + 50% DZ, hotkeys, 0xAE bounds
     def inject_rumble_v2(rpt_id: int, payload: bytes):
         env.sim.w8(0x20009B2D, 1)
-        env.sim.write_bytes(0x200097D0, b"\x00\x00\x00\x00")
+        env.sim.write_bytes(0x200097D0, b"\x00" * 8)
         env.sim.write_bytes(pdata, payload)
         env.sim.w16(plen, len(payload))
         env.sim.w32(SP_INIT + 44, SENTINEL)
@@ -633,23 +647,27 @@ def run_all():
     assert env.send_usb(0xA2, cfg_rf) == [(0xA2, b"\x00")]
     env.boot()
     env.sim.w8(0x20009B2D, 1)
-    env.sim.write_bytes(0x200097D0, b"\x00\x00\x00\x00")
+    env.sim.write_bytes(0x200097D0, b"\x00" * 8)
     assert call_rf_rumble_hook(b"") == 0x00014DCE
     assert call_rf_rumble_hook(bytes([0x00, 0x08, 0, 100])) == 0x00014DCE  # len < 5
     assert call_rf_rumble_hook(bytes([0x00, 0x08, 0, 100, 80, 0, 0, 0])) == 0x00014D76
     assert env.sim.x[10] == 0x20010540
-    assert call_rf_rumble_hook(bytes([0x03, 0x0F, 40, 80, 60, 70, 5, 0, 0])) == 0x00014DCE
+    assert call_rf_rumble_hook(bytes([0x03, 0x0F, 40, 80, 60, 70, 10, 0, 0])) == 0x00014DCE
     pwm = [0, 0, 0, 0]
-    env.sim.x = [0] * 32
-    env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
-    pc = 0x000151A4
-    for _ in range(16):
-        hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
-        if hit == SENTINEL:
-            break
-        pwm[env.sim.x[10]] = env.sim.x[11]
-        pc = env.sim.x[1]
-    assert tuple(pwm) == (30, 70, 40, 40), f"Unexpected 2.4G RF 4-ch PWM: {pwm}"
+    ticks = []
+    for _ in range(7):
+        env.sim.x = [0] * 32
+        env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
+        pc = 0x000151A4
+        for _ in range(16):
+            hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
+            if hit == SENTINEL:
+                break
+            pwm[env.sim.x[10]] = env.sim.x[11]
+            pc = env.sim.x[1]
+        ticks.append(tuple(pwm))
+    assert ticks[0] == (100, 100, 80, 80), f"Unexpected 2.4G RF kick PWM: {ticks[0]}"
+    assert ticks[6] == (58, 82, 36, 36), f"Unexpected 2.4G RF curved PWM: {ticks[6]}"
 
     # Permanent LED_OFF hook @ 0x00010334
     for lmode, want_a1 in ((2, 0), (1, 1)):
@@ -667,15 +685,15 @@ def run_all():
     assert env.call_input(0, sticks_8b=0x80807F80)[3] == 0x81
     assert env.call_input(0, sticks_8b=0x80808180)[3] == 0x7F
 
-    # Boot sync_paddles_to_ram clears stale non-zero RAM slots when persisted mask is 0
+    # Boot sync_paddles_to_ram clears stale non-zero RAM slots even without HidEmu_Init
     env.sim.w32(0x2000DC1C, 0x2000)
-    env._run(0x00012A72, args=(0, 19, 0x0003783C), stop_va=0x00012A76)
+    env._run(0x00013666, stop_va=0x0001366C)
     assert env.sim.r32(0x2000DC1C) == 0
 
     print("[PASS] MultiV2 RF ch 2 4-ch rumble hook, v2_paddle_remap bit-clear & flags/0xA1 guards")
 
     # 8. Native 4-ch rumble oscillogram regression on v2 defaults (0B22)
-    run_rumble_oscillograms(RV32Sim(fw), show=show_osc)
+    run_rumble_oscillograms(RV32Sim(fw), show=show_osc, curved=True)
     print("[PASS] All 4 rumble oscillograms passed on v2")
 
     # 9. Flasher simulation with 52-sector (212992 B) v2 .dat

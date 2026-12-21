@@ -531,6 +531,7 @@ def main():
             if info.is_dumper or info.is_adapter_v2:
                 raise RuntimeError(f"Command 'export' requires MultiV2 gamepad firmware (got {info.profile_name})")
             cfg = cli.read_config()
+            args.out.parent.mkdir(parents=True, exist_ok=True)
             cfg.save_json(args.out)
             print(f"Saved ConfigV1 to {args.out}")
         elif args.cmd == "apply":
@@ -562,10 +563,12 @@ def main():
             if not (1 <= args.size <= 0x8000):
                 raise ValueError(f"--size must be in 1..0x8000, got {args.size}")
             data = cli.dump_dataflash(args.size)
+            args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_bytes(data)
             print(f"Dumped {len(data)} B of DataFlash to {args.out}")
         elif args.cmd == "dump-boot":
             data = cli.dump_bootloader()
+            args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_bytes(data)
             print(f"Dumped {len(data)} B of Bootloader to {args.out}")
     finally:
