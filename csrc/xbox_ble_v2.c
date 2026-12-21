@@ -17,14 +17,14 @@ extern uint32_t stock_gaprole_set_param(uint32_t param, uint32_t len, const void
 extern void stock_tmos_start_task(uint32_t task_id, uint32_t event, uint32_t delay);
 
 typedef uint16_t (*crc16_fn_t)(const void *, uint32_t);
-typedef void (*void_fn_t)(void);
 
 #define CALL_CRC16(buf, len) (((crc16_fn_t)0x20000D1Au)((buf), (len)))
-#define CALL_SYS_RESET()     (((void_fn_t)0x000139D8u)())
 
 #define RAM_BD_ADDR     ((volatile uint8_t *)0x200097C0u)
 #define RAM_TMOS_TASK   ((volatile uint8_t *)0x200097C7u)
 #define RAM_PNP_ID      ((volatile uint8_t *)0x20009774u)
+#define RAM_DIS_FW      ((volatile uint8_t *)0x20009470u)
+#define RAM_DIS_MODEL   ((volatile uint8_t *)0x2000985Cu)
 #define RAM_OUT_REF     ((volatile uint8_t *)0x200097A0u)
 #define RAM_RMAP_PTR    ((volatile uint32_t *)0x20009584u)
 #define RAM_RMAP_LEN    ((volatile uint16_t *)0x200097B0u)
@@ -94,10 +94,10 @@ const uint8_t hid_report_map_0b22[229] = {
 };
 
 __attribute__((section(".tail_rodata")))
-static const uint8_t pnp_0b13[7] = { 0x02, 0x5E, 0x04, 0x13, 0x0B, 0x17, 0x05 };
+static const uint8_t pnp_0b22[7] = { 0x02, 0x5E, 0x04, 0x22, 0x0B, 0x13, 0x05 };
 
 __attribute__((section(".tail_rodata")))
-static const uint8_t pnp_0b22[7] = { 0x02, 0x5E, 0x04, 0x22, 0x0B, 0x13, 0x05 };
+static const uint8_t xbox_fw_rev[9] = "5.23.6.0";
 
 __attribute__((section(".tail_rodata")))
 static const uint8_t xbox_adv_data[28] = {
@@ -210,23 +210,26 @@ void v2_boot_init(void) {
     }
 
     *RAM_OUT_REF = 0x03u;
-    if (prof == PROFILE_0B13) {
-        byte_copy(RAM_PNP_ID, pnp_0b13, 7u);
+    uint32_t is_13 = (prof == PROFILE_0B13);
+    byte_copy(RAM_PNP_ID, pnp_0b22, 7u);
+    byte_copy(RAM_DIS_FW, xbox_fw_rev, sizeof(xbox_fw_rev));
+    *(volatile uint32_t *)RAM_DIS_MODEL = is_13 ? 0x34313931u : 0x37393731u;
+    if (is_13) {
+        RAM_PNP_ID[3] = 0x13u;
+        RAM_PNP_ID[5] = 0x23u;
         byte_copy(RAM_RMAP_BUF, hid_report_map_0b22, 134u);
         byte_copy(RAM_RMAP_BUF + 134u, hid_report_map_0b22 + 165u, 64u);
         *RAM_RMAP_PTR = (uint32_t)RAM_RMAP_BUF;
         *RAM_RMAP_LEN = 198u;
-        *HK_LEN_DEDUP1 = encode_c_li_a2(17u);
-        *HK_LEN_DEDUP2 = encode_c_li_a2(17u);
-        *HK_LEN_NOTIFY = encode_c_li_a2(16u);
     } else {
-        byte_copy(RAM_PNP_ID, pnp_0b22, 7u);
         *RAM_RMAP_PTR = (uint32_t)hid_report_map_0b22;
         *RAM_RMAP_LEN = sizeof(hid_report_map_0b22);
-        *HK_LEN_DEDUP1 = encode_c_li_a2(20u);
-        *HK_LEN_DEDUP2 = encode_c_li_a2(20u);
-        *HK_LEN_NOTIFY = encode_c_li_a2(19u);
     }
+    uint32_t nlen = is_13 ? 16u : 19u;
+    uint16_t dlen = encode_c_li_a2(nlen + 1u);
+    *HK_LEN_DEDUP1 = dlen;
+    *HK_LEN_DEDUP2 = dlen;
+    *HK_LEN_NOTIFY = encode_c_li_a2(nlen);
 }
 
 __attribute__((section(".tail_text"), used))
@@ -244,21 +247,47 @@ void v2_hidemu_name_hook(uint32_t param, uint32_t len, const void *val) {
     }
 }
 
-__attribute__((section(".tail_text"), used))
-void v2_switch_profile_reboot(uint8_t prof) {
-    if (prof > PROFILE_0B22 || prof == g_v2.active_profile) {
+__attribute__((section(".tail_text"), noinline))
+static void v2_hotkey_tick(uint32_t btns) {
+    V2State *st = &g_v2;
+    uint8_t ht = st->hotkey_ticks;
+    if (ht == 0xFEu) {
+        if ((btns & 0x3C11u) == 0u) {
+            st->hotkey_ticks = 0xFDu;
+            stock_tmos_start_task(*RAM_TMOS_TASK, 0x2000u, 160u);
+        }
         return;
     }
-    if (prof != g_v2.cfg.ble_profile) {
-        ConfigV1 tmp;
-        byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_v2.cfg, sizeof(ConfigV1));
-        tmp.ble_profile = prof;
-        if (cfg_save(&tmp)) {
-            return;
-        }
-        g_v2.cfg.ble_profile = prof;
+    if (ht == 0xFDu) {
+        return;
     }
-    CALL_SYS_RESET();
+    uint32_t hb = btns & 0x4623FFFFu;
+    uint8_t tgt = 0xFFu;
+    if (hb == 0x2C01u) tgt = PROFILE_DINPUT;
+    else if (hb == 0x1C01u) tgt = PROFILE_0B13;
+    else if (hb == 0x0C11u) tgt = PROFILE_0B22;
+    if (tgt == 0xFFu || tgt == st->active_profile) {
+        st->hotkey_ticks = 0u;
+        return;
+    }
+    if (st->hotkey_target != tgt) {
+        st->hotkey_target = tgt;
+        st->hotkey_ticks = 1u;
+        return;
+    }
+    if (ht != 0xFFu && ++st->hotkey_ticks >= 120u) {
+        if (tgt != st->cfg.ble_profile) {
+            ConfigV1 tmp;
+            byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&st->cfg, sizeof(ConfigV1));
+            tmp.ble_profile = tgt;
+            if (cfg_save(&tmp)) {
+                st->hotkey_ticks = 0xFFu;
+                return;
+            }
+            st->cfg.ble_profile = tgt;
+        }
+        st->hotkey_ticks = 0xFEu;
+    }
 }
 
 __attribute__((section(".tail_text"), used))
@@ -533,24 +562,7 @@ static uint32_t apply_trig_dz(uint32_t v, uint8_t dz_pct) {
 
 __attribute__((section(".tail_text"), aligned(2), used))
 void build_input_report_v2(uint32_t btns, uint32_t sticks_8b, uint32_t trig_8b) {
-    uint32_t hb = btns & 0x4623FFFFu;
-    uint8_t tgt = 0xFFu;
-    if (hb == 0x2C01u) tgt = PROFILE_DINPUT;
-    else if (hb == 0x1C01u) tgt = PROFILE_0B13;
-    else if (hb == 0x0C11u) tgt = PROFILE_0B22;
-    if (tgt != 0xFFu && tgt != g_v2.active_profile) {
-        if (g_v2.hotkey_target == tgt) {
-            if (g_v2.hotkey_ticks != 0xFFu && ++g_v2.hotkey_ticks >= 120u) {
-                g_v2.hotkey_ticks = 0xFFu;
-                v2_switch_profile_reboot(tgt);
-            }
-        } else {
-            g_v2.hotkey_target = tgt;
-            g_v2.hotkey_ticks = 1u;
-        }
-    } else {
-        g_v2.hotkey_ticks = 0u;
-    }
+    v2_hotkey_tick(btns);
 
     const volatile uint32_t *remap = RAM_REMAP_BASE;
     uint32_t stock_btns = btns;

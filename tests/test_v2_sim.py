@@ -88,6 +88,7 @@ class V2Env:
             0x00010514: self._mock_led_blink,
             0x00010334: self._mock_led_gpio,
             0x000144B8: self._mock_vendor_rsp,
+            0x00015BAC: self._mock_tmos_start,
             0x000139D8: self._mock_sys_reset,
         }
         end_vas = {SENTINEL}
@@ -201,6 +202,8 @@ class V2Env:
             (0x20003808, 0x200038CE),
             (0x200097C0, 0x200097C6),
             (0x20009774, 0x2000977B),
+            (0x20009470, 0x20009479),
+            (0x2000985C, 0x20009860),
             (0x200097A0, 0x200097A1),
             (0x20009584, 0x20009588),
             (0x200097B0, 0x200097B2),
@@ -291,6 +294,8 @@ def run_all():
     assert env.sim.read_bytes(0x200097C0, 6) == bytes([0x90, 0x22, 0x33, 0xD8, 0x17, 0xE4])
     env.bd_addr_src = orig_bd_addr_src
     assert env.sim.read_bytes(0x20009774, 7) == bytes.fromhex("025e04220b1305")
+    assert env.sim.read_bytes(0x20009470, 9) == b"5.23.6.0\x00"
+    assert env.sim.read_bytes(0x2000985C, 4) == b"1797"
     assert env.sim.r8(0x200097A0) == 0x03
     rmap_va, rmap_len = env.sim.r32(0x20009584), env.sim.r16(0x200097B0)
     assert rmap_len == 229
@@ -351,7 +356,9 @@ def run_all():
     env.boot()
     assert env.sim.r32(0x2000DC1C) == 0x2000
     assert env.sim.read_bytes(0x200097C0, 6) == env.bd_addr_src
-    assert env.sim.read_bytes(0x20009774, 7) == bytes.fromhex("025e04130b1705")
+    assert env.sim.read_bytes(0x20009774, 7) == bytes.fromhex("025e04130b2305")
+    assert env.sim.read_bytes(0x20009470, 9) == b"5.23.6.0\x00"
+    assert env.sim.read_bytes(0x2000985C, 4) == b"1914"
     rmap_va, rmap_len = env.sim.r32(0x20009584), env.sim.r16(0x200097B0)
     assert rmap_va == 0x20003808 and rmap_len == 198
     assert parse_hid_report_map(env.sim.read_bytes(rmap_va, rmap_len)) == ({1: 16 * 8}, {3: 64})
@@ -408,8 +415,12 @@ def run_all():
     # 5. Profile 0 (DInput) 1:1 parity + stock GAP name + BLE rumble
     cfg_di = env.pack_cfg(profile=0, led_mode=1, paddles=(0x2000, 0, 0, 0))
     assert env.send_usb(0xA2, cfg_di) == [(0xA2, b"\x00")]
+    env.sim.write_bytes(0x20009470, b"1.0.1\x00")
+    env.sim.write_bytes(0x2000985C, b"85HF")
     env.boot()
     assert env.sim.read_bytes(0x20009774, 7) == bytes([0x01, 0xC8, 0x2D, 0x67, 0x20, 0x10, 0x01])
+    assert env.sim.read_bytes(0x20009470, 6) == b"1.0.1\x00"
+    assert env.sim.read_bytes(0x2000985C, 4) == b"85HF"
     assert env.sim.r32(0x20009584) == 0x00037850 and env.sim.r16(0x200097B0) == 127
     assert env.ggs_calls == [(0, b"8BitDo Ultimate 3C+")] and not env.gap_calls
     assert not env.led_blinks and not env.led_gpios
@@ -470,13 +481,14 @@ def run_all():
     assert ticks[6] == (100, 70, 0, 0), f"Unexpected DInput curved PWM: {ticks[6]}"
     print("[PASS] Profile 0 DInput (stock PnP/RMAP/name + 1:1 report parity)")
 
-    # 6. Hotkey profile switch (LB+RB+Menu+B -> 0B13 after 120 ticks)
+    # 6. Hotkey profile switch (LB+RB+Menu+B -> saves 0B13, waits for release, then schedules TMOS evt 0x2000)
+    env.tmos_tasks.clear()
     env.df_read_ret = 1
     for _ in range(119):
         env.call_input(0x0C01 | 0x1000)
-        assert not env.reset_called
+        assert not env.reset_called and not env.tmos_tasks
     env.call_input(0x0C01 | 0x1000)
-    assert not env.reset_called and env.dataflash[32 + 4] == 0
+    assert not env.reset_called and not env.tmos_tasks and env.dataflash[32 + 4] == 0
     assert env.sim.r8(0x20003A3C + 37) == 0xFF  # latched until release
     env.call_input(0x0C01 | 0x1000)
     assert env.sim.r8(0x20003A3C + 37) == 0xFF  # no retry while held
@@ -485,11 +497,18 @@ def run_all():
     env.df_read_ret = 0
     for _ in range(119):
         env.call_input(0x0C01 | 0x1000)
-        assert not env.reset_called
+        assert not env.reset_called and not env.tmos_tasks
     env.call_input(0x0C01 | 0x1000)
-    assert env.reset_called
     assert env.dataflash[32 + 4] == 1
-    print("[PASS] Hotkey LB+RB+Menu+B -> saves 0B13 & calls SYS_ResetExecute")
+    assert env.sim.r8(0x20003A3C + 37) == 0xFE and not env.tmos_tasks and not env.reset_called
+    env.call_input(0x0C00)  # still holding LB+RB -> must NOT reboot yet
+    assert env.sim.r8(0x20003A3C + 37) == 0xFE and not env.tmos_tasks
+    env.call_input(0)       # all hotkey buttons released -> schedule TMOS soft reset
+    assert env.sim.r8(0x20003A3C + 37) == 0xFD and env.tmos_tasks == [(5, 0x2000, 160)]
+    env.call_input(0)       # must not re-schedule
+    assert env.tmos_tasks == [(5, 0x2000, 160)]
+    env.sim.w8(0x20003A3C + 37, 0)
+    print("[PASS] Hotkey LB+RB+Menu+B -> saves 0B13, waits for release, schedules TMOS evt 0x2000")
 
     # 7. USB 0xAE memory dump (Flash & DataFlash) + 0xA3 factory reset + 0xA4 reboot
     r_flash = env.send_usb(0xAE, struct.pack("<IBB", 0x0003783C, 19, 0))
