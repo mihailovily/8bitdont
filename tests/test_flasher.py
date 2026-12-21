@@ -35,7 +35,7 @@ from core.flasher import (
 class MockBootloaderTransport(HidTransport):
     def __init__(self, initial_flash: dict[int, bytes] | None = None, busy_polls: int = 2):
         super().__init__(in_rid=0x02, out_rid=0x81, in_len=64, out_len=64)
-        self.flash = bytearray(b"\xFF" * 0x40000)
+        self.flash = bytearray(b"\xFF" * 0x70000)
         if initial_flash:
             for addr, data in initial_flash.items():
                 self.flash[addr : addr + len(data)] = data

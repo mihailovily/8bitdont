@@ -27,10 +27,10 @@ Target hardware and stock image:
 | Application flash base | `0x00006000` |
 | Stock decrypted payload | `209920` bytes (`0x33400`) |
 | Stock `.dat` size | `209948` bytes: 28-byte header plus payload |
-| MultiV2 decrypted payload | `212992` bytes (`0x34000`, 52 sectors) |
-| MultiV2 `.dat` size | `213020` bytes |
+| MultiV2 decrypted payload | `229376` bytes (`0x38000`, 56 sectors) |
+| MultiV2 `.dat` size | `229404` bytes |
 
-The physical gamepad has completed **Gates A–C** (stock recovery, `dumper`/`bootloader_stock.bin`/`dataflash_stock.bin` dumps, and real bootloader acceptance of the 52-sector `MultiV2` image). Open hardware items are Windows `Problem : 10` (`0xC0110004`), on-device confirmation of the release-before-reboot profile hotkey, iOS `0B13` firmware warning check, and 2.4G adapter bring-up.
+The physical gamepad completed **Gates A–C** on the previous 52-sector build (stock recovery, `dumper`/`bootloader_stock.bin`/`dataflash_stock.bin` dumps, and real bootloader acceptance; bootloader allows up to `0x00070000`, 106 sectors / 424 KB). MultiV2 is now expanded to **56 sectors (`0x38000`)** with fixes for Windows `Problem : 10` (`0x0F:0x97` + `HOOK_GATT`/`HOOK_RPTM`), `HOOK_MFG` (`"Microsoft"`), atomic A/B `PersistV2` (`0x400`/`0x500`), isolated per-profile SNV bond pairs, BT-only white LED profile blink, `HOOK_DISC` streak/timeout guard, `HOOK_BLE_CONN`, and hotkey rumble feedback — pending Gate C hardware re-flash alongside 2.4G adapter bring-up.
 
 ## 2. Repository map
 
@@ -74,26 +74,32 @@ The patcher accepts only the identified gamepad image layout. The flasher indepe
 ```text
 main boot hook
   -> stock BD_ADDR loader
-  -> read and validate ConfigV1, or use defaults
+  -> load PersistV2 from A/B DataFlash (0x400/0x500), migrate legacy p0[32..67], or defaults
   -> synchronize paddle remap slots
-  -> select DInput / 0B13 / 0B22 identity (idempotent BD_ADDR[7:6] = prof)
+  -> select DInput / 0B13 / 0B22 identity (per-profile bd_addr[3][6], bump on re-pair 0x87654321)
   -> spoof DIS 0x2A26 ("5.23.6.0") and 0x2A24 ("1914"/"1797") for Xbox profiles
-  -> patch BLE report lengths and Report Map for Xbox profiles
+  -> patch BLE report lengths and Report Map (233 B 0B22 / 202 B 0B13 in Flash) for Xbox profiles
+
+SNV / GATT init hooks
+  -> HOOK_SNV (0x10954): select isolated SNV pair (DInput 0x7E00/7D00, 0B13 0x7C00/7B00, 0B22 0x7A00/7900)
+  -> HOOK_GATT (0x12B34): register 26 attrs (DInput) or 18 attrs (0B13/0B22; hides 0x2A22/0x2A32/Feature 48)
+  -> HOOK_RPTM (0x12B98): set Feature 48 entry mode=0 for Xbox profiles
 
 HidEmu name hook
   -> preserve stock DInput name, or install Xbox advertising/scan/GAP name
-  -> leave stock LED indication untouched for led_mode 0/1; force off for led_mode 2
+  -> led_mode 2: force off; led_mode 0 in BT mode (*RAM_BOOT_MODE == 1): blink prof+1 & schedule TMOS 0x2000 (tmos_action=1)
 ```
 
 ### Runtime paths
 
 - BLE input reports pass through the replacement input builder.
 - Xbox Output Report `0x03` and stock DInput vibration Report `0x05` pass through the MultiV2 rumble handler and return through the **stock epilogue**; 2.4G RF channel `2` packets pass through `HOOK_RF_RMB` (`0x00014D6C`), routing `[0x03, ...]` 4-channel rumble to `ble_rumble_handler` and `00 08` (`len >= 5`) to the stock XInput path (`0x00014D76`). `HOOK_RCURVE` (`0x0001514E`) redirects the 4-channel rumble output stage to stock's curved `0x00014FEC` (60 ms kick + floor).
-- BLE disconnects pass through `HOOK_DISC` (`0x00012884`): `HCI 0x13` and other reasons return to advertising (`0x000128A6`), while `HCI 0x15` (`POWER_OFF`) still triggers instant power-off (`shdn_rsn = 6` @ `0x0001288C`).
-- Hardware paddle remaps pass through `HOOK_PAD` (`0x200036FC` → `v2_paddle_remap` in `RAM_HELPER`), clearing the raw paddle bit whenever its remap slot is non-zero so 2.4G `rf14` packets do not emit duplicate `remapped button + P1–P4` inputs.
+- BLE disconnects pass through `HOOK_DISC` (`0x00012884`): clears `ble_connected = 0`; `HCI 0x15` (`POWER_OFF`) triggers instant power-off (`shdn_rsn = 6` @ `0x0001288C`), `HCI 0x13` increments `disc_streak` and resumes advertising (`0x000128A6`) ×4 before powering off on the 5th consecutive `0x13`, and all other reasons (including `0x08` Connection Timeout) unconditionally resume advertising without touching `disc_streak`. `HOOK_BLE_CONN` (`0x00012982`) clears `disc_streak = 0`, sets `ble_connected = 1`, and cancels pending `tmos_action = 1`.
+- Pairing completion passes through `HOOK_BOND` (`0x000129CC` → `v2_bond_post_pair`) and `HOOK_BOND_ERASE` (`0x00013956` → `v2_erase_inactive_snv`): saves updated `bd_addr[prof]` into `PersistV2` only when it changed (never touching page 0 when `CFG_FLAG_SAME_BDADDR == 0`), and erases only the inactive SNV page of the active profile. Normal reconnects perform zero DataFlash writes/erases.
+- Hardware paddle remaps pass through `HOOK_PAD` (`0x200036FC` → `v2_paddle_remap` in `RAM_HELPER`), clearing the raw paddle bit whenever its remap slot is non-zero so 2.4G `rf14` packets do not emit duplicate `remapped button + P1–P4` inputs. `build_input_report_v2` iterates `orig_btns` to prevent paddle remap chaining.
 - USB vendor commands `0xA0..0xA4` and `0xAE` provide configuration and memory-read services. The stock 2.4G adapter (`2DC8:2069`) transparently tunnels `route = 0x80` packets over RF channel 3 to the same dispatcher (`0x00014DE6` masks `route &= 0x1F` → `0x0001450A`), enabling wireless config and `0xAE` dumps without patching the adapter.
 - With Adapter v2 (`patch_adapter.py -p v2`, local `route = 0x00`), `AdConfigV1` switches the dongle at boot between stock XInput (`2DC8:2069`) and native USB HID Xbox Elite 2 (`045E:0B22`), converting `rf14` into 20-byte HID reports and forwarding 7+ byte `[0x03, ...]` OUT reports over RF channel `2`.
-- Profile hotkeys (`v2_hotkey_tick`, `Menu + LB + RB + A/B/X` for 120 ticks) save `ConfigV1` to DataFlash, wait in state `0xFE` until all hotkey buttons (`0x3C11`) are released (so the bootloader does not trap held `LB + RB`), and then schedule TMOS event `0x2000` (`160` ticks / `100 ms`) on `*RAM_TMOS_TASK` (`0x200097C7`).
+- Profile hotkeys (`v2_hotkey_tick`, `Menu + LB + RB + A/B/X` for 120 ticks) save `PersistV2` to A/B DataFlash (`0x400`/`0x500`), play tactile rumble feedback (`60, 60, 0, 0, 80, 0, 0` unless `RUMBLE_OFF`), wait in state `0xFE` until all hotkey buttons (`0x3C11`) are released (so the bootloader does not trap held `LB + RB`), and then set `tmos_action = 2` and schedule TMOS event `0x2000` (`160` ticks / `100 ms`) on `*RAM_TMOS_TASK` (`0x200097C7`).
 
 Changing the persisted `ble_profile` does not change the already initialized `active_profile`; a reboot is required to rebuild the BLE identity, name, Report Map, and address. Deadzones, inversion, rumble settings, and paddle slots can affect the running session without reflashing.
 
@@ -104,11 +110,11 @@ Changing the persisted `ble_profile` does not change the already initialized `ac
 | v1 `0b13` | Fixed Xbox Series | Stock size `0x33400` | Compile-time profile | Smaller first hardware experiment |
 | v1 `0b22` | Fixed Xbox Elite 2 | Stock size `0x33400` | Compile-time profile | Smaller fixed-profile alternative |
 | `dumper` | Stock BLE + `0xAE` service | Stock size `0x33400` | `0x77`, `0xA0` (`ver=0, feat=0x80`), `0xAE` | Day-1 bootloader & DataFlash dump without touching BLE |
-| MultiV2 | DInput / `0B13` / `0B22` | Extended `0x34000` | Persistent ConfigV1 plus USB/2.4G commands | Main experimental multi-profile image |
+| MultiV2 | DInput / `0B13` / `0B22` | Extended `0x38000` (56 sectors) | Atomic A/B `PersistV2` + isolated SNV + USB/2.4G | Main multi-profile image |
 | Adapter `dumper` | Stock XInput + `0xAE` service | Stock adapter size `0x2B200` (`176 640 B`) | `0x77`, `0xA0` (`ver=0, feat=0x80`), `0xAE` | Adapter bootloader & DataFlash dump without touching radio/USB |
 | Adapter v2 | Switchable `2DC8:2069` XInput / `045E:0B22` HID | Stock adapter size `0x2B200` (`176 640 B`) | Persistent `AdConfigV1` (`0xA0..0xA4`, `0xAE`) | 2.4G native Elite 2 USB mode + 4-ch RF rumble forwarding |
 
-The extended 52-sector MultiV2 image (`0x34000`) has been **accepted by the physical bootloader**. Furthermore, the dumped real bootloader (`0x25DA`/`0x2646`, `0x20001C0A`) permits erasing/writing the entire CH585 Code Flash `0x00006000..0x00070000` (106 sectors / 424 KB) and checks only `VID:PID` and `CS1` (`img_end`) at startup — providing a verified expansion path for Stage 4.
+The previous 52-sector MultiV2 image (`0x34000`) was **accepted by the physical bootloader**. Furthermore, the dumped real bootloader (`0x25DA`/`0x2646`, `0x20001C0A`) permits erasing/writing the entire CH585 Code Flash `0x00006000..0x00070000` (106 sectors / 424 KB) and checks only `VID:PID` and `CS1` (`img_end`) at startup — enabling the current 56-sector build (`0x38000`, `APP_FLASH_END = 0x70000`).
 
 ## 5. Stock image and checksum model
 
@@ -135,26 +141,30 @@ The linker script is the source of truth: [`csrc/link_v2.ld`](../csrc/link_v2.ld
 | Region | Address / size | Current use |
 | --- | --- | --- |
 | `HOOK_LED` | `0x00010334`, 4 B | 4/4 B (`v2_led_gpio_hook`, forces off when `led_mode == 2`) |
+| `HOOK_SNV` | `0x00010954`, 4 B | 4/4 B (`v2_snv_select_hook`, 3 isolated SNV pairs) |
+| `HOOK_MFG` | `0x000120A2`, 4 B | 4/4 B (`v2_dis_mfg_hook`, `"Microsoft"` 9 B clamped by `s1 = maxLen`) |
 | `HOOK_RUMBLE` | `0x000126FC`, 44 B | 32/44 B |
-| `HOOK_DISC` | `0x00012884`, 8 B | 8/8 B (`HCI 0x13` → advertising `0x128A6`, `0x15` → power-off) |
-| `HOOK_NAME` | `0x00012A72`, 4 B | 4/4 B |
-| `HOOK_BOOT` | `0x00013666`, 6 B | 6/6 B |
-| `HOOK_TMOS` | `0x00013C14`, 8 B | 4/8 B (`v2_tmos_hook`, `evt 0x2000` → `0x000139D8`) |
+| `HOOK_DISC` | `0x00012884`, 8 B | 4/8 B (`v2_disc_hook`: `ble_connected=0`, `0x08` resume, `0x13` ×4→off, `0x15` off) |
+| `HOOK_BLE_CONN` | `0x00012982`, 4 B | 4/4 B (`v2_ble_conn_hook`: `disc_streak=0`, `ble_connected=1`, cancel `tmos_action=1`) |
+| `HOOK_BOND` | `0x000129CC`, 4 B | 4/4 B (`v2_bond_post_pair`: `PersistV2` BD_ADDR update, no page-0 erase) |
+| `HOOK_NAME` | `0x00012A72`, 4 B | 4/4 B (`v2_hidemu_name_hook`, BT-only white LED blink) |
+| `HOOK_GATT` | `0x00012B34`, 4 B | 4/4 B (`v2_gatt_count_hook`: `26` DInput / `18` Xbox) |
+| `HOOK_RPTM` | `0x00012B98`, 4 B | 4/4 B (`v2_rpt_mode_hook`: Feature 48 entry `mode=0` for Xbox) |
+| `HOOK_BOOT` | `0x00013666`, 6 B | 6/6 B (`v2_boot_init`) |
+| `HOOK_BOND_ERASE` | `0x00013956`, 6 B | 6/6 B (`v2_erase_inactive_snv`, active profile pair only) |
+| `HOOK_TMOS` | `0x00013C14`, 8 B | 4/8 B (`v2_tmos_hook`, `evt 0x2000` → `v2_on_tmos_2000`: preset `4/16` or `0x000139D8`) |
 | `HOOK_USB` | `0x00014590`, 18 B | 10/18 B |
 | `HOOK_RF_RMB` | `0x00014D6C`, 10 B | 4/10 B (RF ch `2` 4-ch rumble trampoline) |
 | `HOOK_RCURVE` | `0x0001514E`, 4 B | 4/4 B (`j 0x00014FEC` stock kick + curve) |
-| `TAIL` | `0x0003922C`, 3536 B | **3524/3536 B; 12 B free** (`0x0003922C..0x00039FF0`) |
+| `TAIL` | `0x0003922C`, 19920 B | **5426/19920 B (27.24%)** (`0x0003922C..0x0003A75E`; `.rodata` 578 B + `.text` 4848 B) |
 | `HOOK_PAD` | `0x200036FC`, 4 B | 4/4 B (jumps to `v2_paddle_remap`) |
 | `INPUT_SLOT` | `0x200037FE..0x20003808`, 10 B | 8/10 B far trampoline |
-| `RAM_HELPER` | `0x200038D0..0x20003A3C`, 364 B | **360/364 B; 4 B free** (`byte_copy`, `sync_paddles_to_ram`, `df_read_aligned`, `v2_paddle_remap`, `apply_stick_dz`, `apply_trig_dz`) |
-| `RAM_STATE` | `0x20003A3C..0x20003A64`, 40 B | **40/40 B**, `g_v2` |
+| `RAM_HELPER` | `0x20003808..0x20003880`, 120 B | **88/120 B (73.33%)** (`v2_paddle_remap` only) |
+| `RAM_STATE` | `0x20003880..0x20003A64`, 484 B | **72/484 B (14.88%)**, `g_v2` (`PersistV2` 64 B + 8 B runtime flags) |
 
-Additional runtime-only storage inside the replaced input-builder slot:
+Both `hid_report_map_0b22` (`233 B`) and `hid_report_map_0b13` (`202 B`) now live directly in Flash `.tail_rodata` (no RAM Report Map buffer needed).
 
-- `0x20003808..0x200038CE`: 198-byte `0B13` Report Map assembled in RAM from the common prefix and vibration suffix of the `0B22` descriptor (disjoint from `RAM_HELPER` starting at `0x200038D0`).
-- `0x200037FE`: an eight-byte trampoline to `build_input_report_v2` in flash.
-
-Only 12 bytes remain in the current 52-sector flash tail (`4 B` in `RAM_HELPER`). However, the real bootloader allows Code Flash up to `0x00070000` (106 sectors / 424 KB), so Stage 4 features (`HOOK_MFG`, BLE Feature 48, macros, dual-slot DF journal) should expand `TAIL` past 52 sectors rather than crowding existing slots.
+`TAIL` now has **14 494 B free** inside 56 sectors (`0x38000`), and the real bootloader allows Code Flash up to `0x00070000` (106 sectors / 424 KB).
 
 ### Current Adapter v2 memory layout
 
@@ -168,8 +178,8 @@ The linker script is the source of truth: [`csrc/link_ad_v2.ld`](../csrc/link_ad
 | `HOOK_VAL` | `0x2000389C`, 8 B | 8/8 B (`ad_validate_ep1`) |
 | `HOOK_EP2` | `0x20003BC2`, 20 B | 8/20 B (`ad_ep2_rumble_hook`) |
 | `HOOK_IN` | `0x20003CDA`, 10 B | 8/10 B (`ad_input_dispatch` → `ad_build_0b22_report`) |
-| `DEAD_BLE1` | `0x0000FB84`, 2590 B | **1798/2590 B** (`0x0000FB84..0x0001028A`) |
-| `DEAD_BLE2` | `0x000108A4`, 566 B | **518/566 B; 48 B free** (`ad_usb_cmd`) |
+| `DEAD_BLE1` | `0x0000FB84`, 2590 B | **1816/2590 B** (`0x0000FB84..0x0001029C`; `.rodata` 446 B + `.text` 1370 B) |
+| `DEAD_BLE2` | `0x000108A4`, 566 B | **530/566 B; 36 B free** (`ad_usb_cmd`) |
 | `RAM_STATE` | `0x20008140..0x20008150`, 16 B | **12/16 B; 4 B free**, `g_ad` (dead BLE `adv_data`) |
 
 ### Fixed v1 patch slots
@@ -180,9 +190,11 @@ The stock-size v1 variants use the following r79 v1.02 locations:
 | --- | --- | --- |
 | `0x33080` | `0x20009774` | Seven-byte BLE PnP ID |
 | `0x330AC` | `0x200097A0` | GATT Output Report Reference ID, `0x05 -> 0x03` |
+| `0x0CB36` | `0x00012B36` | GATT attribute count `26 -> 18` (`c.li a1, 18`) |
+| `0x0CB98` | `0x00012B98` | Feature 48 entry `mode = 0` (`sb zero, 38(s0)`) |
 | `0x0C6FC` | `0x000126FC` | Rumble callback hook, 44-byte slot |
 | `0x0E590` | `0x00014590` | USB `if1` vendor hook, 18-byte slot (MultiV2 & `dumper`) |
-| `0x3322C` | `0x0003922C` | Report Map/rumble (v1: `432/464 B`) or service dumper (`dumper`: `282/464 B`; adapter `dumper`: `282/348 B`) |
+| `0x3322C` | `0x0003922C` | Report Map/rumble (v1: `444/464 B`) or service dumper (`dumper`: `302/464 B`; adapter `dumper`: `302/348 B`) |
 | `0x003802` | `0x200037FE` | Replacement input builder in the original 614-byte slot |
 | `0x0024AE`, `0x0024CE`, `0x00251E` | `0x200024AA`, `0x200024CA`, `0x2000251A` | BLE dedup/notify lengths |
 
@@ -206,9 +218,12 @@ These addresses are revision-specific signatures, not a portable CH585 API:
 | `0x20009774` | Seven-byte BLE PnP ID (`0x2A50`) |
 | `0x200097A0` | GATT Output Report Reference ID |
 | `0x200097B0` | GATT Report Map length (`u16`) |
+| `0x200097BF` | `RAM_BOOT_MODE` (`1` = BT, `2` = USB/2.4G) |
 | `0x200097C0` | Six-byte BD_ADDR |
-| `0x20009850` | DIS `0x2A29` Manufacturer Name (hardcoded 6 B in `0x120A2`) |
+| `0x20009850` | DIS `0x2A29` Manufacturer Name (hooked by `HOOK_MFG` @ `0x000120A2` to serve `"Microsoft"` 9 B with `s1 = maxLen` clamp) |
 | `0x2000985C` | DIS `0x2A24` Model Number (fixed 4 B) |
+| `0x20009928` | `RAM_ACTIVE_SNV` (`u32`, active BLE bonding SNV page) |
+| `0x20009A2C` | `RAM_PAIR_MAGIC` (`0x87654321` re-pair, `0x12345678` pairing) |
 | `0x20009AF8` / `0x20009AFC` | Raw 16-bit right/left stick pairs |
 | `0x2000DC1C..0x2000DC28` | Four `u32` hardware paddle-remap slots |
 | `0x2000DC2C` | BLE input-report output buffer |
@@ -217,31 +232,27 @@ MultiV2 does not place state at `0x20003748`: that area contains live stock inst
 
 ## 7. Configuration and persistence
 
-`ConfigV1` is a naturally aligned 36-byte structure stored at DataFlash bytes `32..67`:
+MultiV2 stores runtime state in **`PersistV2` (64 B)** using two alternating 256-byte DataFlash pages (**A/B atomic slots**):
 
-- protocol magic, version, and size;
-- BLE profile and behavior flags;
-- rumble mode, LED mode, four rumble gains, and four deadzones;
-- four hardware paddle masks;
-- reserved field and CRC-16.
+- Slot A: `0x0400`
+- Slot B: `0x0500`
+- Layout: `magic (4 B, 0x32503842)` + `seq (4 B)` + `ConfigV1 (36 B)` + `bd_addr[3][6] (18 B)` + `crc16 (2 B)`.
 
-Saving a configuration performs a read-modify-write of the entire 256-byte page:
+Saving alternates to the inactive slot (`erase` → `write`, incrementing `seq`, no `df_read`). On boot, `persist_load()` validates both slots and picks the newer valid `seq`; if both are empty/invalid, it migrates legacy `ConfigV1` from `p0[32..67]` (if valid) or uses defaults. **Stock DataFlash page 0 (`0x0000..0x00FF`) is never erased or modified by MultiV2.** BLE bonding uses three isolated SNV page pairs:
 
-1. Read the page; abort on error.
-2. Replace only the ConfigV1 bytes.
-3. Recalculate the page CRC at bytes `254..255`.
-4. Erase the page; abort on error.
-5. Write the complete page and return the driver status.
+- `DInput`: `0x7E00` / `0x7D00`
+- `0B13`: `0x7C00` / `0x7B00`
+- `0B22`: `0x7A00` / `0x7900`
 
-Stock bytes `0..31` and the factory calibration block at `0x200..0x5FF` must remain intact. DataFlash atomicity, power-loss behavior, and flash-wear strategy remain open engineering topics.
+Adapter v2 (`AdConfigV1`) still uses read-modify-write on adapter page 0 (`32..39`, CRC at `254..255`).
 
-See [PROTOCOL.md](PROTOCOL.md#multiv2-configv1-binary-layout) for the exact byte layout.
+See [PROTOCOL.md](PROTOCOL.md#multiv2-configv1-binary-layout) for the exact byte layouts.
 
 ## 8. Safety and compatibility invariants
 
 These invariants must survive future changes:
 
-1. **The bootloader region is never patched or erased.** The host flasher currently permits application erase ranges only within `[0x6000, 0x3A000)`.
+1. **The bootloader region is never patched or erased.** The host flasher permits application erase ranges within `[0x6000, 0x70000)` (matching the dumped bootloader's checks at `0x25DA`/`0x2646`).
 2. **Stock service functionality is preserved.** Factory commands and calibration storage are not treated as free space.
 3. **ABI rules are mandatory.** Hooks must preserve stack and callee-saved registers and return through the correct stock continuation or epilogue.
 4. **Patched RAM must be owned by the patch.** A gap between functions is not automatically unused data space.
@@ -255,8 +266,9 @@ These invariants must survive future changes:
 Three issues illustrate why the invariants matter:
 
 - The v2 rumble hook originally returned after restoring only `ra` and `sp`, leaving callee-saved registers altered. It now jumps to the stock epilogue at `0x0001276E`.
-- `g_v2` originally occupied `0x20003748`, which was live stock highcode rather than a dead BCD function. It now occupies the reserved 40-byte region at `0x20003A3C`.
+- `g_v2` originally occupied `0x20003748`, which was live stock highcode rather than a dead BCD function. It was moved to `0x20003A3C` (40 B) and now occupies `0x20003880` (`72/484 B`) inside the replaced input builder's dead body.
 - The DInput branch reused the Xbox hat mapping and converted several simultaneous/opposite D-pad states to neutral. It now uses the stock-derived mapping and is compared with the stock machine code for all 16 hat nibbles and every individual button bit.
+- Review of the 56-sector hooks caught two subtle bugs before flashing: `v2_dis_mfg_hook` initially clamped against `s2` (`pValue` pointer) instead of `s1` (`maxLen`), and `v2_disc_hook` incremented `disc_streak` on every reason `!= 0x15` (including `0x08` timeout) instead of `0x13` only. Both are fixed and covered in `tests/test_v2_sim.py`.
 
 These are regression-test requirements, not merely historical notes.
 
@@ -266,29 +278,27 @@ These are regression-test requirements, not merely historical notes.
 | --- | --- | --- | --- |
 | r79 round-trip and CS1/CS2 | Yes | Yes, stock/adapter/MultiV2 files | Not applicable to MCU execution |
 | Fixed v1 profiles | Yes | Yes | No |
-| Stock-size `0xAE` dumper (`dumper`) | Yes | Yes (`282/464 B` tail) | **Yes** (`bootloader_stock.bin`, `dataflash_stock.bin`) |
-| MultiV2 profiles, ConfigV1, RF ch `2` rumble & paddle remap | Yes | Yes | Partial (USB `0xA0..0xA4`, `0xAE`, DF integrity, `BD_ADDR` reconnect, `HOOK_DISC`, `HOOK_RCURVE` verified; hotkey release & iOS `0B13` DIS pending) |
+| Stock-size `0xAE` dumper (`dumper`) | Yes | Yes (`302/464 B` tail) | **Yes** (earlier `282 B` build dumped `bootloader_stock.bin`, `dataflash_stock.bin`) |
+| MultiV2 profiles, `PersistV2`, isolated SNV, GATT/MFG fixes, RF ch `2` rumble & paddle remap | Yes | Yes | Partial (52-sector image verified for USB `0xA0..0xA4`, `0xAE`, DF integrity, `BD_ADDR` reconnect, `HOOK_DISC`, `HOOK_RCURVE`; 56-sector build pending Gate C re-flash) |
 | Source-to-blob parity (`verify.py --check-blobs`) | Yes | Yes (5 blobs) | Not applicable |
 | Stock DInput parity at default transforms | Yes | Yes, differential vectors | No |
 | Four-channel rumble timelines (`0x14FEC` curve) | Yes | Yes, including PWM interception | Yes (verified via Steam) |
 | Flasher failure handling & tracing | Yes | Yes, mock transport | Yes (`--auto-boot`, incremental writes, CRC verify) |
 | Browser WebHID helper (`flash.html`) | Yes | JS logic/protocol tested (Node) | No |
 | 2.4G wireless config tunnel (`--via-24g`) | Yes | Yes, simulated route strip | No |
-| 52-sector real bootloader acceptance | Yes as an image format | Self-consistent mock only | **Yes** (real bootloader allows `0x6000..0x70000`, 106 sectors) |
-| Windows/Linux/iOS/macOS interoperability | Intended | Descriptor/report checks only | **Partial / Issue** (Steam works; Windows `IG_00` `Problem : 10 / 0xC0110004`; iOS `0B22` OK, `0B13` DIS fix pending test) |
+| Extended bootloader acceptance | Yes (`0x38000`, 56 sectors) | Self-consistent mock (`0x70000`) | **Yes** for 52 sectors (real bootloader allows `0x6000..0x70000`, 106 sectors; 56-sector re-flash pending) |
+| Windows/Linux/iOS/macOS interoperability | Intended | Descriptor/report checks (`0x0F:0x97`, 18 GATT attrs, `"Microsoft"`) | **Pending 56-sector re-flash** (Steam works; fix for Windows `IG_00` `0xC0110004` & iOS `0B13` ready to test) |
 | PySide6 GUI | No | No | No |
 | BLE Feature 48 configuration | No | No | No |
 | Macros | No | No | No |
-| 2.4G adapter `0xAE` dumper (`patch_adapter.py`) | Yes | Yes (`282/348 B` `DEAD_BLE`) | **No** |
-| 2.4G adapter v2 (`XInput` / `045E:0B22`, `0xAE`, E2E rumble/paddles) | Yes | Yes (`DEAD_BLE1 1798/2590 B`, `DEAD_BLE2 518/566 B`) | **No** |
+| 2.4G adapter `0xAE` dumper (`patch_adapter.py`) | Yes | Yes (`302/348 B` `DEAD_BLE`) | **No** |
+| 2.4G adapter v2 (`XInput` / `045E:0B22`, `0xAE`, E2E rumble/paddles) | Yes | Yes (`DEAD_BLE1 1816/2590 B`, `DEAD_BLE2 530/566 B`) | **No** |
 
 ## 11. Current limitations and open questions
 
 - The simulator is not a complete CH585 IRQ/CSR/concurrency model.
-- Windows `HID\...&IG_00` fails to start with **`Problem : 10` (`NtStatus: 0xC0110004`, `HIDP_STATUS_USAGE_NOT_FOUND`)** under `xinputhid.sys`; `gatt_hid_read_cb` (`0x0001233E`) serves the full Report Map, so the remaining suspects are extra stock GATT characteristics (`ReportID=4`, `0x2A22`/`0x2A32`, `ReportID=48 Feature`) or Steam's Xbox Extended Feature Support Driver.
-- `sync_paddles_to_ram()` now copies all four slots (including zeros) directly inside `v2_boot_init()`.
-- `ConfigV1` persistence still needs power-loss/wear mitigation (dual-slot journal using free pages `0x400..0xC00` or `0xE00..0xF00` in Stage 4).
-- The 12-byte remaining MultiV2 52-sector `TAIL` margin (`4 B` in `RAM_HELPER`, `48 B` in Adapter v2 `DEAD_BLE2`) prevents adding `HOOK_MFG` (`0x2A29` `"Microsoft"`) or hotkey rumble feedback without expanding past 52 sectors — which the real bootloader now permits up to `0x00070000` (106 sectors / 424 KB).
-- Adapter v2 Mode 1 (`045E:0B22`) USB enumeration/MS OS string STALL behavior, Windows non-Steam XInput incompatibility with USB HID `0B22`, `stock_rf_enqueue` max payload (`9 B`), and `0xA4` TMOS delay (`80` ticks) still require hardware validation.
+- Windows `HID\...&IG_00` `Problem : 10` (`0xC0110004`, `HIDP_STATUS_USAGE_NOT_FOUND`) root-cause fixes (`0x0F:0x97` `75 04 95 01` + `HOOK_GATT`/`HOOK_RPTM` hiding `0x2A22`/`0x2A32`/Feature `48`) are implemented and simulator-verified, awaiting live 56-sector hardware test.
+- Isolated SNV bond pairs (`0x7E00/7D00`, `0x7C00/7B00`, `0x7A00/7900`), atomic A/B `PersistV2` (`0x400`/`0x500`), `"Microsoft"` DIS `0x2A29`, BT-only white LED profile blink, and hotkey rumble/release need hardware verification on the 56-sector build.
+- Adapter v2 `ad_cfg_save` still uses single-page-0 read-modify-write, and its Mode 1 (`045E:0B22`) USB enumeration/MS OS string STALL behavior, Windows non-Steam XInput incompatibility with USB HID `0B22`, `stock_rf_enqueue` max payload (`9 B`), and `0xA4` TMOS delay (`80` ticks) still require hardware validation.
 
 See [ROADMAP.md](ROADMAP.md) for next steps.

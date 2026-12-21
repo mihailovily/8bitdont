@@ -356,9 +356,9 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert env.ep0_get_desc(3, 0)[0] == 0x20002AF6                # LangID fallback
     assert env.ep0_get_desc(0x21, 0, 0x0100)[:3] == (0x20002B6E, 0, 255)  # wIndex high byte != 0 -> STALL
     hit, length, stall, ptr = env.ep0_get_desc(0x22, 0, 0)
-    assert (hit, length, stall) == (0x20002B6E, 229, 0)
+    assert (hit, length, stall) == (0x20002B6E, 233, 0)
     assert env.sim.r32(0x20008524) == 3 and env.sim.r32(0x20008520) == 3
-    assert_xbox_hid_semantics(env.sim.read_bytes(ptr, 229), "0b22")
+    assert_xbox_hid_semantics(env.sim.read_bytes(ptr, 233), "0b22")
 
     assert env.validate_ep1(bytes([1]) + bytes(19)) == 1
     assert env.validate_ep1(bytes([0, 20]) + bytes(18)) == 0

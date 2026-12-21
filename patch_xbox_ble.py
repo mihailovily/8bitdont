@@ -49,10 +49,10 @@ def load_v2_blob(path: Path = V2_BLOB_PATH) -> dict:
         "name": "Multi-Profile v2",
         "vid_pid": "DInput / 0B13 / 0B22",
         "suffix": "_MultiV2",
-        "desc": "3 BLE Profiles + ConfigV1 (DataFlash) + USB if1 (0xA0..0xAE) • 52 sectors",
+        "desc": "3 BLE Profiles + ConfigV1 (DataFlash) + USB if1 (0xA0..0xAE) • 56 sectors",
         "image_size": raw["image_size"],
         "tail_used": tail_end - 0x0003922C,
-        "tail_limit": 3536,
+        "tail_limit": raw["image_size"] - 0x3322C - 4,
         "symbols": raw.get("symbols", {}),
         "chunks": chunks,
     }
@@ -353,7 +353,14 @@ def _apply_v2_blob(orig_bin: bytes, cfg: dict):
         ("Hook LED gpio (0x0A334)",  buf[0x0A334:0x0A338] == bytes.fromhex("93771500")),
         ("Hook TMOS evt (0x0DC14)",  buf[0x0DC14:0x0DC1C] == bytes.fromhex("11656d8de30505ec")),
         ("Hook rmb curve (0x0F14E)", buf[0x0F14E:0x0F152] == bytes.fromhex("13878187")),
-        ("Hook BLE disc (0x0C884)",  buf[0x0C884:0x0C88C] == bytes.fromhex("35141374d40f11ec")),
+        ("Hook BLE disc (0x0C884)",   buf[0x0C884:0x0C88C] == bytes.fromhex("35141374d40f11ec")),
+        ("Hook SNV (0x0A954)",        buf[0x0A954:0x0A958] == bytes.fromhex("ef20c00a")),
+        ("Hook DIS mfg (0x0C0A2)",    buf[0x0C0A2:0x0C0A6] == bytes.fromhex("95471d45")),
+        ("Hook BLE conn (0x0C982)",   buf[0x0C982:0x0C986] == bytes.fromhex("efd05fa5")),
+        ("Hook bond post (0x0C9CC)",  buf[0x0C9CC:0x0C9D0] == bytes.fromhex("ef30c246")),
+        ("Hook GATT cnt (0x0CB34)",   buf[0x0CB34:0x0CB38] == bytes.fromhex("4146e945")),
+        ("Hook RPT mode (0x0CB98)",   buf[0x0CB98:0x0CB9C] == bytes.fromhex("2303f402")),
+        ("Hook bond erase (0x0D956)", buf[0x0D956:0x0D95C] == bytes.fromhex("a16703a7019d")),
     ]
     failed = [name for name, ok in v2_checks if not ok]
     if failed:
@@ -409,6 +416,17 @@ def apply_patches(orig_bin: bytes, profile: str, profiles: dict | None = None):
 
     buf = bytearray(orig_bin)
     n_sig = verify_stock_layout(buf, cfg["tail_used"])
+    v1_checks = [
+        ("GATT cnt (0x0CB34)", buf[0x0CB34:0x0CB38] == bytes.fromhex("4146e945")),
+        ("RPT mode (0x0CB98)", buf[0x0CB98:0x0CB9C] == bytes.fromhex("2303f402")),
+    ]
+    failed = [name for name, ok in v1_checks if not ok]
+    if failed:
+        raise ValueError("Stock v1.02 v1-GATT signature mismatch: " + ", ".join(failed))
+    n_sig += len(v1_checks)
+
+    buf[0x0CB36:0x0CB38] = bytes.fromhex("c945")
+    buf[0x0CB98:0x0CB9C] = bytes.fromhex("23030402")
 
     buf[0x33080:0x33087] = cfg["pnp_id"]
     buf[0x330AC] = 0x03
@@ -484,7 +502,7 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
         UI.log("STEP", "BLE Rumble hook -> 4-ch native / merge-to-grips / gain / off", "@ 0x0C6FC (44B)")
         UI.log("STEP", "USB if1 hook -> ConfigV1 (0xA0..0xA4) + memory dump (0xAE)", "@ 0x0E590 (18B)")
         UI.log("STEP", "Input trampoline + 3-profile builder (DInput / 0B13 / 0B22)", "@ 0x003802 -> tail")
-        UI.log("STEP", f"Extended flash tail to 52 full sectors ({len(patched_bin)} B)", f"({meta['tail_used']}/{meta['tail_limit']}B used)")
+        UI.log("STEP", f"Extended flash tail to 56 full sectors ({len(patched_bin)} B)", f"({meta['tail_used']}/{meta['tail_limit']}B used)")
     elif cfg["format"] == 3:
         UI.log("STEP", "USB if1 hook -> stock 0x77 + 0xA0 info + 0xAE memory dump", "@ 0x0E590 (18B)")
         UI.log("STEP", "Bootloader & DataFlash service dumper in free flash tail", f"@ 0x3322C ({meta['tail_used']}/{meta['tail_limit']}B)")
@@ -543,7 +561,7 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
     UI.log("OK", "Final CS1/CS2 verified on disk", f"(sha256:{out_sha}...)")
 
     profile_summary = (
-        f"{cfg['name']} ({cfg['vid_pid']}) • {len(patched_bin)} B (52 sectors)"
+        f"{cfg['name']} ({cfg['vid_pid']}) • {len(patched_bin)} B (56 sectors)"
         if cfg["format"] == 2
         else (
             f"{cfg['name']} ({cfg['vid_pid']}) • {len(patched_bin)} B • Stock BLE"

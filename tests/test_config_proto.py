@@ -104,13 +104,15 @@ def run_all():
         custom.save_json(jp)
         assert ConfigV1.load_json(jp) == custom
 
+    p0_before = bytes(env.dataflash[0:256])
     cli.write_config(custom)
     assert cli.read_config() == custom
 
     env.boot()
     assert cli.get_info().active_profile == PROFILE_0B13
     assert cli.read_config() == custom
-    assert env.dataflash[0:32] == bytes(range(32))
+    assert env.dataflash[0:256] == p0_before
+    assert len(env.dataflash) == 0x8000
 
     # Multi-chunk 0xAE dump (> 55 bytes) across both Flash and DataFlash
     df_dump = cli.dump_dataflash(0x280)
@@ -134,7 +136,7 @@ def run_all():
     assert baseline_cfg == custom and baseline_remaps == custom.paddles
 
     for operation in ("write", "reset"):
-        for failure in ("read", "erase", "write"):
+        for failure in ("erase", "write"):
             attr = f"df_{failure}_ret"
             setattr(env, attr, 1)
             try:

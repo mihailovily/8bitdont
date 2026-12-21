@@ -569,8 +569,8 @@ def assert_xbox_hid_semantics(rmap: bytes, profile: str):
         assert len(in_f) == 12
 
     assert len(out_f) == 6
-    chk(out_f[0], bit=0, bits=1, count=4, const=False, page=0x0F, usages=[0x97], log_min=0, log_max=1)
-    chk(out_f[1], bit=4, bits=4, count=1, const=True)
+    chk(out_f[0], bit=0, bits=4, count=1, const=False, page=0x0F, usages=[0x97], log_min=0, log_max=1)
+    chk(out_f[1], bit=4, bits=4, count=1, const=True, log_min=0, log_max=0)
     chk(out_f[2], bit=8, bits=8, count=4, const=False, page=0x0F, usages=[0x70], log_min=0, log_max=100)
     chk(out_f[3], bit=40, bits=8, count=1, const=False, page=0x0F, usages=[0x50], log_min=0, log_max=255, unit=0x1001, unit_exp=-2)
     chk(out_f[4], bit=48, bits=8, count=1, const=False, page=0x0F, usages=[0xA7], log_min=0, log_max=255, unit=0x1001, unit_exp=-2)

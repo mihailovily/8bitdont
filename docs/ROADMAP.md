@@ -17,7 +17,7 @@ For the present implementation, see [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). Fo
 Already implemented and simulator-checked (**Done** on host/simulator):
 
 - fixed stock-size v1 `0B13`, `0B22`, and `dumper` (`0xAE`, `209 920 B`, BLE untouched) patches;
-- MultiV2 (`0x34000`, 52 full sectors): DInput / `0B13` / `0B22`, persistent `ConfigV1`, USB `if1` (`0xA0..0xA4`, `0xAE` with explicit status byte and 4-byte-aligned DataFlash scratch buffer), RF ch `2` 4-channel rumble hook (`HOOK_RF_RMB`), paddle-remap bit suppression (`HOOK_PAD` / `v2_paddle_remap`), atomic `0xA2`/`0xA3` RAM rollback on DataFlash failures, and DataFlash failure-matrix tests;
+- MultiV2 (`0x38000`, 56 full sectors, `APP_FLASH_END = 0x70000`): DInput / `0B13` / `0B22`, atomic A/B `PersistV2` (`0x400`/`0x500`, page 0 untouched) with per-profile `bd_addr[3][6]` & legacy migration, 3 isolated SNV bond pairs (`0x7E00/7D00`, `0x7C00/7B00`, `0x7A00/7900`), `HOOK_MFG` (`"Microsoft"` with `s1 = maxLen` clamp), `HOOK_GATT`/`HOOK_RPTM` (18 attrs, Feature 48 `mode=0`), `0x0F:0x97` `75 04 95 01` fix, BT-only white LED profile blink → TMOS `0x2000` preset `4/16`, `HOOK_DISC` (`0x08` resume, `0x13` ×4→off, `0x15` off) + `HOOK_BLE_CONN`, hotkey tactile rumble, USB `if1` (`0xA0..0xA4`, `0xAE` with wraparound/`0x8000` bounds), RF ch `2` 4-channel rumble hook (`HOOK_RF_RMB`), paddle-remap bit suppression (`HOOK_PAD` / `v2_paddle_remap`, chaining prevented via `orig_btns`), exact-center Y inversion (`0x8000 -> 0x8000`), and DataFlash failure-matrix tests;
 - four-channel BLE rumble (Xbox `0x03` and DInput `0x05`), paddles, Share, deadzones, Y inversion, profile hotkeys, and LED controls;
 - 2.4G adapter stock-size `0xAE` dumper (`ad_dumper_blob.json`) and switchable Adapter v2 (`ad_v2_blob.json`: `2DC8:2069` XInput / `045E:0B22` USB HID Elite 2, `AdConfigV1`, `0xA0..0xA4`, `0xAE`, and E2E GP↔AD paddle & 4-ch RF rumble simulator tests);
 - `r79` container tools, safety-constrained HID flasher (`core/flasher.py`), `ConfigV1`/`AdConfigV1` host protocol (`core/config_proto.py`) with `--via-24g` wireless tunnel and `--adapter ad-mode` support, interim browser WebHID client (`flash.html`), static RE of the 2.4G adapter (`Ultimate_3C_Plus_Adapter_r79_V1.02.dat`), and unified build/patch/test runner (`verify.py --check-blobs`, 18 steps).
@@ -134,25 +134,23 @@ The stages below are ordered so all host-verifiable work finishes cleanly before
 
 ## Stage 4 — Flash Expansion & Extended Firmware Features
 
-*Status: **Proposed** (unblocked by Stage 3 bootloader proof: real bootloader permits `0x00006000..0x00070000`, **106 sectors / 424 KB**, and checks only `VID:PID` + `CS1` at startup).*
+*Status: **In progress** (56-sector expansion, `HOOK_MFG`, `HOOK_GATT`/`HOOK_RPTM`, `0x0F:0x97` fix, A/B `PersistV2`, isolated SNV bond pairs, white LED blink, and hotkey rumble are **Done** on host/simulator and ready for Gate C re-flash. BLE Feature 48, macros, and live DInput battery remain **Proposed**).*
 
-Because MultiV2 currently uses `3524/3536 B` of the 52-sector `TAIL` (**12 B free**), any new firmware feature in this stage should expand `APP_FLASH_END` in `core/flasher.py` and `TAIL` in `csrc/link_v2.ld` past 52 sectors (e.g., 53–56+ sectors; `0x3A000..0x70000` is unused Code Flash).
+`APP_FLASH_END` is now `0x70000` (106 sectors / 424 KB) and MultiV2 uses `5426/19920 B` (**27.24%**) in its 56-sector `TAIL` (`14 494 B` free).
 
-### Planned features
+### Planned / completed features
 
-1. **Flash layout expansion:** extend `TAIL` past 52 sectors in `csrc/link_v2.ld` / `core/flasher.py` (keeping `img_end`/`CS1` intact).
-2. **`HOOK_MFG` (`0x000120A2`) & hotkey tactile feedback:** replace hardcoded 6-byte `"8BitDo"` on `0x2A29` with `"Microsoft"` for Xbox profiles (if iOS `0B13` still warns) and add a short rumble pulse when `v2_hotkey_tick` saves a profile before waiting for button release.
-3. **GATT cleanup for Windows `0xC0110004` (if confirmed):** hide extra stock characteristics absent from Xbox Report Maps (`ReportID=4`, `0x2A22`/`0x2A32`, `ReportID=48 Feature`) when active profile is `0B13`/`0B22`.
+1. ~~**Flash layout expansion:**~~ *Done (`56 sectors`, `0x38000`, `APP_FLASH_END = 0x70000`).*
+2. ~~**`HOOK_MFG` (`0x000120A2`) & hotkey tactile feedback:**~~ *Done (`"Microsoft"` 9 B clamped by `s1 = maxLen`; rumble `60,60,0,0,80,0,0`).*
+3. ~~**GATT cleanup & `0x0F:0x97` fix for Windows `0xC0110004`:**~~ *Done (18 attrs, Feature 48 `mode=0`, `75 04 95 01` in v1/MultiV2/Adapter v2; pending HW test).*
 4. **BLE Feature Report 48 (`0x30`) configuration:** expose `ConfigV1` over the stock GATT Feature Report `48` path so settings can be changed wirelessly without USB, including framing for >32 B payloads, error handling, concurrency with USB writes, and recovery on malformed data.
 5. **Macros & extended remapping:**
    - design storage format, event model, timing units, max count/length, and safe global disable before coding;
-   - place macro storage and dual-slot config journal in verified empty DataFlash pages **`0x400..0xC00`** (pages 4–12) or **`0xE00..0xF00`** (pages 14–15) — never colliding with `0..255`, `0x200..0x5FF`, `0x300` (OTA), `0xD00`, or high SNV bond pages (`0x7D00`/`0x7E00`);
+   - place macro storage in verified empty DataFlash pages **`0x600..0xC00`** (pages 6–12) or **`0xE00..0xF00`** (pages 14–15) — never colliding with `0..255`, `0x200..0x5FF`, `0x300` (OTA), `0x400`/`0x500` (`PersistV2` A/B), `0xD00`, or high SNV bond pairs (`0x7900..0x7E00`);
    - define interaction with hardware paddle remaps, independent `P1–P4` reporting, and all transport modes;
    - add host editor (CLI + UI) and tests for stuck outputs, mid-macro reboot, and invalid sequences.
 6. **Live DInput battery level:** replace the constant `0xE3` in `build_input_report_v2` with the stock helper (`0x20002FD4`) after confirming its ABI and comparing charging/discharging reports on hardware.
-7. **Persistence & ConfigV2 evolution:**
-   - evaluate power-loss recovery, page wear, and optional dual-slot journaling if write frequency increases;
-   - keep `ConfigV1` readers compatible; introduce versioned `ConfigV2` only when new fields justify it, and never silently reinterpret `reserved`.
+7. **Persistence & ConfigV2 evolution:** ~~atomic A/B `PersistV2` (`0x400`/`0x500`) + isolated SNV pairs~~ *Done on MultiV2* (Adapter v2 `ad_cfg_save` still uses page 0). Keep `ConfigV1` readers compatible; introduce versioned `ConfigV2` only when new fields justify it, and never silently reinterpret `reserved`.
 
 ### Memory budget record (required per feature)
 
@@ -180,7 +178,7 @@ Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [P
 1. ~~Recover the adapter memory map, USB modes (`2DC8:2069` / `2DC8:207D`), and RF↔USB bridge (`route = 0x80` tunnel).~~ *(Done statically; documented in `PROTOCOL.md`.)*
 2. Validate container/checksum handling and establish a separate stock recovery path for the adapter (`2DC8:2069` BOOT mode).
 3. Verify wireless `--via-24g` config/dump reliability and timing on physical hardware.
-4. ~~Design and simulator-verify switchable Adapter v2 (`XInput` / `045E:0B22`, 4-ch RF rumble, independent `P1–P4`).~~ *(Done in simulator; `DEAD_BLE1 1798/2590 B`, `DEAD_BLE2 518/566 B`.)* Hardware-verify `045E:0B22` enumeration, MS OS string STALL, `stock_rf_enqueue` `9 B` max payload, `0xA4` TMOS delay (`80`), and optional per-axis deadzone/inversion parity with MultiV2. Note that native Windows XInput outside Steam/SDL requires Mode 0 (`2DC8:2069`) since `xinputhid.sys` matches BLE `0x1812` rather than USB HID `0B22` — making an on-gamepad `XInput <-> 0B22` switch hotkey in `ad_input_dispatch` a strong future addition.
+4. ~~Design and simulator-verify switchable Adapter v2 (`XInput` / `045E:0B22`, 4-ch RF rumble, independent `P1–P4`).~~ *(Done in simulator; `DEAD_BLE1 1816/2590 B`, `DEAD_BLE2 530/566 B`.)* Hardware-verify `045E:0B22` enumeration, MS OS string STALL, `stock_rf_enqueue` `9 B` max payload, `0xA4` TMOS delay (`80`), and optional per-axis deadzone/inversion parity with MultiV2. Note that native Windows XInput outside Steam/SDL requires Mode 0 (`2DC8:2069`) since `xinputhid.sys` matches BLE `0x1812` rather than USB HID `0B22` — making an on-gamepad `XInput <-> 0B22` switch hotkey in `ad_input_dispatch` a strong future addition.
 
 ### Constraints
 
@@ -204,6 +202,6 @@ Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [P
 
 ## Next actions (in order)
 
-1. **Finish Stage 3 open checks:** verify hotkey release-before-reboot, iOS `0B13` DIS spoofing (`5.23.6.0` / `1914` / `0x0523`), and resolve Windows `IG_00` `Problem : 10` (`0xC0110004`).
-2. **Stage 4:** expand `APP_FLASH_END` / `TAIL` past 52 sectors (bootloader allows up to `0x00070000`, 106 sectors) to unblock `HOOK_MFG` (`"Microsoft"`), hotkey rumble feedback, BLE Feature 48, macros, dual-slot DF journal, and live DInput battery.
+1. **Flash & verify 56-sector MultiV2 on hardware:** confirm Windows `IG_00` (`0x0F:0x97` + `HOOK_GATT`/`HOOK_RPTM`), iOS `0B13` DIS (`"Microsoft"` / `5.23.6.0` / `1914`), isolated SNV bonding across `DInput`/`0B13`/`0B22`, white LED profile blink (BT only), `HOOK_DISC` streak/timeout, and hotkey rumble/release.
+2. **Stage 4 remaining features:** BLE Feature 48, macros (using free `0x600..0xC00` / `0xE00..0xF00`), and live DInput battery.
 3. **Stage 2 / Stage 5:** decide between WebHID flasher in `flash.html` vs PySide6 desktop GUI; dump/validate 2.4G adapter bootloader and test Adapter v2 on hardware.

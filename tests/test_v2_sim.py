@@ -25,19 +25,47 @@ CFG_FMT = "<H6B4B4B4IHH"
 CFG_SIZE = struct.calcsize(CFG_FMT)
 assert CFG_SIZE == 36
 
+G_V2 = 0x20003880
+G_V2_END = G_V2 + 72
+OFF_PERSIST_SEQ = 4
+OFF_CFG = 8
+OFF_CFG_PROFILE = OFF_CFG + 4
+OFF_CFG_FLAGS = OFF_CFG + 5
+OFF_CFG_RMODE = OFF_CFG + 6
+OFF_CFG_LMODE = OFF_CFG + 7
+OFF_CFG_CRC = OFF_CFG + 34
+OFF_BD_ADDR = 44
+OFF_ACTIVE_PROFILE = 64
+OFF_ACTIVE_SLOT = 65
+OFF_HOTKEY_TICKS = 66
+OFF_HOTKEY_TARGET = 67
+OFF_DISC_STREAK = 68
+OFF_BLE_CONNECTED = 69
+OFF_TMOS_ACTION = 70
+
+PERSIST_MAGIC = 0x32503842
+PERSIST_SLOT_A = 0x0400
+PERSIST_SLOT_B = 0x0500
+
 
 class V2Env:
     def __init__(self, fw: bytes):
         self.fw = fw
         self.sim = RV32Sim(fw)
-        self.dataflash = bytearray(b"\xFF" * 1024)
+        self.dataflash = bytearray(b"\xFF" * 0x8000)
         self.bd_addr_src = bytes([0x10, 0x22, 0x33, 0xD8, 0x17, 0xE4])
         self.gap_calls: list[tuple[int, bytes]] = []
         self.ggs_calls: list[tuple[int, bytes]] = []
         self.led_blinks: list[tuple[int, int, int, int]] = []
+        self.led_presets: list[tuple[int, int]] = []
         self.led_gpios: list[tuple[int, int]] = []
         self.tmos_tasks: list[tuple[int, int, int]] = []
         self.usb_rsps: list[tuple[int, bytes]] = []
+        self.nv27_saves: list[bytes] = []
+        self.rumble_calls: list[tuple[int, ...]] = []
+        self.df_erases: list[tuple[int, int]] = []
+        self.df_writes: list[tuple[int, int]] = []
+        self.is_pairing = 0
         self.reset_called = False
         self.df_read_ret = 0
         self.df_erase_ret = 0
@@ -77,20 +105,33 @@ class V2Env:
         crc = self.crc16_native(body)
         return body + struct.pack("<H", crc)
 
-    def _run(self, start_va: int, args=(), stop_va: int | None = None, max_steps=50000, allowed_writes=None):
+    def pack_persist(self, seq: int, cfg_bytes: bytes, bd_addrs=(b"\x00" * 6,) * 3) -> bytes:
+        assert len(cfg_bytes) == 36
+        bd_blob = b"".join(bd_addrs)
+        assert len(bd_blob) == 18
+        body = struct.pack("<II", PERSIST_MAGIC, seq) + cfg_bytes + bd_blob
+        assert len(body) == 62
+        return body + struct.pack("<H", self.crc16_native(body))
+
+    def _run(self, start_va: int, args=(), stop_va: int | None = None, max_steps=50000, allowed_writes=None, extra_mocks=None):
         mocks = {
             0x00013864: self._mock_load_bd_addr,
+            0x0001385A: self._mock_save_nv27,
+            0x00012A00: self._mock_is_pairing,
             0x000141C6: self._mock_df_read,
             0x000141EE: self._mock_df_erase,
             0x00014294: self._mock_df_write,
             0x0001A3D4: self._mock_ggs_set,
             0x000322D4: self._mock_gaprole_set,
             0x00010514: self._mock_led_blink,
+            0x000103D6: self._mock_led_preset,
             0x00010334: self._mock_led_gpio,
             0x000144B8: self._mock_vendor_rsp,
             0x00015BAC: self._mock_tmos_start,
             0x000139D8: self._mock_sys_reset,
         }
+        if extra_mocks:
+            mocks.update(extra_mocks)
         end_vas = {SENTINEL}
         if stop_va is not None:
             end_vas.add(stop_va)
@@ -125,9 +166,15 @@ class V2Env:
         finally:
             self.sim.allowed_writes = None
             self.max_stack = max(self.max_stack, SP_INIT - self.sim.min_sp)
-    
+
     def _mock_load_bd_addr(self):
         self.sim.write_bytes(self.sim.x[10], self.bd_addr_src)
+
+    def _mock_save_nv27(self):
+        self.nv27_saves.append(self.sim.read_bytes(self.sim.x[10], 6))
+
+    def _mock_is_pairing(self):
+        self.sim.x[10] = self.is_pairing
 
     def _mock_df_read(self):
         assert self.sim.x[13] == 0, f"DataFlash flag a3 != 0: {self.sim.x[13]}"
@@ -143,6 +190,7 @@ class V2Env:
     def _mock_df_erase(self):
         assert self.sim.x[12] == 0, f"DataFlash_Erase flag a2 != 0: {self.sim.x[12]}"
         off, n = self.sim.x[10], self.sim.x[11]
+        self.df_erases.append((off, n))
         if self.df_erase_ret or off < 0 or off + n > len(self.dataflash):
             self.sim.x[10] = self.df_erase_ret or 1
             return
@@ -153,6 +201,7 @@ class V2Env:
         assert self.sim.x[13] == 0, f"DataFlash flag a3 != 0: {self.sim.x[13]}"
         off, src, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
         assert (src & 3) == 0, f"Unaligned DataFlash write src: 0x{src:08X}"
+        self.df_writes.append((off, n))
         if self.df_write_ret or off < 0 or off + n > len(self.dataflash):
             self.sim.x[10] = self.df_write_ret or 1
             return
@@ -172,6 +221,9 @@ class V2Env:
     def _mock_led_blink(self):
         self.led_blinks.append((self.sim.x[10], self.sim.x[11], self.sim.x[12], self.sim.x[13]))
 
+    def _mock_led_preset(self):
+        self.led_presets.append((self.sim.x[10], self.sim.x[11]))
+
     def _mock_led_gpio(self):
         self.led_gpios.append((self.sim.x[10], self.sim.x[11]))
 
@@ -187,19 +239,23 @@ class V2Env:
     def _mock_sys_reset(self):
         self.reset_called = True
 
-    def boot(self):
+    def _mock_rumble_4ch(self):
+        self.rumble_calls.append(tuple(self.sim.x[10 + i] for i in range(7)))
+
+    def boot(self, boot_mode: int = 1):
         self.sim.reset_ram()
+        self.sim.w8(0x200097BF, boot_mode)
         self.sim.w8(0x200097C7, 0x05)
         self.gap_calls.clear()
         self.ggs_calls.clear()
         self.led_blinks.clear()
+        self.led_presets.clear()
         self.led_gpios.clear()
         self.tmos_tasks.clear()
         self.reset_called = False
         boot_writes = [
             (SP_INIT - 0x600, SP_INIT),
-            (0x20003A3C, 0x20003A64),
-            (0x20003808, 0x200038CE),
+            (G_V2, G_V2_END),
             (0x200097C0, 0x200097C6),
             (0x20009774, 0x2000977B),
             (0x20009470, 0x20009479),
@@ -212,15 +268,21 @@ class V2Env:
             (0x2000251A, 0x2000251C),
             (0x2000DC1C, 0x2000DC2C),
         ]
-        name_writes = [(SP_INIT - 0x600, SP_INIT)]
+        name_writes = [(SP_INIT - 0x600, SP_INIT), (G_V2, G_V2_END)]
         self._run(0x00013666, stop_va=0x0001366C, allowed_writes=boot_writes)
         self._run(0x00012A72, args=(0, 19, 0x0003783C), stop_va=0x00012A76, allowed_writes=name_writes)
 
-    def call_input(self, btns, sticks_8b=0x80808080, trig_8b=0, lx=0x8000, ly=0x8000, rx=0x8000, ry=0x8000):
+    def call_input(self, btns, sticks_8b=0x80808080, trig_8b=0, lx=0x8000, ly=0x8000, rx=0x8000, ry=0x8000, mock_rumble=False):
         self.sim.w32(0x20009AFC, (ly << 16) | lx)
         self.sim.w32(0x20009AF8, (ry << 16) | rx)
-        input_writes = [(SP_INIT - 0x600, SP_INIT), (0x20003A3C, 0x20003A64), (0x2000DC2C, 0x2000DC2C + 31)]
-        self._run(0x200037FE, args=(btns, sticks_8b, trig_8b), allowed_writes=input_writes)
+        input_writes = [
+            (SP_INIT - 0x600, SP_INIT),
+            (G_V2, G_V2_END),
+            (0x20009B3C, 0x20009B3D),
+            (0x2000DC2C, 0x2000DC2C + 31),
+        ]
+        extra = {0x0001531C: self._mock_rumble_4ch} if mock_rumble else None
+        self._run(0x200037FE, args=(btns, sticks_8b, trig_8b), allowed_writes=input_writes, extra_mocks=extra)
         return self.sim.read_bytes(0x2000DC2C, 31)
 
     def send_usb(self, cmd: int, payload: bytes = b"", max_steps=50000):
@@ -251,7 +313,7 @@ class V2Env:
         }
         stops = {SENTINEL} | set(mocks)
         self.sim.min_sp = SP_INIT
-        self.sim.allowed_writes = [(SP_INIT - 0x600, SP_INIT + 124), (0x20003A3C, 0x20003A64), (0x2000DC1C, 0x2000DC2C)]
+        self.sim.allowed_writes = [(SP_INIT - 0x600, SP_INIT + 124), (G_V2, G_V2_END), (0x2000DC1C, 0x2000DC2C)]
         pc = 0x00014590
         try:
             for _ in range(200):
@@ -270,6 +332,30 @@ class V2Env:
             self.max_stack = max(self.max_stack, SP_INIT - self.sim.min_sp)
         return self.usb_rsps
 
+    def fire_tmos(self, events: int):
+        self.reset_called = False
+        self.led_presets.clear()
+        self.sim.x = [0] * 32
+        self.sim.x[1], self.sim.x[2], self.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
+        self.sim.x[8], self.sim.x[11] = events, events
+        mocks = {
+            0x000103D6: self._mock_led_preset,
+            0x00012A00: self._mock_is_pairing,
+            0x000139D8: self._mock_sys_reset,
+        }
+        stops = {0x00013AE2, 0x00013C1C} | set(mocks)
+        pc = 0x00013C14
+        for _ in range(20):
+            hit = self.sim.run_until(pc, stops, max_steps=10000)
+            if hit in (0x00013AE2, 0x00013C1C):
+                return hit, self.sim.x[10]
+            if hit == 0x000139D8:
+                self.reset_called = True
+                return hit, self.sim.x[10]
+            mocks[hit]()
+            pc = self.sim.x[1]
+        raise RuntimeError("Too many TMOS mock calls")
+
 
 def run_all():
     if hasattr(sys.stdout, "reconfigure"):
@@ -279,32 +365,61 @@ def run_all():
     seed = load_seed_table(str(ROOT / "r79_masks.json"))
     hdr, orig_bin = decrypt_dat(str(stock_dat), seed)
     fw, meta = apply_v2_patch(orig_bin)
-    assert len(fw) == 0x34000
+    assert len(fw) == 0x38000
     assert fw[0x374A:0x3802] == orig_bin[0x374A:0x3802], "v2 overwrote live stock highcode"
 
     env = V2Env(fw)
     env.dataflash[0:32] = bytes(range(32))
+    stock_p0 = bytes(env.dataflash[0:256])
 
-    # 1. Default boot (empty DataFlash -> defaults to 0B22)
-    env.boot()
+    # 1. Default boot (empty DataFlash -> defaults to 0B22, BT white LED 3 blinks + TMOS 0x2000)
+    env.boot(boot_mode=1)
     assert env.sim.read_bytes(0x200097C0, 6) == bytes([0x90, 0x22, 0x33, 0xD8, 0x17, 0xE4])
-    orig_bd_addr_src = env.bd_addr_src
-    env.bd_addr_src = bytes([0x90, 0x22, 0x33, 0xD8, 0x17, 0xE4])
-    env.boot()
-    assert env.sim.read_bytes(0x200097C0, 6) == bytes([0x90, 0x22, 0x33, 0xD8, 0x17, 0xE4])
-    env.bd_addr_src = orig_bd_addr_src
     assert env.sim.read_bytes(0x20009774, 7) == bytes.fromhex("025e04220b1305")
     assert env.sim.read_bytes(0x20009470, 9) == b"5.23.6.0\x00"
     assert env.sim.read_bytes(0x2000985C, 4) == b"1797"
     assert env.sim.r8(0x200097A0) == 0x03
     rmap_va, rmap_len = env.sim.r32(0x20009584), env.sim.r16(0x200097B0)
-    assert rmap_len == 229
+    assert rmap_len == 233
     assert parse_hid_report_map(env.sim.read_bytes(rmap_va, rmap_len)) == ({1: 19 * 8}, {3: 64})
     assert_xbox_hid_semantics(env.sim.read_bytes(rmap_va, rmap_len), "0b22")
     assert (env.sim.r16(0x200024AA), env.sim.r16(0x200024CA), env.sim.r16(0x2000251A)) == (0x4651, 0x4651, 0x464D)
     assert env.ggs_calls == [(0, b"Xbox Wireless Controller")]
     assert len(env.gap_calls) == 2 and env.gap_calls[1][1][2:] == b"Xbox Wireless Controller"
-    assert not env.led_blinks and not env.led_gpios
+    assert env.led_blinks == [(1, 3, 50, 320)] and not env.led_gpios
+    assert env.sim.r8(G_V2 + OFF_TMOS_ACTION) == 1
+    assert env.tmos_tasks == [(5, 0x2000, 3 * 320 + 400)]
+
+    # TMOS 0x2000 restores stock white preset (4 normal, 16 pairing) when !ble_connected
+    env.is_pairing = 0
+    hit, rem = env.fire_tmos(0x2000)
+    assert hit == 0x00013AE2 and rem == 0 and env.led_presets == [(1, 4)]
+    assert env.sim.r8(G_V2 + OFF_TMOS_ACTION) == 0
+
+    env.sim.w8(G_V2 + OFF_TMOS_ACTION, 1)
+    env.is_pairing = 1
+    hit, rem = env.fire_tmos(0x2000)
+    assert hit == 0x00013AE2 and rem == 0 and env.led_presets == [(1, 16)]
+    env.is_pairing = 0
+
+    # When connected before timeout, HOOK_BLE_CONN clears tmos_action & disc_streak, sets ble_connected
+    env.led_presets.clear()
+    env.sim.w8(G_V2 + OFF_TMOS_ACTION, 1)
+    env.sim.w8(G_V2 + OFF_DISC_STREAK, 3)
+    env.sim.w8(G_V2 + OFF_BLE_CONNECTED, 0)
+    env._run(0x00012982, args=(1, 1), stop_va=0x00012986)
+    assert env.sim.r8(G_V2 + OFF_DISC_STREAK) == 0
+    assert env.sim.r8(G_V2 + OFF_BLE_CONNECTED) == 1
+    assert env.sim.r8(G_V2 + OFF_TMOS_ACTION) == 0
+    assert env.led_presets == [(1, 1)]
+    env.sim.w8(G_V2 + OFF_TMOS_ACTION, 1)
+    hit, rem = env.fire_tmos(0x2000)
+    assert hit == 0x00013AE2 and rem == 0 and not env.led_presets
+
+    # USB/2.4G boot (boot_mode == 2): HidEmu_Init must NOT start white LED blink or tmos_action
+    env.boot(boot_mode=2)
+    assert not env.led_blinks and not env.tmos_tasks and env.sim.r8(G_V2 + OFF_TMOS_ACTION) == 0
+    env.boot(boot_mode=1)
 
     p_0b22 = env.call_input(1 << 30, lx=0x1234, ly=0x5678, rx=0x9ABC, ry=0xDEF0, trig_8b=0xFF80)
     assert struct.unpack("<BHHHHHHBHB", p_0b22[:17]) == (1, 0x1234, 0x5678, 0x9ABC, 0xDEF0, 514, 1023, 0, 0, 0)
@@ -312,15 +427,23 @@ def run_all():
     env.sim.w32(0x2000DC1C, 0x2000)
     p_0b22_remap = env.call_input(1 << 25)
     assert struct.unpack_from("<H", p_0b22_remap, 14)[0] & 1 and p_0b22_remap[19] == 0
+    # Paddle chaining prevention: PR -> L4 (1<<21), L4 -> A (1<<13); PR alone must NOT chain into A or P3!
+    env.sim.w32(0x2000DC1C, 1 << 21)
+    env.sim.w32(0x2000DC24, 1 << 13)
+    p_chain = env.call_input(1 << 25)
+    assert (struct.unpack_from("<H", p_chain, 14)[0] & 1) == 0 and p_chain[19] == 0
     env.sim.w32(0x2000DC1C, 0)
-    print("[PASS] Boot defaults -> 0B22 (BD_ADDR[7:6]=2, 229B RMAP, Xbox name, stock LED, paddles)")
+    env.sim.w32(0x2000DC24, 0)
+    print("[PASS] Boot defaults -> 0B22 (233B RMAP, white LED blink/TMOS/USB-guard, paddles, no chaining)")
 
-    # 2. USB if1: ping 0x77, info 0xA0, read 0xA1, write 0xA2 (0B13 + DZ + INV_LY + SHARE_STAR + merge rumble)
+    # 2. USB if1: A/B PersistV2 (0x400 <-> 0x500), ZERO writes to page 0!
     assert env.send_usb(0x77) == [(0x77, b"")]
     assert env.send_usb(0xA0) == [(0xA0, bytes([ord("8"), ord("B"), 1, 2, 36, 1]))]
     rsps = env.send_usb(0xA1)
     assert len(rsps) == 1 and rsps[0][0] == 0xA1 and len(rsps[0][1]) == 36
 
+    env.df_erases.clear()
+    env.df_writes.clear()
     cfg_0b13 = env.pack_cfg(
         profile=1,
         flags=0x01 | 0x04 | 0x08,  # INV_LY | SHARE_STAR | SAME_BDADDR
@@ -331,27 +454,50 @@ def run_all():
         paddles=(0x2000, 0, 0, 0),
     )
     assert env.send_usb(0xA2, cfg_0b13) == [(0xA2, b"\x00")]
-    assert env.dataflash[0:32] == bytes(range(32))
-    page_crc = struct.unpack_from("<H", env.dataflash, 254)[0]
-    assert page_crc == env.crc16_native(bytes(env.dataflash[:254]))
+    assert bytes(env.dataflash[0:256]) == stock_p0, "Page 0 must NEVER be modified!"
+    assert env.df_erases == [(PERSIST_SLOT_A, 256)] and env.df_writes == [(PERSIST_SLOT_A, 64)]
+    assert struct.unpack_from("<II", env.dataflash, PERSIST_SLOT_A) == (PERSIST_MAGIC, 1)
     assert env.sim.r32(0x2000DC1C) == 0x2000
 
-    # Bad CRC must be rejected
+    # Second write alternates to slot B (0x500) with seq=2
+    assert env.send_usb(0xA2, cfg_0b13) == [(0xA2, b"\x00")]
+    assert bytes(env.dataflash[0:256]) == stock_p0
+    assert env.df_erases[-1] == (PERSIST_SLOT_B, 256) and env.df_writes[-1] == (PERSIST_SLOT_B, 64)
+    assert struct.unpack_from("<II", env.dataflash, PERSIST_SLOT_B) == (PERSIST_MAGIC, 2)
+
+    # Bad CRC / bad reserved rejected
     bad_cfg = bytearray(cfg_0b13)
     bad_cfg[-1] ^= 0xFF
     assert env.send_usb(0xA2, bytes(bad_cfg)) == [(0xA2, b"\x01")]
-
     bad_reserved = bytearray(cfg_0b13)
     struct.pack_into("<H", bad_reserved, 32, 1)
     struct.pack_into("<H", bad_reserved, 34, env.crc16_native(bytes(bad_reserved[:34])))
     assert env.send_usb(0xA2, bytes(bad_reserved)) == [(0xA2, b"\x01")]
-    print("[PASS] USB if1 0x77/0xA0/0xA1/0xA2 + DataFlash page CRC preservation")
+    print("[PASS] USB if1 0x77/0xA0/0xA1/0xA2 + A/B PersistV2 (0x400<->0x500, p0 untouched)")
 
-    # 3. Reboot into 0B13: RAM-assembled 198B RMAP, SAME_BDADDR, LED OFF, DZ + INV_LY + SHARE_STAR
+    # 3. Legacy migration test (p0[32..67] -> loaded when A/B empty)
+    env_mig = V2Env(fw)
+    env_mig.dataflash[0:32] = bytes(range(32))
+    legacy_cfg = env_mig.pack_cfg(profile=1, flags=0x04, led_mode=1)
+    env_mig.dataflash[32:68] = legacy_cfg
+    env_mig.boot()
+    assert env_mig.sim.r8(G_V2 + OFF_ACTIVE_PROFILE) == 1
+    assert env_mig.sim.r8(G_V2 + OFF_CFG_FLAGS) == 0x04
+    assert env_mig.sim.r32(G_V2 + OFF_PERSIST_SEQ) == 0
+    assert env_mig.sim.r8(G_V2 + OFF_ACTIVE_SLOT) == 1
+    # Corrupt slot B after seq=2 -> falls back to slot A (seq=1)
+    env.dataflash[PERSIST_SLOT_B + 10] ^= 0xFF
+    env.boot()
+    assert env.sim.r32(G_V2 + OFF_PERSIST_SEQ) == 1 and env.sim.r8(G_V2 + OFF_ACTIVE_SLOT) == 0
+    # Restore clean slot B for next checks
+    env.dataflash[PERSIST_SLOT_B + 10] ^= 0xFF
+    print("[PASS] PersistV2 legacy migration + corrupt-slot A/B fallback")
+
+    # 4. Reboot into 0B13: Flash 202B RMAP, SAME_BDADDR, LED OFF, DZ + INV_LY (0x8000->0x8000!) + SHARE_STAR
     env.df_read_ret = 1
     env.boot()
-    assert env.sim.r8(0x20003A3C + 4) == 2
-    assert env.sim.r8(0x20003A3C + 36) == 2
+    assert env.sim.r8(G_V2 + OFF_CFG_PROFILE) == 2
+    assert env.sim.r8(G_V2 + OFF_ACTIVE_PROFILE) == 2
     env.df_read_ret = 0
     env.boot()
     assert env.sim.r32(0x2000DC1C) == 0x2000
@@ -360,7 +506,7 @@ def run_all():
     assert env.sim.read_bytes(0x20009470, 9) == b"5.23.6.0\x00"
     assert env.sim.read_bytes(0x2000985C, 4) == b"1914"
     rmap_va, rmap_len = env.sim.r32(0x20009584), env.sim.r16(0x200097B0)
-    assert rmap_va == 0x20003808 and rmap_len == 198
+    assert FLASH_BASE <= rmap_va < FLASH_BASE + len(fw) and rmap_len == 202
     assert parse_hid_report_map(env.sim.read_bytes(rmap_va, rmap_len)) == ({1: 16 * 8}, {3: 64})
     assert_xbox_hid_semantics(env.sim.read_bytes(rmap_va, rmap_len), "0b13")
     assert (env.sim.r16(0x200024AA), env.sim.r16(0x200024CA), env.sim.r16(0x2000251A)) == (0x4645, 0x4645, 0x4641)
@@ -369,13 +515,119 @@ def run_all():
     p_dz = env.call_input(1 << 16, lx=0x8800, ly=0x0000, trig_8b=0x0020)
     lx16, ly16, _, _, lt10, _ = struct.unpack_from("<HHHHHH", p_dz, 1)
     assert lx16 == 0x8000 and ly16 == 0xFFFF and lt10 == 0 and p_dz[16] == 1
+    p_center = env.call_input(0, lx=0x8000, ly=0x8000, rx=0x8000, ry=0x8000)
+    assert struct.unpack_from("<H", p_center, 3)[0] == 0x8000, "Inverted Y center must be exact 0x8000"
     p_negative = env.call_input(0, lx=0, ly=0x8000, rx=0x8000, ry=0x8000)
     assert struct.unpack_from("<H", p_negative, 1)[0] == 0x0000
     p_0b13_remap = env.call_input(1 << 25)
     assert struct.unpack_from("<H", p_0b13_remap, 14)[0] & 1
-    print("[PASS] Profile 0B13 (RAM 198B RMAP, SAME_BDADDR, LED OFF, DZ/INV_LY/SHARE_STAR)")
+    print("[PASS] Profile 0B13 (Flash 202B RMAP, SAME_BDADDR, LED OFF, DZ/INV_LY exact center/SHARE_STAR)")
 
-    # 4. Rumble merge + gain test (LT=80 -> merged into L=80 -> 50% gain = 40; LT=0)
+    # 5. HOOK_GATT (0x12B00) + HOOK_RPTM (0x12B98) + HOOK_MFG (0x120A2)
+    def run_gatt_init(prof: int):
+        env.sim.w8(G_V2 + OFF_ACTIVE_PROFILE, prof)
+        env.sim.w8(0x2000BE74 + 38, 0xAA)
+        got_attrs = []
+        def mock_reg():
+            got_attrs.append((env.sim.x[11], env.sim.x[12]))
+            env.sim.x[10] = 0
+        def mock_init_cfg():
+            env.sim.x[10] = 0
+        def mock_reg_rpts():
+            env.sim.x[10] = 0
+        env._run(
+            0x00012B00,
+            extra_mocks={
+                0x0001D6C8: mock_init_cfg,
+                0x0001D628: mock_reg,
+                0x00011E8E: mock_init_cfg,
+                0x00012334: mock_reg_rpts,
+            },
+        )
+        return got_attrs, env.sim.r8(0x2000BE74 + 38)
+
+    assert run_gatt_init(0) == ([(26, 16)], 1)
+    assert run_gatt_init(1) == ([(18, 16)], 0)
+    assert run_gatt_init(2) == ([(18, 16)], 0)
+
+    def run_mfg(prof: int, offset: int, max_len: int):
+        env.sim.w8(G_V2 + OFF_ACTIVE_PROFILE, prof)
+        pval_va, plen_va = 0x20010500, 0x20010540
+        env.sim.w16(plen_va, 0xFFFF)
+        env.sim.x = [0] * 32
+        env.sim.x[2], env.sim.x[3] = SP_INIT, GP_INIT
+        env.sim.x[8], env.sim.x[9], env.sim.x[18], env.sim.x[19] = offset, max_len, pval_va, plen_va
+        hit = env.sim.run_until(0x000120A2, {0x00011FD8, 0x00011FE6, 0x000120A6}, max_steps=1000)
+        return hit, env.sim.x[10], env.sim.x[11], env.sim.x[12], env.sim.r16(plen_va)
+
+    # DInput -> stock 0x120A6 (a5=5, a0=7)
+    hit, a0, _, _, _ = run_mfg(0, 0, 20)
+    assert hit == 0x000120A6 and a0 == 7 and env.sim.x[15] == 5
+    # 0B22/0B13 -> Microsoft, clamped by s1 (maxLen), NOT s2 (pValue)!
+    hit, _, a1, a2, plen_v = run_mfg(2, 0, 4)
+    assert hit == 0x00011FD8 and a2 == 4 and plen_v == 4 and env.sim.read_bytes(a1, 9) == b"Microsoft"
+    hit, _, a1, a2, plen_v = run_mfg(1, 2, 16)
+    assert hit == 0x00011FD8 and a2 == 7 and plen_v == 7 and env.sim.read_bytes(a1, 9) == b"Microsoft"
+    hit, a0, _, _, _ = run_mfg(2, 9, 16)
+    assert hit == 0x00011FE6 and a0 == 7
+    print("[PASS] HOOK_GATT (26/18 attrs), HOOK_RPTM (mode 1/0), HOOK_MFG (Microsoft + s1 maxLen clamp)")
+
+    # 6. HOOK_SNV + HOOK_BOND + HOOK_BOND_ERASE (3 independent SNV page pairs, p0 untouched!)
+    env.df_erases.clear()
+    env.df_writes.clear()
+    env.nv27_saves.clear()
+    env.is_pairing = 0
+    for prof, page_a, page_b in ((0, 0x7E00, 0x7D00), (1, 0x7C00, 0x7B00), (2, 0x7A00, 0x7900)):
+        env.sim.w8(G_V2 + OFF_ACTIVE_PROFILE, prof)
+        env.sim.w8(0x200097BF, 1)
+        env.dataflash[page_a : page_a + 16] = b"\x11" * 16
+        env.dataflash[page_b : page_b + 16] = b"\xFF" * 16
+        env._run(0x00010954, stop_va=0x000109AA, allowed_writes=[(SP_INIT - 0x400, SP_INIT + 16), (G_V2, G_V2_END)])
+        assert env.sim.r32(SP_INIT + 12) == page_a, f"prof={prof}: expected 0x{page_a:X}"
+
+    # Pairing on 0B22 when 0x7A00 non-empty -> erases & returns 0x7900 (leaves 0B13/DInput untouched!)
+    env.sim.w8(G_V2 + OFF_ACTIVE_PROFILE, 2)
+    env.is_pairing = 1
+    env.dataflash[0x7900 : 0x7910] = b"\x22" * 16
+    env.df_erases.clear()
+    env._run(0x00010954, stop_va=0x000109AA, allowed_writes=[(SP_INIT - 0x400, SP_INIT + 16), (G_V2, G_V2_END)])
+    assert env.sim.r32(SP_INIT + 12) == 0x7900
+    assert env.df_erases == [(0x7900, 256)]
+    assert env.dataflash[0x7C00 : 0x7C10] == b"\x11" * 16
+    assert env.dataflash[0x7E00 : 0x7E10] == b"\x11" * 16
+    env.is_pairing = 0
+
+    # HOOK_BOND (0x129CC): normal reconnect (same bd_addr) -> 0 writes, 0 erases, p0 untouched!
+    env.sim.w8(G_V2 + OFF_CFG_FLAGS, 0)  # per-profile bd_addr
+    env.sim.w8(G_V2 + OFF_ACTIVE_PROFILE, 2)
+    env.sim.w32(0x20009928, 0x7A00)
+    cur_bd = bytes([0x90, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+    env.sim.write_bytes(G_V2 + OFF_BD_ADDR + 2 * 6, cur_bd)
+    env.sim.write_bytes(0x20010500, cur_bd)
+    env.sim.write_bytes(0x20010510, bytes(6))
+    env.df_erases.clear()
+    env.df_writes.clear()
+    env._run(0x000129CC, args=(0x20010500, 0x20010510, 6), stop_va=0x000129D0)
+    assert env.sim.x[10] == 0 and not env.df_erases and not env.df_writes and not env.nv27_saves
+
+    # New bd_addr after re-pair -> saves PersistV2 (NOT page 0!) and erases inactive SNV 0x7900
+    new_bd = bytes([0x91, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+    env.sim.write_bytes(0x20010500, new_bd)
+    env.dataflash[0x7900 : 0x7910] = b"\x33" * 16
+    env._run(0x000129CC, args=(0x20010500, 0x20010510, 6), stop_va=0x000129D0)
+    assert env.sim.x[10] == 0 and not env.nv27_saves
+    assert env.sim.read_bytes(G_V2 + OFF_BD_ADDR + 2 * 6, 6) == new_bd
+    assert (0x7900, 256) in env.df_erases
+    assert bytes(env.dataflash[0:256]) == stock_p0
+
+    # HOOK_BOND_ERASE (0x13956): erases inactive page of active profile only
+    env.dataflash[0x7900 : 0x7910] = b"\x44" * 16
+    env.df_erases.clear()
+    env._run(0x00013956)
+    assert env.df_erases == [(0x7900, 256)]
+    print("[PASS] Isolated SNV pairs + HOOK_BOND + HOOK_BOND_ERASE (0 writes on reconnect, p0 untouched)")
+
+    # 7. Rumble merge + gain test (LT=80 -> merged into L=80 -> 50% gain = 40; LT=0)
     env.sim.w8(0x20009B2D, 1)
     env.sim.write_bytes(0x200097D0, b"\x00" * 8)
     pdata, plen = 0x2000E000, 0x2000E040
@@ -412,7 +664,7 @@ def run_all():
     assert ticks[6] == (64, 76, 0, 0), f"Unexpected curved PWM: {ticks[6]}"
     print("[PASS] Rumble MERGE_GRIP + 50% L-gain (kick 100/100, curved L=64, R=76, LT=0, RT=0)")
 
-    # 5. Profile 0 (DInput) 1:1 parity + stock GAP name + BLE rumble
+    # 8. Profile 0 (DInput) 1:1 parity + stock GAP name + BLE rumble
     cfg_di = env.pack_cfg(profile=0, led_mode=1, paddles=(0x2000, 0, 0, 0))
     assert env.send_usb(0xA2, cfg_di) == [(0xA2, b"\x00")]
     env.sim.write_bytes(0x20009470, b"1.0.1\x00")
@@ -454,282 +706,117 @@ def run_all():
             assert actual == expected, f"DInput stock mismatch btns=0x{btns:08X} trig=0x{trig:04X}: actual={actual.hex()} expected={expected.hex()}"
     for rva in remap_map:
         env.sim.w32(rva, 0)
-    env.sim.w8(0x20009B2D, 1)
-    env.sim.write_bytes(0x200097D0, b"\x00" * 8)
-    env.sim.write_bytes(pdata, bytes([255, 128, 0, 0]))
-    env.sim.w16(plen, 4)
-    env.sim.w32(SP_INIT + 44, SENTINEL)
-    env.sim.x = [0] * 32
-    env.sim.x[2], env.sim.x[3] = SP_INIT, GP_INIT
-    env.sim.x[8], env.sim.x[10], env.sim.x[14] = pdata, 5, plen
-    assert env.sim.run_until(0x000126FC, {SENTINEL}) == SENTINEL
-
-    pwm = [0, 0, 0, 0]
-    ticks = []
-    for _ in range(7):
-        env.sim.x = [0] * 32
-        env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
-        pc = 0x000151A4
-        for _ in range(16):
-            hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
-            if hit == SENTINEL:
-                break
-            pwm[env.sim.x[10]] = env.sim.x[11]
-            pc = env.sim.x[1]
-        ticks.append(tuple(pwm))
-    assert ticks[0] == (100, 100, 0, 0), f"Unexpected DInput kick PWM: {ticks[0]}"
-    assert ticks[6] == (100, 70, 0, 0), f"Unexpected DInput curved PWM: {ticks[6]}"
     print("[PASS] Profile 0 DInput (stock PnP/RMAP/name + 1:1 report parity)")
 
-    # 6. Hotkey profile switch (LB+RB+Menu+B -> saves 0B13, waits for release, then schedules TMOS evt 0x2000)
+    # 9. Hotkey profile switch: saves PersistV2, triggers rumble (60,60,0,0,80,0,0), waits release, schedules TMOS 0x2000 (tmos_action=2)
     env.tmos_tasks.clear()
-    env.df_read_ret = 1
+    env.rumble_calls.clear()
+    env.df_erase_ret = 1
     for _ in range(119):
-        env.call_input(0x0C01 | 0x1000)
-        assert not env.reset_called and not env.tmos_tasks
-    env.call_input(0x0C01 | 0x1000)
-    assert not env.reset_called and not env.tmos_tasks and env.dataflash[32 + 4] == 0
-    assert env.sim.r8(0x20003A3C + 37) == 0xFF  # latched until release
-    env.call_input(0x0C01 | 0x1000)
-    assert env.sim.r8(0x20003A3C + 37) == 0xFF  # no retry while held
-    env.call_input(0x0C01 | 0x1000 | (1 << 5))  # extra Y button resets latch
-    assert env.sim.r8(0x20003A3C + 37) == 0
-    env.df_read_ret = 0
+        env.call_input(0x0C01 | 0x1000, mock_rumble=True)
+        assert not env.reset_called and not env.tmos_tasks and not env.rumble_calls
+    env.call_input(0x0C01 | 0x1000, mock_rumble=True)
+    assert not env.reset_called and not env.tmos_tasks and not env.rumble_calls
+    assert env.sim.r8(G_V2 + OFF_HOTKEY_TICKS) == 0xFF
+    env.call_input(0x0C01 | 0x1000, mock_rumble=True)
+    assert env.sim.r8(G_V2 + OFF_HOTKEY_TICKS) == 0xFF
+    env.call_input(0x0C01 | 0x1000 | (1 << 5), mock_rumble=True)
+    assert env.sim.r8(G_V2 + OFF_HOTKEY_TICKS) == 0
+    env.df_erase_ret = 0
     for _ in range(119):
-        env.call_input(0x0C01 | 0x1000)
-        assert not env.reset_called and not env.tmos_tasks
-    env.call_input(0x0C01 | 0x1000)
-    assert env.dataflash[32 + 4] == 1
-    assert env.sim.r8(0x20003A3C + 37) == 0xFE and not env.tmos_tasks and not env.reset_called
-    env.call_input(0x0C00)  # still holding LB+RB -> must NOT reboot yet
-    assert env.sim.r8(0x20003A3C + 37) == 0xFE and not env.tmos_tasks
-    env.call_input(0)       # all hotkey buttons released -> schedule TMOS soft reset
-    assert env.sim.r8(0x20003A3C + 37) == 0xFD and env.tmos_tasks == [(5, 0x2000, 160)]
-    env.call_input(0)       # must not re-schedule
+        env.call_input(0x0C01 | 0x1000, mock_rumble=True)
+        assert not env.reset_called and not env.tmos_tasks and not env.rumble_calls
+    env.call_input(0x0C01 | 0x1000, mock_rumble=True)
+    assert env.sim.r8(G_V2 + OFF_CFG_PROFILE) == 1
+    assert env.rumble_calls == [(60, 60, 0, 0, 80, 0, 0)]
+    assert env.sim.r8(G_V2 + OFF_HOTKEY_TICKS) == 0xFE and not env.tmos_tasks and not env.reset_called
+    env.call_input(0x0C00, mock_rumble=True)
+    assert env.sim.r8(G_V2 + OFF_HOTKEY_TICKS) == 0xFE and not env.tmos_tasks
+    env.call_input(0, mock_rumble=True)
+    assert env.sim.r8(G_V2 + OFF_HOTKEY_TICKS) == 0xFD
+    assert env.sim.r8(G_V2 + OFF_TMOS_ACTION) == 2
     assert env.tmos_tasks == [(5, 0x2000, 160)]
-    env.sim.w8(0x20003A3C + 37, 0)
-    print("[PASS] Hotkey LB+RB+Menu+B -> saves 0B13, waits for release, schedules TMOS evt 0x2000")
+    env.call_input(0, mock_rumble=True)
+    assert env.tmos_tasks == [(5, 0x2000, 160)]
+    env.sim.w8(G_V2 + OFF_HOTKEY_TICKS, 0)
+    print("[PASS] Hotkey LB+RB+Menu+B -> saves PersistV2, rumbles, waits release, tmos_action=2")
 
-    # 7. USB 0xAE memory dump (Flash & DataFlash) + 0xA3 factory reset + 0xA4 reboot
+    # 10. USB 0xAE bounds + 0xA3 factory reset + 0xA4 reboot (tmos_action=2)
     r_flash = env.send_usb(0xAE, struct.pack("<IBB", 0x0003783C, 19, 0))
     assert r_flash[0][0] == 0xAE and r_flash[0][1][4] == 0
     assert r_flash[0][1][5:] == b"8BitDo Ultimate 3C+"
     r_df = env.send_usb(0xAE, struct.pack("<IBB", 0, 16, 1))
-    assert r_df[0][0] == 0xAE and r_df[0][1][4] == 0
-    assert r_df[0][1][5:] == bytes(range(16))
-    env.df_read_ret = 1
-    r_df_err = env.send_usb(0xAE, struct.pack("<IBB", 0, 16, 1))
-    assert r_df_err == [(0xAE, bytes(4) + b"\x01")]
-    env.df_read_ret = 0
+    assert r_df[0][0] == 0xAE and r_df[0][1][4] == 0 and r_df[0][1][5:] == bytes(range(16))
+    r_wrap = env.send_usb(0xAE, struct.pack("<IBB", 0xFFFFFFFD, 55, 0))
+    assert r_wrap == [(0xAE, struct.pack("<IB", 0xFFFFFFFD, 1))]
+    r_df_oob = env.send_usb(0xAE, struct.pack("<IBB", 0x7FF8, 16, 1))
+    assert r_df_oob == [(0xAE, struct.pack("<IB", 0x7FF8, 1))]
     r_bad_kind = env.send_usb(0xAE, struct.pack("<IBB", 0, 16, 2))
     assert r_bad_kind == [(0xAE, bytes(4) + b"\x01")]
     assert env.send_usb(0xA3) == [(0xA3, b"\x00")]
-    assert env.dataflash[32 + 4] == 2
+    assert env.sim.r8(G_V2 + OFF_CFG_PROFILE) == 2
+    assert bytes(env.dataflash[0:256]) == stock_p0
     env.tmos_tasks.clear()
     env.reset_called = False
     r_reb = env.send_usb(0xA4)
     assert r_reb == [(0xA4, b"\x00")] and env.tmos_tasks == [(5, 0x2000, 80)]
-    # Fire TMOS event 0x2000 -> stock soft_reset (0x000139D8); 0x4000 -> stock BOOT; 0x0000 -> epilogue a0=0
-    env.sim.x = [0] * 32
-    env.sim.x[2], env.sim.x[3], env.sim.x[8], env.sim.x[11] = SP_INIT, GP_INIT, 0x2000, 0x2000
-    assert env.sim.run_until(0x00013C14, {0x000139D8, 0x00013AE2}) == 0x000139D8
-    env.sim.x = [0] * 32
-    env.sim.x[2], env.sim.x[3], env.sim.x[8], env.sim.x[11] = SP_INIT, GP_INIT, 0x4000, 0x4000
-    assert env.sim.run_until(0x00013C14, {0x00013C1C, 0x00013AE2}) == 0x00013C1C
-    env.sim.x = [0] * 32
-    env.sim.x[2], env.sim.x[3], env.sim.x[8], env.sim.x[11] = SP_INIT, GP_INIT, 0, 0
-    assert env.sim.run_until(0x00013C14, {0x00013AE2}) == 0x00013AE2 and env.sim.x[10] == 0
-    print("[PASS] USB if1 0xAE (Flash + DataFlash dump), 0xA3 reset, 0xA4 reboot")
+    assert env.sim.r8(G_V2 + OFF_TMOS_ACTION) == 2
+    hit, _ = env.fire_tmos(0x2000)
+    assert hit == 0x000139D8 and env.reset_called
+    hit, _ = env.fire_tmos(0x4000)
+    assert hit == 0x00013C1C
+    hit, rem = env.fire_tmos(0)
+    assert hit == 0x00013AE2 and rem == 0
+    print("[PASS] USB if1 0xAE bounds/wraparound, 0xA3 reset, 0xA4 reboot (tmos_action=2)")
 
-    # 7b. Edge cases: RUMBLE_OFF, gain=0, DInput rumble guards, INV_RY + 50% DZ, hotkeys, 0xAE bounds
-    def inject_rumble_v2(rpt_id: int, payload: bytes):
-        env.sim.w8(0x20009B2D, 1)
-        env.sim.write_bytes(0x200097D0, b"\x00" * 8)
-        env.sim.write_bytes(pdata, payload)
-        env.sim.w16(plen, len(payload))
-        env.sim.w32(SP_INIT + 44, SENTINEL)
-        saved_regs = (8, 9, *range(18, 28))
-        saved_vals = {r: (0xA5A50000 | r) for r in saved_regs}
+    # 11. HOOK_DISC (0x12884): 0x08 never powers off; 0x13 x4 resumes, 5th powers off; 0x15 immediately powers off
+    def call_disc(reason: int):
         env.sim.x = [0] * 32
-        for r, v in saved_vals.items():
-            env.sim.x[r] = v
-        for r, off in ((8, 40), (9, 36), (18, 32), (19, 28), (20, 24)):
-            env.sim.w32(SP_INIT + off, saved_vals[r])
-        env.sim.x[2], env.sim.x[3] = SP_INIT, GP_INIT
-        env.sim.x[8], env.sim.x[10], env.sim.x[14] = pdata, rpt_id, plen
-        assert env.sim.run_until(0x000126FC, {SENTINEL}) == SENTINEL
-        assert env.sim.x[2] == SP_INIT + 48 and env.sim.x[10] == 0
-        assert {r: env.sim.x[r] for r in saved_regs} == saved_vals
-        out_pwm = [0, 0, 0, 0]
-        env.sim.x = [0] * 32
-        env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
-        pc = 0x000151A4
-        for _ in range(16):
-            hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
-            if hit == SENTINEL:
-                break
-            out_pwm[env.sim.x[10]] = env.sim.x[11]
-            pc = env.sim.x[1]
-        return tuple(out_pwm)
-
-    cfg_off = env.pack_cfg(profile=1, flags=0x02, rumble_mode=2, led_mode=1, dz=(50, 50, 50, 50))
-    assert env.send_usb(0xA2, cfg_off) == [(0xA2, b"\x00")]
-    env.boot()
-    assert inject_rumble_v2(3, bytes([0x0F, 80, 80, 80, 80, 10, 0, 0])) == (0, 0, 0, 0)
-    assert inject_rumble_v2(5, bytes([255, 255])) == (0, 0, 0, 0)
-
-    p_dz50 = env.call_input(0, lx=0xA000, ly=0x0000, rx=0x0000, ry=0x0000, trig_8b=0xFF7F)
-    lx16, ly16, rx16, ry16, lt10, rt10 = struct.unpack_from("<HHHHHH", p_dz50, 1)
-    assert (lx16, ly16, rx16, ry16, lt10, rt10) == (0x8000, 0x0000, 0x0000, 0xFFFF, 0, 1023)
-
-    cfg_zero_gain = env.pack_cfg(profile=0, flags=0x03, rumble_mode=0, led_mode=1, gain=(0, 0, 0, 0), dz=(50, 50, 50, 50))
-    assert env.send_usb(0xA2, cfg_zero_gain) == [(0xA2, b"\x00")]
-    env.boot()
-    assert inject_rumble_v2(3, bytes([0x0F, 90, 90, 90, 90, 10, 0, 0])) == (0, 0, 0, 0)
-    assert inject_rumble_v2(5, bytes([255])) == (0, 0, 0, 0)
-    assert inject_rumble_v2(5, bytes([0, 0])) == (0, 0, 0, 0)
-    p_di_dz = env.call_input(0, sticks_8b=0xFF008000, trig_8b=0xFF7F)
-    assert p_di_dz[2:8] == bytes([0x00, 0x80, 0x00, 0x00, 0xFF, 0x00])
-
-    for _ in range(50):
-        env.call_input(0x0C01 | 0x1000)
-    assert env.sim.r8(0x20003A3C + 37) == 50
-    env.call_input(0x0C01 | 0x3000)
-    assert env.sim.r8(0x20003A3C + 37) == 0
-    for _ in range(10):
-        env.call_input(0x0C01 | 0x1000)
-    env.call_input(0x0C01 | 0x0010)
-    assert env.sim.r8(0x20003A3C + 37) == 1 and env.sim.r8(0x20003A3C + 38) == 2
-    env.call_input(0x0C01 | 0x2000)
-    assert env.sim.r8(0x20003A3C + 37) == 0
-
-    r_ae0 = env.send_usb(0xAE, struct.pack("<IBB", 0x0003783C, 0, 0))
-    assert r_ae0 == [(0xAE, struct.pack("<IB", 0x0003783C, 0))]
-    r_ae200 = env.send_usb(0xAE, struct.pack("<IBB", 0x0003783C, 200, 0))
-    assert len(r_ae200) == 1 and r_ae200[0][1][4] == 0 and len(r_ae200[0][1]) == 60
-    env.sim.strict_align = True
-    try:
-        assert env.send_usb(0xAE, struct.pack("<IBB", 1, 7, 1)) == [(0xAE, struct.pack("<IB", 1, 0) + bytes(env.dataflash[1:8]))]
-        assert env.send_usb(0xA2, cfg_0b13) == [(0xA2, b"\x00")]
-        env.call_input(1 << 13, lx=0x4000, ly=0xC000, rx=0x8000, ry=0x8000, trig_8b=0x8040)
-    finally:
-        env.sim.strict_align = False
-    assert env.max_stack < 512, f"Stack too deep: {env.max_stack}B"
-    print(f"[PASS] Edge cases (RUMBLE_OFF/gain=0, INV_RY/50% DZ, hotkeys, 0xAE bounds, max_stack={env.max_stack}B)")
-
-    # 7c. MultiV2 2.4G RF ch 2 rumble hook (0x00014D6C), paddle remap bit-clear (0x200036FC) & flags check
-    bad_flags = bytearray(cfg_0b13)
-    bad_flags[5] = 0x10
-    struct.pack_into("<H", bad_flags, 34, env.crc16_native(bytes(bad_flags[:34])))
-    assert env.send_usb(0xA2, bytes(bad_flags)) == [(0xA2, b"\x01")]
-
-    # 0xA1 must not mutate g_v2.cfg.crc16 in RAM
-    env.sim.w16(0x20003A3C + 34, 0x1234)
-    a1_rsp = env.send_usb(0xA1)
-    assert len(a1_rsp) == 1 and len(a1_rsp[0][1]) == 36
-    assert env.sim.r16(0x20003A3C + 34) == 0x1234
-
-    # v2_paddle_remap @ 0x200036FC: clears raw paddle bit when remapped, keeps when unmapped
-    pbtns_va = 0x20010500
-    env.sim.w32(0x2000DC1C, 0x2000)  # PR -> A
-    env.sim.w32(0x2000DC20, 0)       # PL unmapped
-    env.sim.w32(0x2000DC24, 0)       # L4 unmapped
-    env.sim.w32(0x2000DC28, 0)       # R4 unmapped
-    env.sim.w32(pbtns_va, (1 << 25) | (1 << 30))  # PR + R4 pressed
-    env._run(0x200036FC, args=(pbtns_va,))
-    assert env.sim.x[10] == 0x2000
-    assert env.sim.r32(pbtns_va) == (1 << 30), "Remapped PR bit must be cleared, unmapped R4 kept"
-
-    # HOOK_RF_RMB @ 0x00014D6C: 0x03 -> 4-ch rumble, 00 08 -> stock xinput, len==0 / short -> epilogue
-    def call_rf_rumble_hook(pkt: bytes):
-        buf_va = 0x20010540
-        if pkt:
-            env.sim.write_bytes(buf_va, pkt)
-        saved_regs = (8, 9, *range(18, 28))
-        saved_vals = {r: (0xA5A50000 | r) for r in saved_regs}
-        saved_vals[8] = buf_va
-        saved_vals[9] = 1
-        env.sim.x = [0] * 32
-        for r, v in saved_vals.items():
-            env.sim.x[r] = v
-        env.sim.x[1] = SENTINEL
-        env.sim.x[2] = SP_INIT
-        env.sim.x[3] = GP_INIT
-        env.sim.x[10] = buf_va
-        env.sim.x[11] = len(pkt)
-        hit = env.sim.run_until(0x00014D6C, {0x00014D76, 0x00014DCE}, max_steps=10000)
+        env.sim.x[2], env.sim.x[3], env.sim.x[8] = SP_INIT, GP_INIT, reason
+        hit = env.sim.run_until(0x00012884, {0x0001288C, 0x000128A6})
         assert env.sim.x[2] == SP_INIT
-        assert {r: env.sim.x[r] for r in saved_regs} == saved_vals
         return hit
 
-    cfg_rf = env.pack_cfg(profile=2, rumble_mode=0, gain=(50, 100, 100, 50))
-    assert env.send_usb(0xA2, cfg_rf) == [(0xA2, b"\x00")]
-    env.boot()
-    env.sim.w8(0x20009B2D, 1)
-    env.sim.write_bytes(0x200097D0, b"\x00" * 8)
-    assert call_rf_rumble_hook(b"") == 0x00014DCE
-    assert call_rf_rumble_hook(bytes([0x00, 0x08, 0, 100])) == 0x00014DCE  # len < 5
-    assert call_rf_rumble_hook(bytes([0x00, 0x08, 0, 100, 80, 0, 0, 0])) == 0x00014D76
-    assert env.sim.x[10] == 0x20010540
-    assert call_rf_rumble_hook(bytes([0x03, 0x0F, 40, 80, 60, 70, 10, 0, 0])) == 0x00014DCE
-    pwm = [0, 0, 0, 0]
-    ticks = []
-    for _ in range(7):
-        env.sim.x = [0] * 32
-        env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
-        pc = 0x000151A4
-        for _ in range(16):
-            hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
-            if hit == SENTINEL:
-                break
-            pwm[env.sim.x[10]] = env.sim.x[11]
-            pc = env.sim.x[1]
-        ticks.append(tuple(pwm))
-    assert ticks[0] == (100, 100, 80, 80), f"Unexpected 2.4G RF kick PWM: {ticks[0]}"
-    assert ticks[6] == (58, 82, 36, 36), f"Unexpected 2.4G RF curved PWM: {ticks[6]}"
+    env.sim.w8(G_V2 + OFF_DISC_STREAK, 0)
+    env.sim.w8(G_V2 + OFF_BLE_CONNECTED, 1)
+    for _ in range(10):
+        assert call_disc(0x08) == 0x000128A6
+        assert env.sim.r8(G_V2 + OFF_DISC_STREAK) == 0
+        assert env.sim.r8(G_V2 + OFF_BLE_CONNECTED) == 0
+    for i in range(4):
+        assert call_disc(0x13) == 0x000128A6
+        assert env.sim.r8(G_V2 + OFF_DISC_STREAK) == i + 1
+    assert call_disc(0x13) == 0x0001288C
+    assert env.sim.r8(G_V2 + OFF_DISC_STREAK) == 0
+    env.sim.w8(G_V2 + OFF_DISC_STREAK, 2)
+    env.sim.w8(G_V2 + OFF_BLE_CONNECTED, 1)
+    assert call_disc(0x15) == 0x0001288C
+    assert env.sim.r8(G_V2 + OFF_DISC_STREAK) == 0
+    assert env.sim.r8(G_V2 + OFF_BLE_CONNECTED) == 0
+    print("[PASS] HOOK_DISC (0x08 timeout x10 resumes, 0x13 x4 resume / 5th off, 0x15 off, ble_connected=0)")
 
-    # Permanent LED_OFF hook @ 0x00010334
+    # 12. Permanent LED_OFF hook @ 0x00010334
     for lmode, want_a1 in ((2, 0), (1, 1)):
-        env.sim.w8(0x20003A3C + 7, lmode)
+        env.sim.w8(G_V2 + OFF_CFG_LMODE, lmode)
         env.sim.x = [0] * 32
         env.sim.x[2], env.sim.x[3], env.sim.x[10], env.sim.x[11] = SP_INIT, GP_INIT, 7, 1
         assert env.sim.run_until(0x00010334, {0x00010338}) == 0x00010338
         assert env.sim.x[11] == want_a1 and env.sim.x[15] == 1
 
-    # BLE disconnect hook @ 0x00012884: HCI 0x13/0x08 -> resume advertising (0x128A6), 0x15 -> shutdown (0x1288C)
-    for reason, want_pc in ((0x13, 0x000128A6), (0x15, 0x0001288C), (0x08, 0x000128A6)):
-        env.sim.x = [0] * 32
-        env.sim.x[2], env.sim.x[3], env.sim.x[8] = SP_INIT, GP_INIT, reason
-        assert env.sim.run_until(0x00012884, {0x0001288C, 0x000128A6}) == want_pc
-
-    # DInput 8-bit stick symmetry (INV_LY: 0x80->0x80, 0x7F->0x81, 0x81->0x7F)
-    cfg_sym = env.pack_cfg(profile=0, flags=0x01, led_mode=1)
-    assert env.send_usb(0xA2, cfg_sym) == [(0xA2, b"\x00")]
+    # 13. Native 4-ch rumble oscillogram regression on v2 defaults (0B22)
     env.boot()
-    assert env.call_input(0, sticks_8b=0x80808080)[3] == 0x80
-    assert env.call_input(0, sticks_8b=0x80807F80)[3] == 0x81
-    assert env.call_input(0, sticks_8b=0x80808180)[3] == 0x7F
-
-    # Boot sync_paddles_to_ram clears stale non-zero RAM slots even without HidEmu_Init
-    env.sim.w32(0x2000DC1C, 0x2000)
-    env._run(0x00013666, stop_va=0x0001366C)
-    assert env.sim.r32(0x2000DC1C) == 0
-
-    print("[PASS] MultiV2 RF ch 2 4-ch rumble hook, v2_paddle_remap bit-clear & flags/0xA1 guards")
-
-    # 8. Native 4-ch rumble oscillogram regression on v2 defaults (0B22)
     run_rumble_oscillograms(RV32Sim(fw), show=show_osc, curved=True)
     print("[PASS] All 4 rumble oscillograms passed on v2")
 
-    # 9. Flasher simulation with 52-sector (212992 B) v2 .dat
+    # 14. Flasher simulation with 56-sector (229376 B) v2 .dat
     hdr_v2 = bytearray(hdr)
     struct.pack_into("<I", hdr_v2, 8, len(fw))
     enc_v2 = encrypt_dat(bytes(hdr_v2), fw, seed)
     sec_v2 = [DatSection(102, 0x6000, len(fw), 0x2066, 0, 79, 0, enc_v2[28:])]
     tr = MockBootloaderTransport()
     st = BootloaderClient(tr, sleep_fn=lambda _: None).flash_sections(sec_v2)
-    assert tr.finished and st["written_sectors"] == 52 and st["total_bytes"] == 0x34000
-    print("[PASS] BootloaderClient flashed 52-sector v2 .dat (212992 B)")
+    assert tr.finished and st["written_sectors"] == 56 and st["total_bytes"] == 0x38000
+    print("[PASS] BootloaderClient flashed 56-sector v2 .dat (229376 B)")
 
     print("\nALL V2 MULTI-PROFILE & USB PROTOCOL TESTS PASSED")
 

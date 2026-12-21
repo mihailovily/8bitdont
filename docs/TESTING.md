@@ -49,9 +49,9 @@ All six suites pass in the current development environment (`verify.py` runs `te
 | Suite                    | What it establishes                                                                                                                                                                                                                                                                                                                                                                                                           | What it does not establish                                                                                                                              |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test_patch_sim.py`    | v1 Report Maps, input fields, paddle/share behavior, rumble timelines, selected RV32/WCH instructions, C.JALR same-register behavior                                                                                                                                                                                                                                                                                          | Real BLE enumeration, host drivers, interrupts, or hardware timing                                                                                      |
-| `test_v2_sim.py`       | MultiV2 boot paths, profile identity, idempotent `BD_ADDR`, DIS `0x2A26`/`0x2A24`/`0x2A50` spoofing, RAM-assembled `0B13` Report Map, ConfigV1 persistence, `flags` `0..0x0F` & non-mutating `0xA1`, `v2_paddle_remap` bit-clear (`0x200036FC`), `HOOK_RF_RMB` (`0x00014D6C`) 4-ch RF rumble, `HOOK_RCURVE` (`0x0001514E -> 0x00014FEC`, `curved=True`), `HOOK_DISC` (`0x00012884`: `0x13`/`0x08`→`0x128A6`, `0x15`→`0x1288C`), `HOOK_LED` (stock untouched for `0`/`1`, off for `2`), `v2_hotkey_tick` release-before-reboot → TMOS `evt 0x2000`, aligned DataFlash mock checks, USB commands, selected DataFlash errors, ABI preservation, stock DInput differential parity | Real flash endurance, concurrent IRQs, Windows `xinputhid` enumeration, or iOS cache behavior |
+| `test_v2_sim.py`       | MultiV2 boot paths (`boot_mode=1/2`), profile identity, per-profile `bd_addr[3][6]`, atomic A/B `PersistV2` (`0x400`/`0x500`, migration, corrupt fallback, page 0 untouched), DIS `0x2A26`/`0x2A24`/`0x2A50`, `HOOK_MFG` (`"Microsoft"` + `s1 = maxLen` clamp), Flash `0B13` `202 B` / `0B22` `233 B` Report Maps (`0x0F:0x97` fix), `HOOK_GATT` (`26`/`18` attrs) & `HOOK_RPTM` (`1`/`0`), isolated SNV pairs (`0x7E00/7D00`, `0x7C00/7B00`, `0x7A00/7900`) + `HOOK_BOND`/`HOOK_BOND_ERASE` (0 writes on reconnect), `HOOK_DISC` (`0x08`×10 resume, `0x13`×4 resume / 5th off, `0x15` off, `ble_connected=0`) + `HOOK_BLE_CONN`, BT-only white LED blink → TMOS `0x2000`, `v2_paddle_remap` & no-chaining (`orig_btns`), exact Y-inversion center (`0x8000->0x8000`), `HOOK_RF_RMB`, `HOOK_RCURVE`, `HOOK_LED`, hotkey rumble/release, `0xAE` wraparound/`0x8000` bounds, 56-sector flasher, ABI & DInput parity | Real flash endurance, concurrent IRQs, Windows `xinputhid` enumeration, or iOS cache behavior |
 | `test_flasher.py`      | Full/incremental mock flashing, post-write CRC failure, unsafe range/overlap rejection, wrong-address ACK rejection, bounded permanent-BUSY behavior, `parse_hid_report_caps` (`rid == 0`), `parse_dat` trailing header check, Linux `usage_page=0` interface filtering (incl. `045E:0B22`), device selection, open retries, tracing, `--no-verify`                                                               | The actual CH585 bootloader implementation or USB disconnect behavior                                                                                   |
-| `test_config_proto.py` | Python ConfigV1 ↔ emulated firmware integration, strict `validate()`/`from_dict()` key & `flags` guards, JSON round-trip, reboot, DataFlash/flash reads, stock-size `0xAE` dumper, simulated 2.4G tunnel (`route=0x80 -> 0x00`), short-response and invalid-kind rejection                                                                                                                                         | Physical HID framing, RF tunnel latency/disconnects, or a real dump's correctness                                                                       |
+| `test_config_proto.py` | Python ConfigV1 ↔ emulated firmware integration (`0x8000` DataFlash, `p0[0:256]` untouched, `("erase", "write")` failure matrix), strict `validate()`/`from_dict()` key & `flags` guards, JSON round-trip, reboot, DataFlash/flash reads, stock-size `0xAE` dumper, simulated 2.4G tunnel (`route=0x80 -> 0x00`), short-response and invalid-kind rejection | Physical HID framing, RF tunnel latency/disconnects, or a real dump's correctness |
 | `test_adapter_sim.py`  | Adapter stock-size `0xAE` dumper (`176 640 B`), Adapter v2 switchable `XInput`/`045E:0B22` (EP0 descriptors/STALL, EP1 validator, EP2 OUT rumble, `AdConfigV1` persistence & `0xA3` reset, `0xA4` TMOS task), cross-firmware E2E GP↔AD paddle suppression & 4-ch RF rumble, ABI preservation, and `kind=2` rejection                                                                                         | Real adapter bootloader recovery, `stock_rf_enqueue` max payload, `045E:0B22` USB enumeration, or CH585 DataFlash driver alignment rules on silicon |
 | `test_flash_html.mjs`  | `flash.html` JS logic loaded directly via Node `vm`: CRC-16/MODBUS, `ConfigV1` binary/Python parity & strict validation (unknown keys, `flags`, `null`), `AdConfigV1` (`buildAdConfig`/`parseAdConfig`/`isAdapterV2Info`), `isDumperInfo`, `Star` bit & hex-grid reuse, `detectHidReports`, `hidExchange`, `hidReadMemory` (chunking/errors/abort), and 2.4G `route=0x80` / BOOT-disable guards | Real browser WebHID permissions, USB disconnects, or visual layout rendering                                                                            |
 
@@ -79,18 +79,26 @@ python csrc/build_ad_v2.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 The current MultiV2 and Adapter v2 builds are expected to report:
 
 ```text
-MultiV2:
-  tail:       3524/3536 B (0x0003922C..0x00039FF0)
-  ram_state:  40/40 B @ 0x20003A3C
+MultiV2 (56 sectors, 0x38000 / 229376 B):
+  tail:       5426/19920 B (0x0003922C..0x0003A75E)
+  ram_state:  72/484 B @ 0x20003880
   input_slot: 8/10 B @ 0x200037FE
-  ram_helper: 360/364 B @ 0x200038D0
-  hooks:      HOOK_LED 4/4, HOOK_TMOS 4/8, HOOK_BOOT 6/6, HOOK_NAME 4/4,
-              HOOK_RUMBLE 32/44, HOOK_USB 10/18, HOOK_RF_RMB 4/10,
-              HOOK_RCURVE 4/4, HOOK_DISC 8/8, HOOK_PAD 4/4
+  ram_helper: 88/120 B @ 0x20003808
+  hooks:      HOOK_LED 4/4, HOOK_SNV 4/4, HOOK_MFG 4/4, HOOK_RUMBLE 32/44,
+              HOOK_DISC 4/8, HOOK_BLE_CONN 4/4, HOOK_BOND 4/4, HOOK_NAME 4/4,
+              HOOK_GATT 4/4, HOOK_RPTM 4/4, HOOK_BOOT 6/6, HOOK_BOND_ERASE 6/6,
+              HOOK_TMOS 4/8, HOOK_USB 10/18, HOOK_RF_RMB 4/10, HOOK_RCURVE 4/4,
+              HOOK_PAD 4/4
+
+v1 / dumper / ad_dumper:
+  v1 0b13:    rmap=236 B, tail=444/464 B, input=398/614 B
+  v1 0b22:    rmap=233 B, tail=444/464 B, input=426/614 B
+  dumper:     tail=302/464 B @ 0x0003922C
+  ad_dumper:  dead_ble=302/348 B @ 0x0001097E
 
 Adapter v2:
-  dead_ble1: 1798/2590 B (0x0000FB84..0x0001028A)
-  dead_ble2: 518/566 B @ 0x000108A4
+  dead_ble1: 1816/2590 B (0x0000FB84..0x0001029C)
+  dead_ble2: 530/566 B @ 0x000108A4
   ram_state: 12/16 B @ 0x20008140
 ```
 
@@ -158,13 +166,15 @@ Do not test an extended image first. The risk order is stock rollback → stock-
 2. Confirm DataFlash layout, page-0 CRC (`0x935E`), and real bootloader limits (`0x6000..0x70000`, 106 sectors / 424 KB, `CS1` check at `0x20001C0A`).
 3. Confirm repeatable stock restore.
 
-### Gate C — extended MultiV2 *(Bootloader acceptance & USB/reconnect/rumble passed; host edge cases open)*
+### Gate C — extended MultiV2 *(52-sector verified; 56-sector ready for live re-flash)*
 
-1. **Done:** 52-sector MultiV2 (`212 992 B`) accepted by real bootloader; `0xA0..0xA4` and `0xAE` work over USB; `0..31` and `0x200..0x5FF` DataFlash preserved; `BD_ADDR` reconnect, `HOOK_DISC`, and `HOOK_RCURVE` (`0x14FEC`) verified.
-2. **Open hardware checks:**
-   - **Windows `Problem : 10` (`0xC0110004`):** diagnose `HID\...&IG_00` start failure under `xinputhid.sys` (inspect stock GATT extras and Steam Extended Feature Support Driver).
-   - **Hotkey release-before-reboot:** hold `Menu + LB + RB + A/B/X` (~1–1.5 s), release all buttons, and confirm clean reboot into the new profile (not `BOOT`).
-   - **iOS `0B13` DIS spoofing:** tap *Forget This Device* on iOS, re-pair `0B13`, and confirm whether `0x2A26 = "5.23.6.0"`, `0x2A24 = "1914"`, `0x2A50 = 0x0523` clears the firmware-update warning (if not, plan `HOOK_MFG` `"Microsoft"` after expanding `TAIL`).
+1. **Done (52-sector):** accepted by real bootloader; `0xA0..0xA4` and `0xAE` work over USB; `0..31` and `0x200..0x5FF` DataFlash preserved; `BD_ADDR` reconnect, `HOOK_DISC`, and `HOOK_RCURVE` (`0x14FEC`) verified.
+2. **Ready to verify on 56-sector (`0x38000` / `229 376 B`):**
+   - **Windows `Problem : 10` (`0xC0110004`) fix:** re-pair and confirm `HID\...&IG_00` starts cleanly with `0x0F:0x97` `75 04 95 01` + `HOOK_GATT` (18 attrs) + `HOOK_RPTM` (`mode=0`).
+   - **Isolated SNV bonding & A/B `PersistV2`:** pair `0B22` and `0B13` with separate hosts, switch back and forth, and verify neither host drops its bond and DataFlash page 0 stays untouched.
+   - **BT-only white LED blink & `HOOK_DISC`:** verify 1/2/3 white blinks → preset `4/16` in BT mode (suppressed in USB mode), and verify `0x08` timeout always resumes while `0x13` powers off only on the 5th consecutive disconnect.
+   - **Hotkey tactile rumble & release-before-reboot:** hold `Menu + LB + RB + A/B/X` (~1–1.5 s), feel short pulse, release all buttons, and confirm clean reboot into the new profile (not `BOOT`).
+   - **iOS `0B13` DIS spoofing:** tap *Forget This Device* on iOS, re-pair `0B13`, and confirm `"Microsoft"` (`0x2A29`) + `"5.23.6.0"` (`0x2A26`) + `"1914"` (`0x2A24`) + `0x0523` (`0x2A50`) clear any warning.
 
 ### Quick hardware diagnostics
 

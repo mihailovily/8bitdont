@@ -36,14 +36,14 @@ void usb_dumper_cmd(const uint8_t *buf) {
         rsp[1] = buf[3];
         rsp[2] = buf[4];
         rsp[3] = buf[5];
-        if (kind == 0u) {
+        if (kind == 0u && (n == 0u || addr <= 0xFFFFFFFFu - (n - 1u))) {
             const volatile uint8_t *src = (const volatile uint8_t *)addr;
             for (uint32_t i = 0; i < n; i++) {
                 rsp[5u + i] = src[i];
             }
             rsp[4] = 0u;
             stock_send_vendor_rsp(0xAEu, rsp, 5u + n);
-        } else if (kind == 1u) {
+        } else if (kind == 1u && addr < 0x8000u && n <= 0x8000u - addr) {
             if (n == 0u) {
                 rsp[4] = 0u;
                 stock_send_vendor_rsp(0xAEu, rsp, 5u);

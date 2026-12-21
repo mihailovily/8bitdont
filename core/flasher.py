@@ -29,7 +29,7 @@ STATUS_BUSY = 0x0010
 SECTOR_SIZE = 0x1000
 MAX_CHUNK = 0x2E
 APP_FLASH_START = 0x6000
-APP_FLASH_END = 0x3A000
+APP_FLASH_END = 0x70000
 
 
 def crc16_modbus(data: bytes) -> int:
@@ -711,6 +711,9 @@ def main():
         )
     trace_fn, trace_close = make_trace_logger(args.trace)
     try:
+        if args.backup_dir:
+            bkp = backup_firmware_file(args.dat, args.backup_dir)
+            print(f"Backed up to {bkp}")
         devs = [d for d in enumerate_devices() if d["role"] == "boot"]
         dev = None
         if devs:
@@ -748,9 +751,6 @@ def main():
         if dev is None:
             print("Bootloader device (2DC8:2065) not found.", file=sys.stderr)
             sys.exit(1)
-        if args.backup_dir:
-            bkp = backup_firmware_file(args.dat, args.backup_dir)
-            print(f"Backed up to {bkp}")
         tr = open_transport(dev, in_rid=args.in_rid, out_rid=args.out_rid, trace=trace_fn)
         try:
             client = BootloaderClient(tr)

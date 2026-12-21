@@ -25,7 +25,7 @@ flowchart LR
     bld["csrc/build.py (find_gcc)"]
   end
 
-  subgraph TOOLS["tools/ — основные инструменты (7)"]
+  subgraph TOOLS["tools/ — основные инструменты (8)"]
     ia["inspect_adapter.py"]
     ib["inspect_boot.py"]
     me["make_elf.py"]
@@ -33,6 +33,7 @@ flowchart LR
     ca["check_ad_layout.py"]
     fp["find_paddles.py"]
     av["audit_v2_spots.py"]
+    d4["diag_stage4.py"]
   end
 
   subgraph ARCHIVE["tools/archive/ — разовые RE-скрипты (14)"]
@@ -74,6 +75,8 @@ flowchart LR
   ad_bin --> ca
   gp_dat --> ca
   bl_bin --> ib
+  bl_bin --> d4
+  gp_dat --> d4
   gp_dat --> fp
   gp_dat --> av
   gp_dat --> dbr
@@ -113,7 +116,7 @@ flowchart TD
 
 ---
 
-## Основные скрипты — `tools/` (7 файлов)
+## Основные скрипты — `tools/` (8 файлов)
 
 Активные и переиспользуемые инструменты. Запускать из корня репозитория.
 
@@ -126,6 +129,7 @@ flowchart TD
 | `check_ad_layout.py` | `firmware/3c_plus_ad.elf`, `3c_plus_ad.bin`, GP `.dat` | Вывод в stdout (временный GP ELF удаляется) | `r79_tool.py`, `csrc/build.py`, `objdump` | Проверка хуков, RAM-раскладки и внешних ссылок на мёртвые зоны BLE (`AD BLE_A`, `AD GAPRole/Bond`) |
 | `find_paddles.py` | `firmware/Ultimate_3C_Plus_r79_V1.02.dat`, `r79_masks.json` | Вывод в stdout | `r79_tool.py` | Поиск вызовов `0x20003746`, `bseti` для битов лепестков (21, 25, 26, 30) и ссылок на слоты ремапа (`0x2000DC1C..DC28`). Экспортирует `dis32` и `sext` |
 | `audit_v2_spots.py` | `firmware/Ultimate_3C_Plus_r79_V1.02.dat` | Вывод в stdout | `r79_tool.py` | Дамп USB vendor dispatcher, `HidEmu_Init` и поиск XREF к `adv/scan` и `INPUT_SLOT` для MultiV2 |
+| `diag_stage4.py` | `backups/bootloader_stock.bin`, GP `.dat` | Вывод в stdout | `r79_tool.py`, `csrc/build.py`, `objdump` | Дизассемблирование `r79` в бутлоадере, `is_snv_nonempty`, `DIS 0x2A29`, `boot_mode` (экспортирует `build_fake_elf`) |
 
 ### Примеры запуска
 
