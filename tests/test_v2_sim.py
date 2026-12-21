@@ -560,6 +560,74 @@ def run_all():
     assert env.max_stack < 512, f"Stack too deep: {env.max_stack}B"
     print(f"[PASS] Edge cases (RUMBLE_OFF/gain=0, INV_RY/50% DZ, hotkeys, 0xAE bounds, max_stack={env.max_stack}B)")
 
+    # 7c. MultiV2 2.4G RF ch 2 rumble hook (0x00014D6C), paddle remap bit-clear (0x200036FC) & flags check
+    bad_flags = bytearray(cfg_0b13)
+    bad_flags[5] = 0x10
+    struct.pack_into("<H", bad_flags, 34, env.crc16_native(bytes(bad_flags[:34])))
+    assert env.send_usb(0xA2, bytes(bad_flags)) == [(0xA2, b"\x01")]
+
+    # 0xA1 must not mutate g_v2.cfg.crc16 in RAM
+    env.sim.w16(0x20003A3C + 34, 0x1234)
+    a1_rsp = env.send_usb(0xA1)
+    assert len(a1_rsp) == 1 and len(a1_rsp[0][1]) == 36
+    assert env.sim.r16(0x20003A3C + 34) == 0x1234
+
+    # v2_paddle_remap @ 0x200036FC: clears raw paddle bit when remapped, keeps when unmapped
+    pbtns_va = 0x20010500
+    env.sim.w32(0x2000DC1C, 0x2000)  # PR -> A
+    env.sim.w32(0x2000DC20, 0)       # PL unmapped
+    env.sim.w32(0x2000DC24, 0)       # L4 unmapped
+    env.sim.w32(0x2000DC28, 0)       # R4 unmapped
+    env.sim.w32(pbtns_va, (1 << 25) | (1 << 30))  # PR + R4 pressed
+    env._run(0x200036FC, args=(pbtns_va,))
+    assert env.sim.x[10] == 0x2000
+    assert env.sim.r32(pbtns_va) == (1 << 30), "Remapped PR bit must be cleared, unmapped R4 kept"
+
+    # HOOK_RF_RMB @ 0x00014D6C: 0x03 -> 4-ch rumble, 00 08 -> stock xinput, len==0 / short -> epilogue
+    def call_rf_rumble_hook(pkt: bytes):
+        buf_va = 0x20010540
+        if pkt:
+            env.sim.write_bytes(buf_va, pkt)
+        saved_regs = (8, 9, *range(18, 28))
+        saved_vals = {r: (0xA5A50000 | r) for r in saved_regs}
+        saved_vals[8] = buf_va
+        saved_vals[9] = 1
+        env.sim.x = [0] * 32
+        for r, v in saved_vals.items():
+            env.sim.x[r] = v
+        env.sim.x[1] = SENTINEL
+        env.sim.x[2] = SP_INIT
+        env.sim.x[3] = GP_INIT
+        env.sim.x[10] = buf_va
+        env.sim.x[11] = len(pkt)
+        hit = env.sim.run_until(0x00014D6C, {0x00014D76, 0x00014DCE}, max_steps=10000)
+        assert env.sim.x[2] == SP_INIT
+        assert {r: env.sim.x[r] for r in saved_regs} == saved_vals
+        return hit
+
+    cfg_rf = env.pack_cfg(profile=2, rumble_mode=0, gain=(50, 100, 100, 50))
+    assert env.send_usb(0xA2, cfg_rf) == [(0xA2, b"\x00")]
+    env.boot()
+    env.sim.w8(0x20009B2D, 1)
+    env.sim.write_bytes(0x200097D0, b"\x00\x00\x00\x00")
+    assert call_rf_rumble_hook(b"") == 0x00014DCE
+    assert call_rf_rumble_hook(bytes([0x00, 0x08, 0, 100])) == 0x00014DCE  # len < 5
+    assert call_rf_rumble_hook(bytes([0x00, 0x08, 0, 100, 80, 0, 0, 0])) == 0x00014D76
+    assert env.sim.x[10] == 0x20010540
+    assert call_rf_rumble_hook(bytes([0x03, 0x0F, 40, 80, 60, 70, 5, 0, 0])) == 0x00014DCE
+    pwm = [0, 0, 0, 0]
+    env.sim.x = [0] * 32
+    env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
+    pc = 0x000151A4
+    for _ in range(16):
+        hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
+        if hit == SENTINEL:
+            break
+        pwm[env.sim.x[10]] = env.sim.x[11]
+        pc = env.sim.x[1]
+    assert tuple(pwm) == (30, 70, 40, 40), f"Unexpected 2.4G RF 4-ch PWM: {pwm}"
+    print("[PASS] MultiV2 RF ch 2 4-ch rumble hook, v2_paddle_remap bit-clear & flags/0xA1 guards")
+
     # 8. Native 4-ch rumble oscillogram regression on v2 defaults (0B22)
     run_rumble_oscillograms(RV32Sim(fw), show=show_osc)
     print("[PASS] All 4 rumble oscillograms passed on v2")

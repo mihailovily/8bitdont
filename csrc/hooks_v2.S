@@ -37,3 +37,23 @@ hook_usb_entry:
 build_input_report:
     lui   t0, %hi(build_input_report_v2)
     jalr  x0, %lo(build_input_report_v2)(t0)
+
+.section .hook_rf_rumble, "ax", @progbits
+.globl hook_rf_rumble_entry
+hook_rf_rumble_entry:
+    j     v2_rf_rumble_trampoline
+
+.section .tail_text, "ax", @progbits
+.globl v2_rf_rumble_trampoline
+v2_rf_rumble_trampoline:
+    jal   ra, v2_rf_rumble_hook
+    bnez  a0, 1f
+    mv    a0, s0
+    j     stock_rf_rumble_xinput
+1:
+    j     stock_rf_rumble_epilogue
+
+.section .hook_pad, "ax", @progbits
+.globl hook_pad_entry
+hook_pad_entry:
+    j     v2_paddle_remap

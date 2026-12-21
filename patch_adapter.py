@@ -11,6 +11,7 @@ from r79_tool import decrypt_dat, encrypt_dat, fix_checksums, load_seed_table
 ROOT = Path(__file__).resolve().parent
 DEFAULT_AD_DAT = "Ultimate_3C_Plus_Adapter_r79_V1.02.dat"
 AD_DUMPER_BLOB = ROOT / "patches" / "ad_dumper_blob.json"
+AD_V2_BLOB = ROOT / "patches" / "ad_v2_blob.json"
 
 
 def load_ad_dumper_blob(path: Path = AD_DUMPER_BLOB) -> dict:
@@ -53,6 +54,32 @@ def apply_adapter_dumper(orig_bin: bytes, blob_path: Path = AD_DUMPER_BLOB) -> b
     return fix_checksums(bytes(buf))
 
 
+def apply_adapter_v2(orig_bin: bytes, blob_path: Path = AD_V2_BLOB) -> bytes:
+    blob = load_ad_dumper_blob(blob_path)
+    if len(orig_bin) != blob["image_size"]:
+        raise ValueError(f"Unexpected adapter image size: {len(orig_bin)} != {blob['image_size']}")
+    checks = [
+        ("Active mode == 2 (0x2B0B4)", orig_bin[0x2B0B4] == 0x02),
+        ("Mode check (0x02632)",       orig_bin[0x02632:0x0263A] == bytes.fromhex("83c7418405476399")),
+        ("Boot USB_Init (0x02660)",    orig_bin[0x02660:0x02668] == bytes.fromhex("97e000e0e780e003")),
+        ("EP0 GET_DESC (0x02AE6)",     orig_bin[0x02AE6:0x02AFA] == bytes.fromhex("3c31834925001947a207b3e93701a183138401a9")),
+        ("USB epilogue (0x03462)",     orig_bin[0x03462:0x0346A] == bytes.fromhex("f6406644d6444649")),
+        ("USB 0x77 slot (0x0348E)",    orig_bin[0x0348E:0x034A0] == bytes.fromhex("13077007e398e7fc01468145130570072daa")),
+        ("EP1 validator (0x038A0)",    orig_bin[0x038A0:0x038A8] == bytes.fromhex("9c2189e788313115")),
+        ("EP2 rumble (0x03BC6)",       orig_bin[0x03BC6:0x03BDA] == bytes.fromhex("91ea1831a1476317f700894693f5f50f6fd02f97")),
+        ("XInput head (0x03CDE)",      orig_bin[0x03CDE:0x03CE8] == bytes.fromhex("397122dc2e8426da5146")),
+        ("df_read sig (0x0A7A4)",      orig_bin[0x0A7A4:0x0A7AC] == bytes.fromhex("aa872e8589eab286")),
+        ("send_vendor_rsp (0x0AADA)",  orig_bin[0x0AADA:0x0AAE2] == bytes.fromhex("1d71a2cca6cacac8")),
+    ]
+    failed = [name for name, ok in checks if not ok]
+    if failed:
+        raise ValueError("Adapter v1.02 v2-signature mismatch: " + ", ".join(failed))
+
+    buf = bytearray(orig_bin)
+    _write_chunks(buf, blob["chunks"])
+    return fix_checksums(bytes(buf))
+
+
 def find_adapter_dat(explicit: str | None) -> Path:
     if explicit:
         p = Path(explicit)
@@ -70,21 +97,32 @@ def find_adapter_dat(explicit: str | None) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ 2.4G Adapter Patcher")
     parser.add_argument("-i", "--input", help="Path to stock adapter .dat")
-    parser.add_argument("-p", "--profile", choices=("dumper",), default="dumper")
+    parser.add_argument("-p", "--profile", choices=("dumper", "v2"), default="v2")
     args = parser.parse_args()
 
     dat_path = find_adapter_dat(args.input)
+    raw_in = dat_path.read_bytes()
+    if len(raw_in) < 28:
+        raise ValueError("Truncated adapter .dat header")
+    ver, addr, plen, pid, _, rev, _ = struct.unpack_from("<7I", raw_in, 0)
+    if (ver, addr, pid, rev, plen) != (102, 0x6000, 0x2069, 79, 176640):
+        raise ValueError(
+            f"Expected 3C+ adapter v1.02 (addr=0x6000, PID=0x2069, r79, 176640B), "
+            f"got v{ver/100:.2f} addr=0x{addr:X} PID=0x{pid:04X} r{rev} {plen}B"
+        )
     seed = load_seed_table()
     hdr, orig_bin = decrypt_dat(dat_path, seed)
-    ver, addr, plen, pid, _, rev, _ = struct.unpack_from("<7I", hdr, 0)
-    if pid != 0x2069 or rev != 79 or plen != 176640:
-        raise ValueError(f"Expected 3C+ adapter firmware (PID=0x2069, r79, 176640B), got PID=0x{pid:04X}, r{rev}, {plen}B")
 
     _, cs1_s, cs1_c, cs2_s, cs2_c = calc_checksums(orig_bin)
     if cs1_s != cs1_c or cs2_s != cs2_c:
         raise ValueError("Corrupt input adapter checksums")
 
-    patched = apply_adapter_dumper(orig_bin)
+    if args.profile == "v2":
+        patched = apply_adapter_v2(orig_bin)
+        suffix = "_Switchable0B22"
+    else:
+        patched = apply_adapter_dumper(orig_bin)
+        suffix = "_Dumper0xAE"
     _, pcs1_s, pcs1_c, pcs2_s, pcs2_c = calc_checksums(patched)
     if pcs1_s != pcs1_c or pcs2_s != pcs2_c:
         raise RuntimeError(
@@ -92,15 +130,22 @@ def main() -> None:
             f"CS1 {pcs1_s:08X}!={pcs1_c:08X}, CS2 {pcs2_s:08X}!={pcs2_c:08X}"
         )
 
-    out_dat = dat_path.with_name(f"{dat_path.stem}_Dumper0xAE.dat")
-    out_bin = dat_path.with_name(f"{dat_path.stem}_Dumper0xAE.bin")
+    out_dat = dat_path.with_name(f"{dat_path.stem}{suffix}.dat")
+    out_bin = dat_path.with_name(f"{dat_path.stem}{suffix}.bin")
     enc = encrypt_dat(hdr, patched, seed)
     out_dat.write_bytes(enc)
     out_bin.write_bytes(patched)
-
-    rt_hdr, rt_bin = decrypt_dat(out_dat, seed)
-    if rt_hdr != hdr or rt_bin != patched:
-        raise RuntimeError("Adapter round-trip mismatch")
+    try:
+        rt_hdr, rt_bin = decrypt_dat(out_dat, seed)
+        if rt_hdr != hdr or rt_bin != patched:
+            raise RuntimeError("Adapter round-trip mismatch")
+        _, r1s, r1c, r2s, r2c = calc_checksums(rt_bin)
+        if r1s != r1c or r2s != r2c:
+            raise RuntimeError("Adapter post-write checksum mismatch")
+    except Exception:
+        out_dat.unlink(missing_ok=True)
+        out_bin.unlink(missing_ok=True)
+        raise
     sha = hashlib.sha256(enc).hexdigest()[:16]
     print(f"[OK] {out_dat.name} ({len(enc)} B, sha256:{sha}...) | CS1={pcs1_s:08X} CS2={pcs2_s:08X}")
 

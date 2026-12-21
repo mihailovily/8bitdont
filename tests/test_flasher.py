@@ -111,6 +111,8 @@ def run_tests():
         "06 a0 ff 09 01 a1 01 85 02 09 02 a1 00 09 03 15 00 25 ff 75 08 95 3f 81 02 85 81 09 05 91 02 c0 c0"
     )
     assert parse_hid_report_caps(if1_desc) == (0x02, 0x81, 64, 64)
+    rid0_desc = bytes.fromhex("06 a0 ff 09 01 a1 01 75 08 95 40 81 02 91 02 c0")
+    assert parse_hid_report_caps(rid0_desc) == (0, 0, 64, 64)
 
     stock_dat = ROOT / "firmware" / "Ultimate_3C_Plus_r79_V1.02.dat"
     patched_dat = ROOT / "firmware" / "Ultimate_3C_Plus_r79_V1.02_XboxElite2.dat"
@@ -280,7 +282,7 @@ def run_tests():
     assert select_device([dev_a]) is dev_a
     assert select_device([dev_a, dev_b], "SER-BBB") is dev_b
     assert select_device([dev_a, dev_b], "dev/a") is dev_a
-    for bad_args in (([], None), ([dev_a, dev_b], None), ([dev_a, dev_b], "SER-"), ([dev_a, dev_b], "NOPE")):
+    for bad_args in (([], None), ([dev_a, dev_b], None), ([dev_a, dev_b], "   "), ([dev_a, dev_b], "SER-"), ([dev_a, dev_b], "NOPE")):
         try:
             select_device(*bad_args)
             raise AssertionError(f"Expected select_device error for {bad_args}")
@@ -337,20 +339,26 @@ def run_tests():
             assert "Trailing truncated header" in str(exc)
 
     fake_hid = types.ModuleType("hid")
-    fake_hid.enumerate = lambda vid: [
+    fake_devs = [
         {"vendor_id": 0x2DC8, "product_id": 0x2066, "usage_page": 0, "interface_number": 0, "path": b"gp/if0"},
         {"vendor_id": 0x2DC8, "product_id": 0x2066, "usage_page": 0, "interface_number": 1, "path": b"gp/if1"},
         {"vendor_id": 0x2DC8, "product_id": 0x2069, "usage_page": 0, "interface_number": 0, "path": b"ad/if0"},
         {"vendor_id": 0x2DC8, "product_id": 0x2069, "usage_page": 0, "interface_number": 1, "path": b"ad/if1"},
         {"vendor_id": 0x2DC8, "product_id": 0x207D, "usage_page": 0, "interface_number": 0, "path": b"idle/if0"},
         {"vendor_id": 0x2DC8, "product_id": 0x2066, "usage_page": 0xFFA0, "interface_number": 1, "path": b"gp/ffa0"},
+        {"vendor_id": 0x045E, "product_id": 0x0B22, "usage_page": 0, "interface_number": 0, "path": b"xb/if0"},
+        {"vendor_id": 0x045E, "product_id": 0x0B22, "usage_page": 0, "interface_number": 1, "path": b"xb/if1"},
+        {"vendor_id": 0x045E, "product_id": 0x0B22, "usage_page": 0xFFA0, "interface_number": 1, "path": b"xb/ffa0"},
     ]
+    fake_hid.enumerate = lambda vid: [d for d in fake_devs if d["vendor_id"] == vid]
     old_hid = sys.modules.get("hid")
     sys.modules["hid"] = fake_hid
     try:
         found = enumerate_devices()
         paths = [d["path"] for d in found]
-        assert paths == [b"gp/ffa0", b"gp/if1", b"ad/if1", b"idle/if0"], f"Unexpected enumerate_devices: {paths}"
+        assert paths == [b"gp/ffa0", b"xb/ffa0", b"gp/if1", b"ad/if1", b"idle/if0", b"xb/if1"], (
+            f"Unexpected enumerate_devices: {paths}"
+        )
     finally:
         if old_hid is None:
             sys.modules.pop("hid", None)

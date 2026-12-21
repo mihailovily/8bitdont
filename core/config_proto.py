@@ -98,9 +98,17 @@ class DeviceInfo:
         return self.version == 0 and bool(self.features & 0x80)
 
     @property
+    def is_adapter_v2(self) -> bool:
+        return bool(self.features & 0x02) and self.cfg_size == 8
+
+    @property
     def profile_name(self) -> str:
         if self.is_dumper:
             return "Stock + 0xAE Dumper"
+        if self.is_adapter_v2:
+            return {0: "Stock XInput (2DC8:2069)", 1: "USB HID Xbox Elite 2 (045E:0B22)"}.get(
+                self.active_profile, f"Unknown ({self.active_profile})"
+            )
         return PROFILE_NAMES.get(self.active_profile, f"Unknown ({self.active_profile})")
 
 
@@ -115,20 +123,26 @@ class ConfigV1:
     paddles: tuple[int, int, int, int] = (0, 0, 0, 0)
 
     def validate(self) -> None:
-        if self.ble_profile not in (PROFILE_DINPUT, PROFILE_0B13, PROFILE_0B22):
-            raise ValueError(f"Invalid ble_profile: {self.ble_profile}")
-        if not (0 <= self.flags <= 0xFF):
-            raise ValueError(f"Invalid flags: {self.flags}")
-        if self.rumble_mode not in (RUMBLE_NATIVE_4CH, RUMBLE_MERGE_GRIP, RUMBLE_OFF):
-            raise ValueError(f"Invalid rumble_mode: {self.rumble_mode}")
-        if self.led_mode not in (LED_PROFILE_BLINK, LED_STOCK, LED_OFF):
-            raise ValueError(f"Invalid led_mode: {self.led_mode}")
-        if len(self.rumble_gain) != 4 or any(not (0 <= g <= 100) for g in self.rumble_gain):
-            raise ValueError(f"rumble_gain must be 4 values in 0..100: {self.rumble_gain}")
-        if len(self.deadzone) != 4 or any(not (0 <= d <= 50) for d in self.deadzone):
-            raise ValueError(f"deadzone must be 4 values in 0..50: {self.deadzone}")
-        if len(self.paddles) != 4 or any(not (0 <= p <= 0xFFFFFFFF) for p in self.paddles):
-            raise ValueError(f"paddles must be 4 u32 masks: {self.paddles}")
+        def chk_int(val, lo: int, hi: int, name: str) -> None:
+            if not isinstance(val, int) or isinstance(val, bool) or not (lo <= val <= hi):
+                raise ValueError(f"Invalid {name}: {val!r}")
+
+        chk_int(self.ble_profile, PROFILE_DINPUT, PROFILE_0B22, "ble_profile")
+        chk_int(self.flags, 0, 0x0F, "flags")
+        chk_int(self.rumble_mode, RUMBLE_NATIVE_4CH, RUMBLE_OFF, "rumble_mode")
+        chk_int(self.led_mode, LED_PROFILE_BLINK, LED_OFF, "led_mode")
+        if not isinstance(self.rumble_gain, (list, tuple)) or len(self.rumble_gain) != 4:
+            raise ValueError(f"rumble_gain must have 4 elements: {self.rumble_gain!r}")
+        for i, g in enumerate(self.rumble_gain):
+            chk_int(g, 0, 100, f"rumble_gain[{i}]")
+        if not isinstance(self.deadzone, (list, tuple)) or len(self.deadzone) != 4:
+            raise ValueError(f"deadzone must have 4 elements: {self.deadzone!r}")
+        for i, dz in enumerate(self.deadzone):
+            chk_int(dz, 0, 50, f"deadzone[{i}]")
+        if not isinstance(self.paddles, (list, tuple)) or len(self.paddles) != 4:
+            raise ValueError(f"paddles must have 4 elements: {self.paddles!r}")
+        for i, p in enumerate(self.paddles):
+            chk_int(p, 0, 0xFFFFFFFF, f"paddles[{i}]")
 
     def to_bytes(self) -> bytes:
         self.validate()
@@ -194,6 +208,10 @@ class ConfigV1:
     def from_dict(cls, d: dict) -> "ConfigV1":
         if not isinstance(d, dict):
             raise ValueError("ConfigV1 JSON must be an object")
+        valid_keys = {"ble_profile", "flags", "rumble_mode", "led_mode", "rumble_gain", "deadzone", "paddles"}
+        unknown = sorted(set(d) - valid_keys)
+        if unknown:
+            raise ValueError(f"Unknown ConfigV1 key(s): {', '.join(unknown)}")
 
         def req_int(val, name: str) -> int:
             if not isinstance(val, int) or isinstance(val, bool):
@@ -232,6 +250,8 @@ class VendorHidClient:
         self.route = route & 0xFF
 
     def _build_req(self, cmd: int, payload: bytes = b"") -> bytes:
+        if self.tr.out_len < 3:
+            raise ValueError(f"HID output report too short: {self.tr.out_len}")
         if len(payload) > self.tr.out_len - 3:
             raise ValueError(f"Vendor payload too large: {len(payload)}")
         pkt = bytes([self.tr.out_rid & 0xFF, self.route, cmd & 0xFF]) + payload
@@ -274,6 +294,27 @@ class VendorHidClient:
         rsp = self._exchange(CMD_READ_CFG)
         return ConfigV1.from_bytes(rsp[:CFG_SIZE])
 
+    def read_adapter_config(self) -> tuple[int, int]:
+        rsp = self._exchange(CMD_READ_CFG)
+        if len(rsp) < 8:
+            raise OSError(f"Short AdConfigV1 response: {len(rsp)}B")
+        magic, ver, size, mode, flags, crc = struct.unpack_from("<H4BH", rsp, 0)
+        if magic != 0x4441 or ver != 1 or size != 8 or mode not in (0, 1) or flags > 1:
+            raise ValueError(f"Invalid AdConfigV1 header: magic=0x{magic:04X}, mode={mode}, flags=0x{flags:02X}")
+        if crc != crc16_modbus(rsp[:6]):
+            raise ValueError("AdConfigV1 CRC mismatch")
+        return mode, flags
+
+    def set_adapter_mode(self, usb_mode: int, flags: int = 0) -> None:
+        if not isinstance(usb_mode, int) or isinstance(usb_mode, bool) or usb_mode not in (0, 1):
+            raise ValueError(f"Invalid adapter usb_mode: {usb_mode!r}")
+        if not isinstance(flags, int) or isinstance(flags, bool) or not (0 <= flags <= 1):
+            raise ValueError(f"Invalid adapter flags: {flags!r}")
+        body = struct.pack("<H4B", 0x4441, 1, 8, usb_mode, flags)
+        rsp = self._exchange(CMD_WRITE_CFG, body + struct.pack("<H", crc16_modbus(body)), timeout_ms=800)
+        if not rsp or rsp[0] != 0:
+            raise OSError(f"Adapter mode write failed (status={rsp[0] if rsp else '?'})")
+
     def write_config(self, cfg: ConfigV1) -> None:
         rsp = self._exchange(CMD_WRITE_CFG, cfg.to_bytes(), timeout_ms=800)
         if not rsp:
@@ -295,9 +336,11 @@ class VendorHidClient:
     def reboot(self) -> None:
         self.tr.write(self._build_req(CMD_REBOOT))
         try:
-            self.tr.read(150)
+            raw = self.tr.read(150)
         except OSError:
-            pass
+            return
+        if raw and len(raw) >= 4 and raw[0] == self.tr.in_rid and raw[2] == CMD_REBOOT and raw[3] != 0:
+            raise OSError(f"Device rejected reboot (status={raw[3]})")
 
     def enter_bootloader(self) -> None:
         if self.route != ROUTE_LOCAL:
@@ -361,8 +404,14 @@ def open_24g_adapter(
     allow_idle: bool = False,
 ) -> HidTransport:
     pids = (0x2069, 0x207D) if allow_idle else (0x2069,)
-    devs = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] in pids]
-    label = "2.4G adapter (2DC8:2069/207D, USB if1)" if allow_idle else "2.4G adapter (2DC8:2069, USB if1)"
+    devs = [
+        d for d in enumerate_devices()
+        if d["role"] == "runtime" and (
+            (d["vendor_id"] == 0x2DC8 and d["product_id"] in pids)
+            or (d["vendor_id"] == 0x045E and d["product_id"] == 0x0B22)
+        )
+    ]
+    label = "2.4G adapter (2DC8:2069/207D or 045E:0B22)" if allow_idle else "2.4G adapter (2DC8:2069 or 045E:0B22)"
     chosen = select_device(devs, device, label)
     return open_transport(chosen, trace=trace)
 
@@ -383,6 +432,10 @@ def main():
     p_apply.add_argument("--reboot", action="store_true", help="Reboot gamepad after applying")
     sub.add_parser("reset", help="Reset ConfigV1 to defaults")
     sub.add_parser("reboot", help="Soft-reboot gamepad via 0xA4")
+    p_ad = sub.add_parser("ad-mode", help="Set Adapter v2 USB mode (requires --adapter)")
+    p_ad.add_argument("mode", choices=("xinput", "0b22"))
+    p_ad.add_argument("--share-star", action="store_true", help="Map Star button to Share in 0B22 mode")
+    p_ad.add_argument("--reboot", action="store_true", help="Reboot adapter to apply new USB mode")
     p_df = sub.add_parser("dump-df", help="Dump DataFlash via 0xAE")
     p_df.add_argument("out", type=Path)
     p_df.add_argument("--size", type=lambda x: int(x, 0), default=0x1000)
@@ -391,6 +444,8 @@ def main():
     args = parser.parse_args()
     if args.adapter and args.cmd in ("export", "apply", "reset"):
         raise ValueError(f"Command {args.cmd!r} is for gamepad ConfigV1; use --via-24g or direct USB")
+    if args.cmd == "ad-mode" and not args.adapter:
+        raise ValueError("Command 'ad-mode' requires --adapter")
 
     trace_fn, trace_close = make_trace_logger(args.trace)
     tr = None
@@ -409,10 +464,28 @@ def main():
             info = cli.get_info()
             if info.is_dumper:
                 print(f"Service Dumper (0xAE): ver={info.version}, feat=0x{info.features:02X} (Stock BLE, ConfigV1 unavailable)")
+            elif info.is_adapter_v2:
+                saved_mode, flags = cli.read_adapter_config()
+                modes = {0: "Stock XInput (2DC8:2069)", 1: "USB HID Xbox Elite 2 (045E:0B22)"}
+                print(
+                    f"Adapter v2: active={info.profile_name}, "
+                    f"saved={modes.get(saved_mode, saved_mode)}, flags=0x{flags:02X}"
+                )
             else:
                 cfg = cli.read_config()
                 print(f"MultiV2 v{info.version}: active={info.profile_name}, cfg={info.cfg_size}B, feat=0x{info.features:02X}")
                 print(json.dumps(cfg.to_dict(), indent=2))
+        elif args.cmd == "ad-mode":
+            info = cli.get_info()
+            if not info.is_adapter_v2:
+                raise RuntimeError("Connected adapter is not running Adapter v2 firmware")
+            mode_val = 1 if args.mode == "0b22" else 0
+            flags_val = 1 if args.share_star else 0
+            cli.set_adapter_mode(mode_val, flags_val)
+            print(f"Adapter mode saved: {args.mode} (flags=0x{flags_val:02X}).")
+            if args.reboot:
+                cli.reboot()
+                print("Adapter reboot scheduled.")
         elif args.cmd == "export":
             cfg = cli.read_config()
             cfg.save_json(args.out)
@@ -431,8 +504,8 @@ def main():
             cli.reboot()
             print("Reboot command sent.")
         elif args.cmd == "dump-df":
-            if args.size <= 0:
-                raise ValueError(f"--size must be positive, got {args.size}")
+            if not (1 <= args.size <= 0x8000):
+                raise ValueError(f"--size must be in 1..0x8000, got {args.size}")
             data = cli.dump_dataflash(args.size)
             args.out.write_bytes(data)
             print(f"Dumped {len(data)} B of DataFlash to {args.out}")

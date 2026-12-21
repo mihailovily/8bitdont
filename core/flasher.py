@@ -87,7 +87,14 @@ def parse_hid_report_caps(desc: bytes) -> tuple[int, int, int, int]:
     out_bits: dict[int, int] = {}
     while i < len(desc):
         b = desc[i]
+        if b == 0xFE:
+            if i + 1 >= len(desc):
+                break
+            i += 3 + desc[i + 1]
+            continue
         sz = 4 if (b & 3) == 3 else (b & 3)
+        if i + 1 + sz > len(desc):
+            break
         tag = b & 0xFC
         val = int.from_bytes(desc[i + 1 : i + 1 + sz], "little")
         if tag == 0x84:
@@ -103,8 +110,8 @@ def parse_hid_report_caps(desc: bytes) -> tuple[int, int, int, int]:
         i += 1 + sz
     in_rid = next(iter(in_bits), 0x02)
     out_rid = next(iter(out_bits), 0x81)
-    in_len = (in_bits.get(in_rid, 504) + 7) // 8 + 1
-    out_len = (out_bits.get(out_rid, 504) + 7) // 8 + 1
+    in_len = (in_bits.get(in_rid, 504) + 7) // 8 + (1 if in_rid else 0)
+    out_len = (out_bits.get(out_rid, 504) + 7) // 8 + (1 if out_rid else 0)
     return in_rid, out_rid, in_len, out_len
 
 
@@ -244,8 +251,8 @@ def format_device(dev: dict) -> str:
 def select_device(devs: list[dict], selector: str | None = None, role_label: str = "device") -> dict:
     if not devs:
         raise RuntimeError(f"No matching {role_label} found.")
-    if selector:
-        q = selector.strip()
+    q = (selector or "").strip()
+    if q:
         ql = q.lower()
         exact = [
             d for d in devs
@@ -322,26 +329,25 @@ def enumerate_devices() -> list[dict]:
     import hid
 
     found = []
-    for d in hid.enumerate(BOOT_VID):
-        pid = d["product_id"]
-        up = d.get("usage_page", 0)
-        ifnum = d.get("interface_number", None)
-        if pid in BOOT_PIDS:
-            role = "boot"
-        elif pid in RUNTIME_PIDS and (
-            up == VENDOR_USAGE_PAGE
-            or (
-                up == 0
-                and (
-                    ifnum in (None, -1, 1)
-                    or (pid == 0x207D and ifnum == 0)
-                )
-            )
-        ):
-            role = "runtime"
-        else:
-            continue
-        found.append({**d, "role": role})
+    for vid in (BOOT_VID, 0x045E):
+        for d in hid.enumerate(vid):
+            pid = d["product_id"]
+            up = d.get("usage_page", 0)
+            ifnum = d.get("interface_number", None)
+            if vid == BOOT_VID and pid in BOOT_PIDS:
+                role = "boot"
+            elif vid == BOOT_VID and pid in RUNTIME_PIDS and (
+                up == VENDOR_USAGE_PAGE
+                or (up == 0 and (ifnum in (None, -1, 1) or (pid == 0x207D and ifnum == 0)))
+            ):
+                role = "runtime"
+            elif vid == 0x045E and pid == 0x0B22 and (
+                up == VENDOR_USAGE_PAGE or (up == 0 and ifnum == 1)
+            ):
+                role = "runtime"
+            else:
+                continue
+            found.append({**d, "role": role})
     found.sort(key=lambda d: (d["role"] != "boot", d.get("usage_page", 0) != VENDOR_USAGE_PAGE))
     return found
 
@@ -622,43 +628,44 @@ def main():
             f"Section {i}: v{s.version/100:.2f} r{s.rev} PID=0x{s.pid:04X} "
             f"base=0x{s.base_addr:04X} len={s.payload_len} B"
         )
-    devs = [d for d in enumerate_devices() if d["role"] == "boot"]
-    dev = None
-    if devs:
-        dev = select_device(devs, args.device, "bootloader (2DC8:2065)")
-    elif args.auto_boot:
-        auto_boot_pids = (0x2066, 0x2069) if args.allow_any_pid else (0x2066,)
-        sec_pids = {s.pid for s in sections}
-        target_pids = tuple(p for p in auto_boot_pids if p in sec_pids)
-        if not target_pids:
-            print(
-                "Skipping --auto-boot: image PID is not a supported auto-boot runtime device (0x2066/0x2069).",
-                file=sys.stderr,
-            )
-        rt = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] in target_pids]
-        if rt:
-            rt_label = ", ".join(f"2DC8:{p:04X}" for p in target_pids)
-            rt_dev = select_device(rt, args.device, f"running device ({rt_label})")
-            boot_sel = boot_selector_for(rt_dev)
-            tr_rt = open_transport(rt_dev)
-            try:
-                reboot_to_bootloader(tr_rt)
-            finally:
-                tr_rt.close()
-            dev = wait_for_bootloader(selector=boot_sel)
-    if dev is None:
-        print("Bootloader device (2DC8:2065) not found.", file=sys.stderr)
-        sys.exit(1)
-    if args.backup_dir:
-        bkp = backup_firmware_file(args.dat, args.backup_dir)
-        print(f"Backed up to {bkp}")
     trace_fn, trace_close = make_trace_logger(args.trace)
     try:
+        devs = [d for d in enumerate_devices() if d["role"] == "boot"]
+        dev = None
+        if devs:
+            dev = select_device(devs, args.device, "bootloader (2DC8:2065)")
+        elif args.auto_boot:
+            auto_boot_pids = (0x2066, 0x2069) if args.allow_any_pid else (0x2066,)
+            sec_pids = {s.pid for s in sections}
+            target_pids = tuple(p for p in auto_boot_pids if p in sec_pids)
+            if not target_pids:
+                print(
+                    "Skipping --auto-boot: image PID is not a supported auto-boot runtime device (0x2066/0x2069).",
+                    file=sys.stderr,
+                )
+            rt = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] in target_pids]
+            if rt:
+                rt_label = ", ".join(f"2DC8:{p:04X}" for p in target_pids)
+                rt_dev = select_device(rt, args.device, f"running device ({rt_label})")
+                boot_sel = boot_selector_for(rt_dev)
+                tr_rt = open_transport(rt_dev, trace=trace_fn)
+                try:
+                    reboot_to_bootloader(tr_rt)
+                finally:
+                    tr_rt.close()
+                dev = wait_for_bootloader(selector=boot_sel)
+        if dev is None:
+            print("Bootloader device (2DC8:2065) not found.", file=sys.stderr)
+            sys.exit(1)
+        if args.backup_dir:
+            bkp = backup_firmware_file(args.dat, args.backup_dir)
+            print(f"Backed up to {bkp}")
         tr = open_transport(dev, in_rid=args.in_rid, out_rid=args.out_rid, trace=trace_fn)
         try:
             client = BootloaderClient(tr)
             info = client.query_info()
-            print(f"Bootloader info: {info.rstrip(b'\x00').hex()}")
+            info_hex = info.rstrip(b"\x00").hex()
+            print(f"Bootloader info: {info_hex}")
             def prog(done: int, total: int, stage: str):
                 pct = (done * 100) // total if total else 100
                 print(f"\r  [{pct:3d}%] {done}/{total} B  ({stage:<18s})", end="", flush=True)

@@ -251,6 +251,8 @@ def run_all():
     for bad_dict in (
         [],
         {"ble_profile": True},
+        {"ble_prof": 1},
+        {"flags": 0x10},
         {"flags": 1.5},
         {"rumble_gain": "1234"},
         {"deadzone": [0, False, 0, 0]},
@@ -260,6 +262,11 @@ def run_all():
             raise AssertionError(f"Expected ValueError for {bad_dict!r}")
         except ValueError:
             pass
+    try:
+        ConfigV1(ble_profile=True).validate()
+        raise AssertionError("Expected ValueError for bool ble_profile in validate()")
+    except ValueError:
+        pass
     try:
         cli_24g.enter_bootloader()
         raise AssertionError("Expected 2.4G enter_bootloader guard")

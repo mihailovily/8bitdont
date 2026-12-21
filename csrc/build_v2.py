@@ -11,14 +11,17 @@ CSRC = Path(__file__).resolve().parent
 OUT_JSON = ROOT / "patches" / "ble_v2_blob.json"
 
 V2_SECTIONS = {
-    ".hook_boot":   6,
-    ".hook_name":   4,
-    ".hook_rumble": 44,
-    ".hook_usb":    18,
-    ".tail_rodata": None,
-    ".tail_text":   None,
-    ".ram_state":   None,
-    ".input_slot":  None,
+    ".hook_boot":     6,
+    ".hook_name":     4,
+    ".hook_rumble":   44,
+    ".hook_usb":      18,
+    ".hook_rf_rumble": 10,
+    ".tail_rodata":   None,
+    ".tail_text":     None,
+    ".ram_state":     None,
+    ".input_slot":    None,
+    ".hook_pad":      4,
+    ".ram_helper":    None,
 }
 
 
@@ -91,7 +94,9 @@ def main():
         "hook_name_entry": 0x00012A72,
         "hook_rumble_entry": 0x000126FC,
         "hook_usb_entry": 0x00014590,
+        "hook_rf_rumble_entry": 0x00014D6C,
         "build_input_report": 0x200037FE,
+        "hook_pad_entry": 0x200036FC,
         "g_v2": 0x20003A3C,
     }
     for sym_name, sym_addr in expected_syms.items():
@@ -122,12 +127,16 @@ def main():
     if ram_used > 40:
         raise RuntimeError(f"MultiV2 RAM_STATE overflow: {ram_used} > 40")
     input_used = len(sections[".input_slot"][1])
-    if input_used > 574:
-        raise RuntimeError(f"MultiV2 INPUT_SLOT overflow: {input_used} > 574")
+    if input_used > 10:
+        raise RuntimeError(f"MultiV2 INPUT_SLOT overflow: {input_used} > 10")
+    helper_used = len(sections[".ram_helper"][1]) if ".ram_helper" in sections else 0
+    if helper_used > 364:
+        raise RuntimeError(f"MultiV2 RAM_HELPER overflow: {helper_used} > 364")
 
     print(f"  tail:       {tail_used}/3536 B (0x0003922C..0x{tail_end:08X})")
     print(f"  ram_state:  {ram_used}/40 B @ 0x20003A3C")
-    print(f"  input_slot: {input_used}/574 B @ 0x200037FE")
+    print(f"  input_slot: {input_used}/10 B @ 0x200037FE")
+    print(f"  ram_helper: {helper_used}/364 B @ 0x200038D0")
     if res.stdout.strip():
         print(res.stdout.strip())
 

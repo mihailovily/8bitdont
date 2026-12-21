@@ -148,7 +148,7 @@ static int cfg_validate(const ConfigV1 *c) {
     if (c->magic != CFG_MAGIC || c->version != CFG_VERSION || c->size != sizeof(ConfigV1) || c->reserved != 0u) {
         return 0;
     }
-    if (c->ble_profile > PROFILE_0B22 || c->rumble_mode > RUMBLE_OFF || c->led_mode > LED_OFF) {
+    if (c->ble_profile > PROFILE_0B22 || c->flags > 0x0Fu || c->rumble_mode > RUMBLE_OFF || c->led_mode > LED_OFF) {
         return 0;
     }
     for (uint32_t i = 0; i < 4u; i++) {
@@ -338,6 +338,18 @@ void ble_rumble_handler(const uint8_t *data, uint16_t len, uint32_t report_id) {
 }
 
 __attribute__((section(".tail_text"), used))
+uint32_t v2_rf_rumble_hook(const uint8_t *buf, uint32_t len) {
+    if (len == 0u) {
+        return 1u;
+    }
+    if (buf[0] == 0x03u) {
+        ble_rumble_handler(buf + 1u, (uint16_t)(len - 1u), 3u);
+        return 1u;
+    }
+    return (len >= 5u && buf[0] == 0x00u && buf[1] == 0x08u) ? 0u : 1u;
+}
+
+__attribute__((section(".tail_text"), used))
 void usb_custom_cmd(const uint8_t *buf) {
     uint8_t cmd = buf[1];
     uint8_t rsp[64] __attribute__((aligned(4)));
@@ -359,8 +371,11 @@ void usb_custom_cmd(const uint8_t *buf) {
     }
 
     if (cmd == 0xA1u) {
-        g_v2.cfg.crc16 = CALL_CRC16(&g_v2.cfg, sizeof(ConfigV1) - 2u);
-        stock_send_vendor_rsp(0xA1u, &g_v2.cfg, sizeof(ConfigV1));
+        byte_copy(rsp, (const uint8_t *)&g_v2.cfg, sizeof(ConfigV1));
+        uint16_t crc = CALL_CRC16(rsp, sizeof(ConfigV1) - 2u);
+        rsp[34] = (uint8_t)crc;
+        rsp[35] = (uint8_t)(crc >> 8);
+        stock_send_vendor_rsp(0xA1u, rsp, sizeof(ConfigV1));
         return;
     }
 
@@ -456,10 +471,28 @@ static const uint8_t pad_src[4] = { 30, 25, 21, 26 };
 __attribute__((section(".tail_rodata")))
 static const uint8_t pad_slot[4] = { 3, 0, 2, 1 };
 
+__attribute__((section(".ram_helper"), used))
+uint32_t v2_paddle_remap(uint32_t *pbtns) {
+    uint32_t raw = *pbtns;
+    uint32_t out = 0u;
+    for (uint32_t i = 0; i < 4u; i++) {
+        uint32_t bit = 1u << pad_src[i];
+        if (raw & bit) {
+            uint32_t m = RAM_REMAP_BASE[pad_slot[i]];
+            if (m != 0u) {
+                out |= m;
+                raw &= ~bit;
+            }
+        }
+    }
+    *pbtns = raw;
+    return out;
+}
+
 __attribute__((section(".tail_rodata")))
 static const uint8_t dinput_pad_bit[4] = { 17, 2, 16, 5 };
 
-__attribute__((section(".tail_text"), noinline))
+__attribute__((section(".ram_helper"), noinline))
 static uint32_t apply_stick_dz(uint32_t v, uint8_t dz_pct, uint8_t invert) {
     if (invert) {
         v = 65535u - v;
@@ -479,7 +512,7 @@ static uint32_t apply_stick_dz(uint32_t v, uint8_t dz_pct, uint8_t invert) {
     return (uint32_t)(32768 + ((s < 0) ? -scaled : scaled));
 }
 
-__attribute__((section(".tail_text"), noinline))
+__attribute__((section(".ram_helper"), noinline))
 static uint32_t apply_trig_dz(uint32_t v, uint8_t dz_pct) {
     if (dz_pct == 0u) {
         return v;

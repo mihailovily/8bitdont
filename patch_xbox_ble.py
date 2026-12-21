@@ -320,6 +320,8 @@ def _write_chunks(buf: bytearray, chunks: list[dict]) -> None:
 
 
 def _apply_v2_blob(orig_bin: bytes, cfg: dict):
+    if len(orig_bin) != 209920:
+        raise ValueError(f"Expected stock 3C+ image size 209920 B for MultiV2, got {len(orig_bin)} B")
     buf = bytearray(orig_bin)
     n_sig = verify_stock_layout(buf, 464)
 
@@ -327,6 +329,8 @@ def _apply_v2_blob(orig_bin: bytes, cfg: dict):
         ("Hook boot (0x0D666)", buf[0x0D666:0x0D66C] == bytes.fromhex("13858186ed2a")),
         ("Hook name (0x0CA72)", buf[0x0CA72:0x0CA76] == bytes.fromhex("ef703016")),
         ("Hook USB  (0x0E590)", buf[0x0E590:0x0E594] == bytes.fromhex("13077007")),
+        ("Hook RF rumble (0x0ED6C)", buf[0x0ED6C:0x0ED76] == bytes.fromhex("ade31831a147631ef704")),
+        ("Hook pad remap (0x03700)", buf[0x03700:0x03704] == bytes.fromhex("1c413705")),
     ]
     failed = [name for name, ok in v2_checks if not ok]
     if failed:

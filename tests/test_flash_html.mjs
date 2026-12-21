@@ -109,6 +109,9 @@ vm.runInContext(
       parseBinaryConfig,
       detectHidReports,
       isDumperInfo,
+      isAdapterV2Info,
+      buildAdConfig,
+      parseAdConfig,
       hidSend,
       hidExchange,
       hidReadMemory,
@@ -131,6 +134,9 @@ const {
   parseBinaryConfig,
   detectHidReports,
   isDumperInfo,
+  isAdapterV2Info,
+  buildAdConfig,
+  parseAdConfig,
   hidSend,
   hidExchange,
   hidReadMemory,
@@ -200,8 +206,11 @@ for (const badObj of [
   [],
   { ble_profile: 3 },
   { ble_profile: true },
+  { ble_profile: null },
   { flags: -1 },
+  { flags: 16 },
   { flags: 256 },
+  { unknown_key: 1 },
   { rumble_mode: 1.5 },
   { led_mode: 3 },
   { rumble_gain: [100, 100, 100] },
@@ -328,6 +337,19 @@ assert.equal(isDumperInfo({ version: 0, features: 0x80 }), true);
 assert.equal(isDumperInfo({ version: 0, features: 0x81 }), true);
 assert.equal(isDumperInfo({ version: 1, features: 0x80 }), false);
 assert.equal(isDumperInfo({ version: 0, features: 0x01 }), false);
+assert.equal(isAdapterV2Info({ cfg_size: 8, features: 0x02 }), true);
+assert.equal(isAdapterV2Info({ cfg_size: 36, features: 0x02 }), false);
+assert.equal(isAdapterV2Info({ cfg_size: 8, features: 0x01 }), false);
+
+const adRaw = buildAdConfig(1, 1);
+assert.equal(adRaw.length, 8);
+assert.equal(bytesToHex(adRaw), "414401080101bf6b");
+assert.deepEqual(JSON.parse(JSON.stringify(parseAdConfig(adRaw))), { usb_mode: 1, flags: 1 });
+assert.throws(() => buildAdConfig(2, 0));
+assert.throws(() => buildAdConfig(0, 2));
+const badAdCrc = adRaw.slice();
+badAdCrc[7] ^= 0xff;
+assert.throws(() => parseAdConfig(badAdCrc), /Ошибка CRC/);
 
 syncUI();
 const hexGridEl = getEl("hex-grid");

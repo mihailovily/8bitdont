@@ -15,6 +15,7 @@ BLOB_FILES = (
     ROOT / "patches" / "ble_v2_blob.json",
     ROOT / "patches" / "dumper_blob.json",
     ROOT / "patches" / "ad_dumper_blob.json",
+    ROOT / "patches" / "ad_v2_blob.json",
 )
 
 GREEN = "\033[32m"
@@ -100,6 +101,7 @@ def main() -> int:
         if not args.v2_only:
             build_steps.append(("Build stock 0xAE dumper", [py, "csrc/build_dumper.py", *gcc_args]))
             build_steps.append(("Build adapter 0xAE dumper", [py, "csrc/build_ad_dumper.py", *gcc_args]))
+            build_steps.append(("Build adapter v2 (XInput/0B22)", [py, "csrc/build_ad_v2.py", *gcc_args]))
 
     steps = list(build_steps)
     profiles = ("v2",) if args.v2_only else ("0b13", "0b22", "v2", "dumper")
@@ -108,7 +110,8 @@ def main() -> int:
 
     ad_dat = ROOT / "firmware" / "Ultimate_3C_Plus_Adapter_r79_V1.02.dat"
     if not args.v2_only and ad_dat.is_file():
-        steps.append(("Patch adapter (dumper)", [py, "patch_adapter.py", "-i", str(ad_dat)]))
+        steps.append(("Patch adapter (dumper)", [py, "patch_adapter.py", "-i", str(ad_dat), "-p", "dumper"]))
+        steps.append(("Patch adapter (v2)", [py, "patch_adapter.py", "-i", str(ad_dat), "-p", "v2"]))
 
     steps.extend([
         ("Test v1 simulator & oscillograms", [py, "tests/test_patch_sim.py", *q_args]),
@@ -129,7 +132,8 @@ def main() -> int:
 
     results: list[tuple[str, bool, float]] = []
     t_all = time.perf_counter()
-    blob_before = {path: path.read_bytes() if path.is_file() else None for path in BLOB_FILES} if args.check_blobs else {}
+    check_blob_files = (ROOT / "patches" / "ble_v2_blob.json",) if args.v2_only else BLOB_FILES
+    blob_before = {path: path.read_bytes() if path.is_file() else None for path in check_blob_files} if args.check_blobs else {}
     blobs_restored = False
 
     def restore_blobs() -> None:
@@ -144,7 +148,14 @@ def main() -> int:
             ok, dt = run_step(idx, len(steps), title, cmd, env)
             results.append((title, ok, dt))
 
+            if not ok and not args.keep_going:
+                break
+
             if args.check_blobs and idx == len(build_steps):
+                if not all(r[1] for r in results[:len(build_steps)]):
+                    restore_blobs()
+                    blobs_restored = True
+                    continue
                 mismatches = []
                 for path, old_raw in blob_before.items():
                     new_raw = path.read_bytes() if path.is_file() else None
@@ -165,9 +176,6 @@ def main() -> int:
                     print(f"{RED}Committed patch blobs differ from fresh builds; originals restored.{RESET}", file=sys.stderr)
                     return 1
                 print(f"{GREEN}PASS{RESET} Committed patch blobs match fresh builds (toolchain ignored); originals restored.")
-
-            if not ok and not args.keep_going:
-                break
     finally:
         if args.check_blobs and not blobs_restored:
             restore_blobs()

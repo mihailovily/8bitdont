@@ -733,6 +733,10 @@
           <span class="hid-meta" id="hid-meta"></span>
         </div>
         <div class="hid-actions">
+          <select class="select-input" id="hid-connect-mode" title="Цель подключения WebHID">
+            <option value="gamepad">Геймпад (USB / 2.4G туннель)</option>
+            <option value="adapter">Адаптер 2.4G (локально)</option>
+          </select>
           <button type="button" class="btn btn-primary" id="btn-hid-connect">Подключить по USB (WebHID)</button>
           <button type="button" class="btn" id="btn-hid-disconnect" style="display:none;">Отключить</button>
           <button type="button" class="btn" id="btn-hid-read" disabled>Считать</button>
@@ -753,6 +757,24 @@
           <button type="button" class="btn" id="btn-hid-dump-df" disabled>Дамп DataFlash (4 КБ)</button>
           <button type="button" class="btn" id="btn-hid-dump-boot" disabled>Дамп Bootloader (24 КБ)</button>
           <button type="button" class="btn btn-danger" id="btn-hid-enter-boot" disabled>Вход в BOOT (0x50)</button>
+        </div>
+      </div>
+
+      <div class="hid-service-row" id="hid-adapter-row" style="display:none;">
+        <div class="hid-actions">
+          <strong style="font-size:12px;">Режим Adapter v2:</strong>
+          <select class="select-input" id="ad-usb-mode">
+            <option value="0">0 — Stock XInput (2DC8:2069)</option>
+            <option value="1">1 — USB HID Xbox Elite 2 (045E:0B22)</option>
+          </select>
+          <label class="combo-chip">
+            <input type="checkbox" id="ad-share-star">
+            Share на Star (flags=1)
+          </label>
+        </div>
+        <div class="hid-actions">
+          <button type="button" class="btn btn-emerald" id="btn-ad-write" disabled>Сохранить режим</button>
+          <button type="button" class="btn btn-amber" id="btn-ad-write-reboot" disabled>Сохранить + Ребут (0xA4)</button>
         </div>
       </div>
 
@@ -1297,18 +1319,24 @@
       return typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
     }
 
+    const VALID_CFG_KEYS = new Set([
+      "ble_profile", "flags", "rumble_mode", "led_mode", "rumble_gain", "deadzone", "paddles",
+    ]);
+
     function validateConfigObject(obj) {
       if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("Ожидается JSON-объект");
-      const prof = obj.ble_profile ?? 2;
-      const flags = obj.flags ?? 0;
-      const rmode = obj.rumble_mode ?? 0;
-      const lmode = obj.led_mode ?? 0;
-      const gain = obj.rumble_gain ?? [100, 100, 100, 100];
-      const dz = obj.deadzone ?? [0, 0, 0, 0];
-      const pads = obj.paddles ?? [0, 0, 0, 0];
+      const unknown = Object.keys(obj).filter((k) => !VALID_CFG_KEYS.has(k));
+      if (unknown.length) throw new Error(`Неизвестные поля: ${unknown.join(", ")}`);
+      const prof = obj.ble_profile !== undefined ? obj.ble_profile : 2;
+      const flags = obj.flags !== undefined ? obj.flags : 0;
+      const rmode = obj.rumble_mode !== undefined ? obj.rumble_mode : 0;
+      const lmode = obj.led_mode !== undefined ? obj.led_mode : 0;
+      const gain = obj.rumble_gain !== undefined ? obj.rumble_gain : [100, 100, 100, 100];
+      const dz = obj.deadzone !== undefined ? obj.deadzone : [0, 0, 0, 0];
+      const pads = obj.paddles !== undefined ? obj.paddles : [0, 0, 0, 0];
 
       if (!isInt(prof, 0, 2)) throw new Error("ble_profile должен быть целым 0, 1 или 2");
-      if (!isInt(flags, 0, 255)) throw new Error("flags должен быть целым 0..255");
+      if (!isInt(flags, 0, 15)) throw new Error("flags должен быть целым 0..15");
       if (!isInt(rmode, 0, 2)) throw new Error("rumble_mode должен быть целым 0, 1 или 2");
       if (!isInt(lmode, 0, 2)) throw new Error("led_mode должен быть целым 0, 1 или 2");
       if (!Array.isArray(gain) || gain.length !== 4 || !gain.every((x) => isInt(x, 0, 100))) {
@@ -1373,7 +1401,7 @@
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
     function toHex(val, width) {
@@ -1434,6 +1462,47 @@
       });
     }
 
+    const AD_MODE_NAMES = {
+      0: "Stock XInput (2DC8:2069)",
+      1: "USB HID Xbox Elite 2 (045E:0B22)",
+    };
+
+    function isAdapterV2Info(info) {
+      return Boolean(info && info.cfg_size === 8 && (info.features & 0x02));
+    }
+
+    function buildAdConfig(usbMode, flags = 0) {
+      if (!isInt(usbMode, 0, 1)) throw new Error("usb_mode адаптера должен быть 0 или 1");
+      if (!isInt(flags, 0, 1)) throw new Error("flags адаптера должен быть 0 или 1");
+      const buf = new Uint8Array(8);
+      const dv = new DataView(buf.buffer);
+      dv.setUint16(0, 0x4441, true);
+      buf[2] = 1;
+      buf[3] = 8;
+      buf[4] = usbMode;
+      buf[5] = flags;
+      const crc = crc16Modbus(buf.subarray(0, 6));
+      dv.setUint16(6, crc, true);
+      return buf;
+    }
+
+    function parseAdConfig(raw) {
+      if (raw.length < 8) throw new Error(`Короткий AdConfigV1: ${raw.length} Б`);
+      const dv = new DataView(raw.buffer, raw.byteOffset, 8);
+      const magic = dv.getUint16(0, true);
+      const ver = raw[2];
+      const size = raw[3];
+      const usb_mode = raw[4];
+      const flags = raw[5];
+      const crc = dv.getUint16(6, true);
+      if (magic !== 0x4441 || ver !== 1 || size !== 8 || usb_mode > 1 || flags > 1) {
+        throw new Error(`Невалидный заголовок AdConfigV1 (magic=${toHex(magic, 4)}, mode=${usb_mode}, flags=${flags})`);
+      }
+      const wantCrc = crc16Modbus(raw.subarray(0, 6));
+      if (crc !== wantCrc) throw new Error(`Ошибка CRC AdConfigV1: ${toHex(crc, 4)} != ${toHex(wantCrc, 4)}`);
+      return { usb_mode, flags };
+    }
+
     function byteMeta(idx, cfg, crc) {
       if (idx <= 1) return { cls: "hb-hdr",  label: `offset ${idx}: magic = 0x4238 ("8B")` };
       if (idx === 2) return { cls: "hb-hdr", label: `offset 2: version = 1` };
@@ -1475,6 +1544,9 @@
       outPayloadLen: 63,
       info: null,
       isDumper: false,
+      isAdapterV2: false,
+      isLocalAdapter: false,
+      adCfg: null,
       bdAddr: null,
       busy: false,
       dumpAbort: false,
@@ -1570,9 +1642,11 @@
       const modeBadge = document.getElementById("hid-mode-badge");
       const meta = document.getElementById("hid-meta");
       const connected = Boolean(hidState.dev && hidState.dev.opened);
-      const canCfg = connected && hidState.info && !hidState.isDumper && !hidState.busy;
+      const canCfg = connected && hidState.info && !hidState.isDumper && !hidState.isAdapterV2 && !hidState.busy;
+      const canAd = connected && hidState.isAdapterV2 && !hidState.busy;
       const canDump = connected && hidState.info && !hidState.busy;
 
+      document.getElementById("hid-connect-mode").disabled = connected || hidState.busy;
       document.getElementById("btn-hid-connect").style.display = connected ? "none" : "";
       document.getElementById("btn-hid-disconnect").style.display = connected ? "" : "none";
       document.getElementById("btn-hid-connect").disabled = !navigator.hid || hidState.busy;
@@ -1581,8 +1655,11 @@
       document.getElementById("btn-hid-read").disabled = !canCfg;
       document.getElementById("btn-hid-write").disabled = !canCfg;
       document.getElementById("btn-hid-write-reboot").disabled = !canCfg;
-      document.getElementById("btn-hid-reboot").disabled = !canCfg;
-      document.getElementById("btn-hid-reset").disabled = !canCfg;
+      document.getElementById("btn-hid-reboot").disabled = !(canCfg || canAd);
+      document.getElementById("btn-hid-reset").disabled = !(canCfg || canAd);
+      document.getElementById("hid-adapter-row").style.display = hidState.isAdapterV2 ? "" : "none";
+      document.getElementById("btn-ad-write").disabled = !canAd;
+      document.getElementById("btn-ad-write-reboot").disabled = !canAd;
       document.getElementById("btn-hid-dump-df").disabled = !canDump;
       document.getElementById("btn-hid-dump-boot").disabled = !canDump;
       document.getElementById("btn-hid-enter-boot").disabled = !connected || hidState.is24g || hidState.busy;
@@ -1599,6 +1676,13 @@
         modeBadge.className = "badge badge-reboot";
         modeBadge.textContent = "0xAE Dumper (Stock BLE)";
         meta.textContent = hidState.bdAddr ? `MAC ${hidState.bdAddr}` : "";
+      } else if (hidState.isAdapterV2) {
+        dot.className = "hid-dot online";
+        statusText.textContent = hidState.dev.productName || "8BitDo 2.4G Adapter";
+        modeBadge.className = "badge badge-live";
+        modeBadge.textContent = `Adapter v2 • ${AD_MODE_NAMES[hidState.info.active_profile] || "?"}`;
+        const saved = hidState.adCfg ? (AD_MODE_NAMES[hidState.adCfg.usb_mode] || "?") : "?";
+        meta.textContent = `локально • сохранено: ${saved}`;
       } else if (hidState.info) {
         dot.className = "hid-dot online";
         statusText.textContent = hidState.dev.productName || "8BitDo Ultimate 3C+";
@@ -1609,8 +1693,10 @@
         dot.className = "hid-dot dumper";
         statusText.textContent = hidState.dev.productName || "8BitDo Ultimate 3C+";
         modeBadge.className = "badge badge-danger";
-        modeBadge.textContent = "Сток / v1 (нет 0xA0)";
-        meta.textContent = hidState.bdAddr ? `MAC ${hidState.bdAddr} • доступен 0x50 BOOT` : "доступен только 0x50 BOOT";
+        modeBadge.textContent = hidState.is24g ? "Нет ответа по 2.4G" : "Сток / v1 (нет 0xA0)";
+        meta.textContent = hidState.is24g
+          ? "геймпад выключен, вне зоны или со стоковой прошивкой"
+          : (hidState.bdAddr ? `MAC ${hidState.bdAddr} • доступен 0x50 BOOT` : "доступен только 0x50 BOOT");
       }
       if (hidState.is24g) meta.textContent += `${meta.textContent ? " " : ""}• 2.4G туннель`;
     }
@@ -1632,7 +1718,9 @@
 
     function detectHidReports(dev) {
       let inRid = 0x02, outRid = 0x81, outPayloadLen = 63;
-      for (const col of dev.collections || []) {
+      const stack = [...(dev.collections || [])];
+      while (stack.length) {
+        const col = stack.shift();
         if (col.usagePage === 0xFFA0) {
           if (col.inputReports?.length) inRid = col.inputReports[0].reportId;
           if (col.outputReports?.length) {
@@ -1642,6 +1730,10 @@
           }
           break;
         }
+        if (col.children?.length) stack.push(...col.children);
+      }
+      if (outPayloadLen < 38) {
+        throw new Error(`Слишком короткий HID Output Report (${outPayloadLen} Б, нужно >= 38 Б)`);
       }
       hidState.inRid = inRid;
       hidState.outRid = outRid;
@@ -1656,6 +1748,9 @@
       hidState.dev = null;
       hidState.info = null;
       hidState.isDumper = false;
+      hidState.isAdapterV2 = false;
+      hidState.isLocalAdapter = false;
+      hidState.adCfg = null;
       hidState.route = 0x00;
       hidState.is24g = false;
       hidState.bdAddr = null;
@@ -1679,50 +1774,76 @@
         return;
       }
       await runHidAction(async () => {
-        const devs = await navigator.hid.requestDevice({
-          filters: [
-            { vendorId: 0x2DC8, productId: 0x2066, usagePage: 0xFFA0 },
-            { vendorId: 0x2DC8, productId: 0x2069, usagePage: 0xFFA0 },
-          ],
-        });
+        const modeEl = document.getElementById("hid-connect-mode");
+        const isLocalAd = modeEl && modeEl.value === "adapter";
+        const filters = isLocalAd
+          ? [
+              { vendorId: 0x2DC8, productId: 0x2069, usagePage: 0xFFA0 },
+              { vendorId: 0x2DC8, productId: 0x207D, usagePage: 0xFFA0 },
+              { vendorId: 0x045E, productId: 0x0B22, usagePage: 0xFFA0 },
+            ]
+          : [
+              { vendorId: 0x2DC8, productId: 0x2066, usagePage: 0xFFA0 },
+              { vendorId: 0x2DC8, productId: 0x2069, usagePage: 0xFFA0 },
+              { vendorId: 0x045E, productId: 0x0B22, usagePage: 0xFFA0 },
+            ];
+        const devs = await navigator.hid.requestDevice({ filters });
         if (!devs.length) return;
         await disconnectHid(true);
         const dev = devs[0];
         await dev.open();
-        detectHidReports(dev);
-        dev.addEventListener("inputreport", onInputReport);
         hidState.dev = dev;
-        hidState.is24g = (dev.productId === 0x2069);
-        hidState.route = hidState.is24g ? 0x80 : 0x00;
-
         try {
-          const bd = await hidExchange(0x1F, new Uint8Array(0), 0x20, 300);
-          if (bd.length >= 6) {
-            hidState.bdAddr = Array.from(bd.slice(0, 6)).reverse().map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(":");
-          }
-        } catch {}
+          detectHidReports(dev);
+          dev.addEventListener("inputreport", onInputReport);
+          const isAdVidPid = (dev.vendorId === 0x2DC8 && (dev.productId === 0x2069 || dev.productId === 0x207D))
+            || (dev.vendorId === 0x045E && dev.productId === 0x0B22);
+          hidState.isLocalAdapter = isLocalAd;
+          hidState.is24g = !isLocalAd && isAdVidPid;
+          hidState.route = hidState.is24g ? 0x80 : 0x00;
 
-        try {
-          const rsp = await hidExchange(0xA0, new Uint8Array(0), 0xA0, 350);
-          if (rsp.length >= 6 && rsp[0] === 0x38 && rsp[1] === 0x42) {
-            hidState.info = { version: rsp[2], active_profile: rsp[3], cfg_size: rsp[4], features: rsp[5] };
-            hidState.isDumper = isDumperInfo(hidState.info);
+          if (!isLocalAd) {
+            try {
+              const bd = await hidExchange(0x1F, new Uint8Array(0), 0x20, 300);
+              if (bd.length >= 6) {
+                hidState.bdAddr = Array.from(bd.slice(0, 6)).reverse().map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(":");
+              }
+            } catch {}
           }
-        } catch {
-          hidState.info = null;
-          hidState.isDumper = false;
-        }
 
-        if (hidState.info && !hidState.isDumper) {
-          const rawCfg = await hidExchange(0xA1, new Uint8Array(0), 0xA1, 400);
-          const cfg = parseBinaryConfig(rawCfg);
-          applyState(cfg, true);
-          baselineCfg.ble_profile = hidState.info.active_profile;
-          showToast(`Подключено: MultiV2 (${PROFILE_NAMES[hidState.info.active_profile]})`);
-        } else if (hidState.isDumper) {
-          showToast("Подключено: Stock + 0xAE Service Dumper");
-        } else {
-          showToast("Подключено: сток/v1 (доступен только вход в BOOT 0x50)");
+          try {
+            const rsp = await hidExchange(0xA0, new Uint8Array(0), 0xA0, 350);
+            if (rsp.length >= 6 && rsp[0] === 0x38 && rsp[1] === 0x42) {
+              hidState.info = { version: rsp[2], active_profile: rsp[3], cfg_size: rsp[4], features: rsp[5] };
+              hidState.isDumper = isDumperInfo(hidState.info);
+              hidState.isAdapterV2 = isAdapterV2Info(hidState.info);
+            }
+          } catch {
+            hidState.info = null;
+            hidState.isDumper = false;
+            hidState.isAdapterV2 = false;
+          }
+
+          if (hidState.isAdapterV2) {
+            const rawAd = await hidExchange(0xA1, new Uint8Array(0), 0xA1, 400);
+            hidState.adCfg = parseAdConfig(rawAd);
+            document.getElementById("ad-usb-mode").value = String(hidState.adCfg.usb_mode);
+            document.getElementById("ad-share-star").checked = Boolean(hidState.adCfg.flags & 1);
+            showToast(`Подключено: Adapter v2 (${AD_MODE_NAMES[hidState.info.active_profile] || "?"})`);
+          } else if (hidState.info && !hidState.isDumper) {
+            const rawCfg = await hidExchange(0xA1, new Uint8Array(0), 0xA1, 400);
+            const cfg = parseBinaryConfig(rawCfg);
+            applyState(cfg, true);
+            baselineCfg.ble_profile = hidState.info.active_profile;
+            showToast(`Подключено: MultiV2 (${PROFILE_NAMES[hidState.info.active_profile] || "?"})`);
+          } else if (hidState.isDumper) {
+            showToast("Подключено: Stock + 0xAE Service Dumper");
+          } else {
+            showToast(hidState.is24g ? "Нет ответа от геймпада по 2.4G" : "Подключено: сток/v1 (доступен только вход в BOOT 0x50)");
+          }
+        } catch (err) {
+          await disconnectHid(true);
+          throw err;
         }
       });
     }
@@ -2088,6 +2209,7 @@
         if (rsp[0] !== 0) throw new Error(`Ошибка записи DataFlash (status=${rsp[0]})`);
         if (withReboot) {
           await hidSend(0xA4);
+          await new Promise((r) => setTimeout(r, 150));
           showToast("Записано. Отправлен софт-ребут (0xA4) — переподключи после перезапуска");
           await disconnectHid(true);
         } else {
@@ -2101,22 +2223,57 @@
       if (confirm("Записать ConfigV1 в DataFlash и перезагрузить геймпад?")) writeConfigToDevice(true);
     });
 
+    async function writeAdapterMode(withReboot) {
+      await runHidAction(async () => {
+        const mode = Number(document.getElementById("ad-usb-mode").value);
+        const flags = document.getElementById("ad-share-star").checked ? 1 : 0;
+        const payload = buildAdConfig(mode, flags);
+        const rsp = await hidExchange(0xA2, payload, 0xA2, 800);
+        if (!rsp.length || rsp[0] !== 0) throw new Error(`Адаптер отклонил AdConfigV1 (status=${rsp[0] ?? "?"})`);
+        hidState.adCfg = { usb_mode: mode, flags };
+        if (withReboot) {
+          await hidSend(0xA4);
+          await new Promise((r) => setTimeout(r, 150));
+          showToast("Режим адаптера сохранён. Перезагрузка (0xA4)...");
+          await disconnectHid(true);
+        } else {
+          showToast("Режим адаптера сохранён в DataFlash");
+        }
+      });
+    }
+
+    document.getElementById("btn-ad-write").addEventListener("click", () => writeAdapterMode(false));
+    document.getElementById("btn-ad-write-reboot").addEventListener("click", () => {
+      if (confirm("Сохранить USB-режим адаптера и перезагрузить его (0xA4)?")) writeAdapterMode(true);
+    });
+
     document.getElementById("btn-hid-reboot").addEventListener("click", () => {
       if (!confirm("Перезагрузить геймпад в рабочую прошивку (cmd 0xA4)?")) return;
       runHidAction(async () => {
         await hidSend(0xA4);
+        await new Promise((r) => setTimeout(r, 150));
         showToast("Отправлен софт-ребут (0xA4)");
         await disconnectHid(true);
       });
     });
 
     document.getElementById("btn-hid-reset").addEventListener("click", () => {
-      if (!confirm("Сбросить ConfigV1 на геймпаде к дефолтам (0B22)?")) return;
+      const msg = hidState.isAdapterV2
+        ? "Сбросить режим адаптера к Stock XInput (0)?"
+        : "Сбросить ConfigV1 на геймпаде к дефолтам (0B22)?";
+      if (!confirm(msg)) return;
       runHidAction(async () => {
         const rsp = await hidExchange(0xA3, new Uint8Array(0), 0xA3, 800);
         if (!rsp.length || rsp[0] !== 0) throw new Error(`Ошибка сброса (status=${rsp[0] ?? "?"})`);
-        applyState(DEFAULT_CFG, false);
-        showToast("ConfigV1 на геймпаде сброшен к дефолтам");
+        if (hidState.isAdapterV2) {
+          hidState.adCfg = { usb_mode: 0, flags: 0 };
+          document.getElementById("ad-usb-mode").value = "0";
+          document.getElementById("ad-share-star").checked = false;
+          showToast("Режим адаптера сброшен к Stock XInput (0)");
+        } else {
+          applyState(DEFAULT_CFG, false);
+          showToast("ConfigV1 на геймпаде сброшен к дефолтам");
+        }
       });
     });
 
@@ -2124,6 +2281,7 @@
       if (!confirm("Перевести геймпад в режим загрузчика BOOT (2DC8:2065, cmd 0x50)?")) return;
       runHidAction(async () => {
         await hidSend(0x50);
+        await new Promise((r) => setTimeout(r, 150));
         showToast("Отправлена команда входа в BOOT (0x50)");
         await disconnectHid(true);
       });
