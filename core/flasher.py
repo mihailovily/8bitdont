@@ -67,6 +67,8 @@ def parse_dat(path: Path) -> list[DatSection]:
     while off + 28 <= len(raw):
         ver, addr, plen, pid, beta, rev, rsv = struct.unpack_from("<7I", raw, off)
         if plen == 0 or plen == 0xFFFFFFFF:
+            if any(b not in (0x00, 0xFF) for b in raw[off:]):
+                raise ValueError(f"Unexpected non-padding data after zero/empty header at 0x{off:x}")
             break
         end = off + 28 + plen
         if end > len(raw):
@@ -82,9 +84,10 @@ def parse_dat(path: Path) -> list[DatSection]:
 
 
 def parse_hid_report_caps(desc: bytes) -> tuple[int, int, int, int]:
-    i, rid, rsize, rcount = 0, 0, 0, 0
-    in_bits: dict[int, int] = {}
-    out_bits: dict[int, int] = {}
+    i, upage, rid, rsize, rcount = 0, 0, 0, 0, 0
+    stack: list[tuple[int, int, int, int]] = []
+    in_bits: dict[tuple[int, int], int] = {}
+    out_bits: dict[tuple[int, int], int] = {}
     while i < len(desc):
         b = desc[i]
         if b == 0xFE:
@@ -97,21 +100,39 @@ def parse_hid_report_caps(desc: bytes) -> tuple[int, int, int, int]:
             break
         tag = b & 0xFC
         val = int.from_bytes(desc[i + 1 : i + 1 + sz], "little")
-        if tag == 0x84:
+        if tag == 0x04:
+            upage = val
+        elif tag == 0x84:
             rid = val
         elif tag == 0x74:
             rsize = val
         elif tag == 0x94:
             rcount = val
+        elif tag == 0xA4:
+            stack.append((upage, rid, rsize, rcount))
+        elif tag == 0xB4 and stack:
+            upage, rid, rsize, rcount = stack.pop()
         elif tag == 0x80:
-            in_bits[rid] = in_bits.get(rid, 0) + rsize * rcount
+            key = (upage, rid)
+            in_bits[key] = in_bits.get(key, 0) + rsize * rcount
         elif tag == 0x90:
-            out_bits[rid] = out_bits.get(rid, 0) + rsize * rcount
+            key = (upage, rid)
+            out_bits[key] = out_bits.get(key, 0) + rsize * rcount
         i += 1 + sz
-    in_rid = next(iter(in_bits), 0x02)
-    out_rid = next(iter(out_bits), 0x81)
-    in_len = (in_bits.get(in_rid, 504) + 7) // 8 + (1 if in_rid else 0)
-    out_len = (out_bits.get(out_rid, 504) + 7) // 8 + (1 if out_rid else 0)
+
+    def pick(tbl: dict[tuple[int, int], int], default_rid: int) -> tuple[int, int]:
+        for (up, r), bits in tbl.items():
+            if up == VENDOR_USAGE_PAGE:
+                return r, bits
+        if tbl:
+            (_, r), bits = next(iter(tbl.items()))
+            return r, bits
+        return default_rid, 504
+
+    in_rid, in_b = pick(in_bits, 0x02)
+    out_rid, out_b = pick(out_bits, 0x81)
+    in_len = (in_b + 7) // 8 + (1 if in_rid else 0)
+    out_len = (out_b + 7) // 8 + 1
     return in_rid, out_rid, in_len, out_len
 
 
@@ -186,10 +207,16 @@ class HidApiTransport(HidTransport):
         if hasattr(self._dev, "get_report_descriptor"):
             try:
                 desc = bytes(self._dev.get_report_descriptor())
-                if desc:
+            except (OSError, NotImplementedError, AttributeError):
+                desc = b""
+            if desc:
+                try:
                     det_in, det_out, in_len, out_len = parse_hid_report_caps(desc)
-            except Exception:
-                pass
+                    if in_len < 20 or out_len < 20:
+                        raise ValueError(f"Unsupported HID vendor report sizes: in={in_len}B, out={out_len}B")
+                except Exception:
+                    self._dev.close()
+                    raise
         super().__init__(
             in_rid=det_in if in_rid is None else in_rid,
             out_rid=det_out if out_rid is None else out_rid,
@@ -229,12 +256,14 @@ class TracingTransport(HidTransport):
         self._inner.close()
 
 
-def device_id(dev: dict) -> str:
-    serial = (dev.get("serial_number") or "").strip()
-    if serial:
-        return serial
+def _device_path(dev: dict) -> str:
     path = dev.get("path", b"")
     return path.decode("utf-8", errors="replace") if isinstance(path, (bytes, bytearray)) else str(path)
+
+
+def device_id(dev: dict) -> str:
+    serial = (dev.get("serial_number") or "").strip()
+    return serial or _device_path(dev)
 
 
 def boot_selector_for(dev: dict) -> str | None:
@@ -338,10 +367,10 @@ def enumerate_devices() -> list[dict]:
                 role = "boot"
             elif vid == BOOT_VID and pid in RUNTIME_PIDS and (
                 up == VENDOR_USAGE_PAGE
-                or (up == 0 and (ifnum in (None, -1, 1) or (pid == 0x207D and ifnum == 0)))
+                or (up == 0 and (ifnum == 1 or (pid == 0x207D and ifnum == 0)))
             ):
                 role = "runtime"
-            elif vid == 0x045E and pid == 0x0B22 and (
+            elif vid == 0x045E and pid == 0x0B22 and d.get("bus_type", 1) != 2 and (
                 up == VENDOR_USAGE_PAGE or (up == 0 and ifnum == 1)
             ):
                 role = "runtime"
@@ -368,13 +397,47 @@ def reboot_to_bootloader(transport: HidTransport) -> None:
     transport.write(build_enter_boot_packet(transport.out_rid, transport.out_len))
 
 
-def wait_for_bootloader(timeout_s: float = 5.0, poll_s: float = 0.25, selector: str | None = None) -> dict | None:
+def wait_for_bootloader(
+    timeout_s: float = 5.0,
+    poll_s: float = 0.25,
+    selector: str | None = None,
+    allow_empty_serial: bool = False,
+    existing_paths: set[str] | None = None,
+) -> dict | None:
     deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
+    q = (selector or "").strip()
+    last_devs: list[dict] = []
+    while True:
         devs = [d for d in enumerate_devices() if d["role"] == "boot"]
         if devs:
-            return select_device(devs, selector, "bootloader (2DC8:2065)")
+            last_devs = devs
+            if not q or not allow_empty_serial:
+                return select_device(devs, selector, "bootloader (2DC8:2065)")
+            ql = q.lower()
+            matched = [
+                d for d in devs
+                if ql in device_id(d).lower() or ql in _device_path(d).lower()
+            ]
+            if matched:
+                return select_device(devs, selector, "bootloader (2DC8:2065)")
+            new_empty = [
+                d for d in devs
+                if not (d.get("serial_number") or "").strip()
+                and (existing_paths is None or _device_path(d) not in existing_paths)
+            ]
+            if len(new_empty) == 1:
+                return new_empty[0]
+            if len(new_empty) > 1:
+                avail = "\n  ".join(format_device(d) for d in new_empty)
+                raise RuntimeError(
+                    f"Multiple new bootloader (2DC8:2065) devices with empty serial found; "
+                    f"specify --device <id>:\n  {avail}"
+                )
+        if time.monotonic() >= deadline:
+            break
         time.sleep(poll_s)
+    if q and allow_empty_serial and last_devs:
+        return select_device(last_devs, selector, "bootloader (2DC8:2065)")
     return None
 
 class BootloaderClient:
@@ -444,54 +507,66 @@ class BootloaderClient:
         expect_addr = addr & 0x3FFFFFFF
         for _ in range(10):
             self._send(OP_CRC, addr=addr, param_len=size, payload=payload, addr_flag=addr_flag)
+            empty = 0
             for _ in range(10):
                 resp = parse_response(self.tr.read(50), self.tr.in_rid)
                 if resp and resp[1] == OP_CRC:
+                    empty = 0
                     if resp[0] == STATUS_OK and resp[2] == expect_addr:
                         return resp[3]
-                    if resp[0] == STATUS_BUSY:
+                    if resp[0] == STATUS_BUSY and resp[2] in (0, expect_addr):
                         self._sleep(0.01)
                         continue
-                    if resp[0] != STATUS_OK:
-                        break
+                    break
                 elif not resp:
+                    empty += 1
                     self._sleep(0.01)
+                    if empty >= 5:
+                        break
         return None
 
     def erase_sector(self, addr: int, size: int = SECTOR_SIZE, addr_flag: int = 0) -> None:
         expect_addr = addr & 0x3FFFFFFF
         for _ in range(3):
             self._send(OP_ERASE, addr=addr, param_len=size, addr_flag=addr_flag)
+            empty = 0
             for _ in range(200):
                 resp = parse_response(self.tr.read(50), self.tr.in_rid)
                 if resp and resp[1] == OP_ERASE:
+                    empty = 0
                     if resp[0] == STATUS_OK and resp[2] in (0, expect_addr):
                         return
                     if resp[0] == STATUS_BUSY and resp[2] in (0, expect_addr):
                         self._sleep(0.01)
                         continue
-                    if resp[0] not in (STATUS_OK, STATUS_BUSY):
-                        break
+                    break
                 elif not resp:
+                    empty += 1
                     self._sleep(0.01)
+                    if empty >= 20:
+                        break
         raise TimeoutError(f"Erase failed at 0x{addr:08x}")
 
     def write_chunk(self, addr: int, data: bytes, total_len: int, addr_flag: int = 0, retries: int = 3) -> None:
         expect_addr = addr & 0x3FFFFFFF
         for _ in range(retries):
             self._send(OP_WRITE, addr=addr, param_len=total_len, payload=data, addr_flag=addr_flag)
+            empty = 0
             for _ in range(50):
                 resp = parse_response(self.tr.read(50), self.tr.in_rid)
                 if resp and resp[1] == OP_WRITE:
+                    empty = 0
                     if resp[0] == STATUS_OK and resp[2] in (0, expect_addr):
                         return
                     if resp[0] == STATUS_BUSY and resp[2] in (0, expect_addr):
                         self._sleep(0.005)
                         continue
-                    if resp[0] not in (STATUS_OK, STATUS_BUSY):
-                        break
+                    break
                 elif not resp:
+                    empty += 1
                     self._sleep(0.005)
+                    if empty >= 10:
+                        break
         raise TimeoutError(f"Write failed at 0x{addr:08x} ({len(data)}B)")
 
     def finish(self) -> None:
@@ -602,7 +677,9 @@ def main():
             print(format_device(d))
         return
     if args.cmd == "boot":
-        rt = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2066]
+        all_devs = enumerate_devices()
+        pre_boot_paths = {_device_path(d) for d in all_devs if d["role"] == "boot"}
+        rt = [d for d in all_devs if d["role"] == "runtime" and d["product_id"] == 0x2066]
         dev = select_device(rt, args.device, "running gamepad (2DC8:2066)")
         boot_sel = boot_selector_for(dev)
         tr = open_transport(dev)
@@ -611,7 +688,11 @@ def main():
         finally:
             tr.close()
         print("Sent enter-bootloader command (0x50), waiting for 2DC8:2065...")
-        if wait_for_bootloader(selector=boot_sel):
+        if wait_for_bootloader(
+            selector=boot_sel,
+            allow_empty_serial=True,
+            existing_paths=pre_boot_paths,
+        ):
             print("Device is now in BOOT mode (2DC8:2065).")
         else:
             print("Timed out waiting for 2DC8:2065.", file=sys.stderr)
@@ -643,7 +724,13 @@ def main():
                     "Skipping --auto-boot: image PID is not a supported auto-boot runtime device (0x2066/0x2069).",
                     file=sys.stderr,
                 )
-            rt = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] in target_pids]
+            rt = [
+                d for d in enumerate_devices()
+                if d["role"] == "runtime" and (
+                    (d["vendor_id"] == BOOT_VID and d["product_id"] in target_pids)
+                    or (0x2069 in target_pids and d["vendor_id"] == 0x045E and d["product_id"] == 0x0B22)
+                )
+            ]
             if rt:
                 rt_label = ", ".join(f"2DC8:{p:04X}" for p in target_pids)
                 rt_dev = select_device(rt, args.device, f"running device ({rt_label})")
@@ -653,7 +740,11 @@ def main():
                     reboot_to_bootloader(tr_rt)
                 finally:
                     tr_rt.close()
-                dev = wait_for_bootloader(selector=boot_sel)
+                dev = wait_for_bootloader(
+                    selector=boot_sel,
+                    allow_empty_serial=True,
+                    existing_paths=set(),
+                )
         if dev is None:
             print("Bootloader device (2DC8:2065) not found.", file=sys.stderr)
             sys.exit(1)

@@ -204,9 +204,50 @@ def run_all():
         except (OSError, ValueError):
             pass
 
-    env.reset_called = False
+    env.tmos_tasks.clear()
     cli.reboot()
-    assert env.reset_called is True
+    assert env.tmos_tasks == [(5, 0x2000, 80)]
+
+    # Per-chunk 0xAE retries (timeout -> wrong echo_addr -> valid), fatal status=1 fails immediately
+    class FlakyReadMemTransport(HidTransport):
+        def __init__(self, steps: list[bytes]):
+            super().__init__()
+            self.steps = list(steps)
+            self.writes = 0
+
+        def write(self, data: bytes) -> None:
+            self.writes += 1
+
+        def read(self, timeout_ms: int = 100) -> bytes:
+            return self.steps.pop(0) if self.steps else b""
+
+    want_data = bytes(range(16))
+    wrong_addr_rsp = (bytes([0x02, 0x00, 0xAE]) + (0x1004).to_bytes(4, "little") + b"\x00" + want_data).ljust(64, b"\x00")
+    ok_mem_rsp = (bytes([0x02, 0x00, 0xAE]) + (0x1000).to_bytes(4, "little") + b"\x00" + want_data).ljust(64, b"\x00")
+    flaky_tr = FlakyReadMemTransport([b"", wrong_addr_rsp, ok_mem_rsp])
+    assert VendorHidClient(flaky_tr).read_memory(0x1000, 16) == want_data
+    assert flaky_tr.writes == 3
+
+    fatal_rsp = (bytes([0x02, 0x00, 0xAE]) + (0x1000).to_bytes(4, "little") + b"\x01").ljust(64, b"\x00")
+    fatal_tr = FlakyReadMemTransport([fatal_rsp, ok_mem_rsp])
+    try:
+        VendorHidClient(fatal_tr).read_memory(0x1000, 16)
+        raise AssertionError("Expected immediate OSError on 0xAE status=1")
+    except OSError:
+        assert fatal_tr.writes == 1
+
+    # reboot() ACK 0x00 (with route bit7), rejection 0x01, and timeout
+    VendorHidClient(StaticTransport(bytes([0x02, 0x80, 0xA4, 0x00]).ljust(64, b"\x00"))).reboot()
+    try:
+        VendorHidClient(StaticTransport(bytes([0x02, 0x00, 0xA4, 0x01]).ljust(64, b"\x00"))).reboot()
+        raise AssertionError("Expected OSError when device rejects reboot (status=1)")
+    except OSError:
+        pass
+    try:
+        VendorHidClient(StaticTransport(b"")).reboot()
+        raise AssertionError("Expected TimeoutError when reboot is not acknowledged")
+    except TimeoutError:
+        pass
 
     # Stock-size service dumper: only the USB hook/tail changes; stock BLE stays intact.
     fw_dumper, dumper_meta = apply_patches(orig_bin, "dumper")

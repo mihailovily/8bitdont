@@ -257,6 +257,18 @@ uint32_t ad_build_0b22_report(const uint8_t *rf14, uint8_t *out) {
     return 20u;
 }
 
+__attribute__((section(".ble1_text"), noinline))
+static uint8_t ad_df_read_aligned(uint32_t addr, uint8_t *dst, uint32_t n) {
+    if (n == 0u) return 0u;
+    uint8_t tmp[60] __attribute__((aligned(4)));
+    uint32_t a0 = addr & ~3u;
+    uint32_t lead = addr & 3u;
+    uint32_t aligned_n = (lead + n + 3u) & ~3u;
+    if (stock_df_read(a0, tmp, aligned_n, 0u)) return 1u;
+    ad_copy(dst, tmp + lead, n);
+    return 0u;
+}
+
 __attribute__((section(".ble2_text"), used))
 void ad_usb_cmd(const uint8_t *buf) {
     uint8_t cmd = buf[1];
@@ -332,8 +344,7 @@ void ad_usb_cmd(const uint8_t *buf) {
             ad_copy(rsp + 5u, (const uint8_t *)addr, n);
             rsp[4] = 0u;
             stock_send_vendor_rsp(0xAEu, rsp, 5u + n);
-        } else if (kind == 1u && stock_df_read(addr, rsp + 8u, n, 0u) == 0u) {
-            ad_copy(rsp + 5u, rsp + 8u, n);
+        } else if (kind == 1u && ad_df_read_aligned(addr, rsp + 5u, n) == 0u) {
             rsp[4] = 0u;
             stock_send_vendor_rsp(0xAEu, rsp, 5u + n);
         } else {

@@ -114,6 +114,7 @@ vm.runInContext(
       parseAdConfig,
       hidSend,
       hidExchange,
+      hidReboot,
       hidReadMemory,
       onInputReport,
       updateHidUi,
@@ -139,6 +140,7 @@ const {
   parseAdConfig,
   hidSend,
   hidExchange,
+  hidReboot,
   hidReadMemory,
   onInputReport,
   updateHidUi,
@@ -222,14 +224,17 @@ for (const badObj of [
   assert.throws(() => validateConfigObject(badObj));
 }
 
-// 5. detectHidReports on vendor usagePage 0xFFA0
+// 5. detectHidReports on vendor usagePage 0xFFA0 (prefers 0x02 IN / 0x81 OUT)
 detectHidReports({
   collections: [
     { usagePage: 0x0001, inputReports: [{ reportId: 0x01 }], outputReports: [] },
     {
       usagePage: 0xffa0,
-      inputReports: [{ reportId: 0x02 }],
-      outputReports: [{ reportId: 0x81, items: [{ reportSize: 8, reportCount: 63 }] }],
+      inputReports: [{ reportId: 0x05 }, { reportId: 0x02 }],
+      outputReports: [
+        { reportId: 0x06, items: [{ reportSize: 8, reportCount: 63 }] },
+        { reportId: 0x81, items: [{ reportSize: 8, reportCount: 63 }] },
+      ],
     },
   ],
 });
@@ -314,10 +319,69 @@ assert.equal(bytesToHex(dumped), bytesToHex(memory));
 nextBehavior = "mismatch";
 await assert.rejects(() => hidReadMemory(0, 16, 1), /Рассинхрон адреса/);
 nextBehavior = "status_err";
+let fatalSendCalls = 0;
+const origSend = hidState.dev.sendReport;
+hidState.dev.sendReport = async (rid, data) => {
+  fatalSendCalls++;
+  return origSend(rid, data);
+};
 await assert.rejects(() => hidReadMemory(0, 16, 1), /Ошибка чтения 0xAE/);
+assert.equal(fatalSendCalls, 1, "status=1 must fail immediately without retries");
+hidState.dev.sendReport = origSend;
 nextBehavior = "short";
 await assert.rejects(() => hidReadMemory(0, 16, 1), /Усечённый чанк/);
 nextBehavior = "ok";
+
+// 7b. hidReadMemory retries transient errors and succeeds on 3rd attempt
+let retrySendCalls = 0;
+hidState.dev.sendReport = async (rid, data) => {
+  retrySendCalls++;
+  const dv = new DataView(data.buffer, data.byteOffset + 2, 6);
+  const addr = dv.getUint32(0, true);
+  const n = data[6];
+  if (retrySendCalls === 1) {
+    return; // timeout
+  }
+  const rsp = new Uint8Array(63);
+  rsp[0] = 0x00;
+  rsp[1] = 0xae;
+  const rdv = new DataView(rsp.buffer);
+  if (retrySendCalls === 2) {
+    rdv.setUint32(2, addr + 4, true); // wrong echoAddr
+    rsp[6] = 0;
+    emitInput(0x02, rsp);
+    return;
+  }
+  rdv.setUint32(2, addr, true);
+  rsp[6] = 0;
+  rsp.set(memory.subarray(addr, addr + n), 7);
+  emitInput(0x02, rsp);
+};
+const retriedChunk = await hidReadMemory(0, 16, 1);
+assert.equal(bytesToHex(retriedChunk), bytesToHex(memory.subarray(0, 16)));
+assert.equal(retrySendCalls, 3);
+
+// 7c. hidReboot ACK, error status, and timeout
+hidState.dev.sendReport = async (rid, data) => {
+  assert.equal(rid, 0x81);
+  assert.equal(data[1], 0xa4);
+  emitInput(0x02, [0x80, 0xa4, 0x00]);
+};
+await hidReboot();
+
+hidState.dev.sendReport = async () => {
+  emitInput(0x02, [0x00, 0xa4, 0x01]);
+};
+await assert.rejects(() => hidReboot(), /отклонило ребут/);
+
+hidState.dev.sendReport = async () => {};
+await assert.rejects(() => hidReboot(), /Таймаут/);
+
+hidState.dev.sendReport = async () => {
+  hidState.dev.opened = false;
+};
+await hidReboot();
+hidState.dev.opened = true;
 
 hidState.dev.sendReport = async () => {
   hidState.dumpAbort = true;

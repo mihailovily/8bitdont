@@ -54,18 +54,25 @@ def main() -> None:
     cs2_calc = sum(dec[:-4]) & 0xFFFFFFFF
     rt_ok = encrypt_dat(hdr, dec, seed) == orig
 
+    ok = cs1_file is not None and cs1_file == cs1_calc and cs2_file == cs2_calc and rt_ok
     out_bin = (ROOT / "firmware" / "3c_plus_ad.bin") if (ROOT / "firmware").is_dir() else (ROOT / "3c_plus_ad.bin")
-    out_bin.write_bytes(dec)
+    if ok:
+        out_bin.write_bytes(dec)
 
     print(f"=== Header & Integrity ({dat_path.name}) ===")
     print(f"  ver=v{ver/100:.2f} rev=r{rev} PID=0x{pid:04X} beta={beta} rsv=0x{rsv:X}")
     print(f"  base_addr=0x{base_addr:08X} payload={plen} B (0x{plen:X}, {plen/4096:.2f} sectors)")
-    print(f"  img_end=0x{img_end:05X} | CS1={cs1_file:08X}=={cs1_calc:08X} ({cs1_file==cs1_calc})")
+    cs1_s = "None" if cs1_file is None else f"{cs1_file:08X}"
+    cs1_c = "None" if cs1_calc is None else f"{cs1_calc:08X}"
+    print(f"  img_end=0x{img_end:05X} | CS1={cs1_s}=={cs1_c} ({cs1_file is not None and cs1_file==cs1_calc})")
     print(f"  CS2={cs2_file:08X}=={cs2_calc:08X} ({cs2_file==cs2_calc}) | roundtrip={rt_ok}")
     tail = dec[img_end + 4 : len(dec) - 4]
     ff_cnt = sum(1 for b in tail if b == 0xFF)
     print(f"  tail [0x{img_end + 4:05X}..0x{len(dec) - 4:05X}): {len(tail)} B ({ff_cnt} B are 0xFF)")
-    print(f"  saved -> {out_bin}")
+    if ok:
+        print(f"  saved -> {out_bin}")
+    else:
+        print("  NOT saved (integrity check failed)")
 
     print("\n=== Entry (offset 0x0000..0x0040) ===")
     dump_hex(dec[:0x40], base_addr)

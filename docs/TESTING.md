@@ -24,7 +24,7 @@ The repository root contains the single `flash.html` WebHID flasher and ConfigV1
 python -m http.server 8000
 ```
 
-Then open <http://localhost:8000/flash.html>. Stop the local server with `Ctrl+C` when finished. It supports both direct USB `if1` (`2DC8:2066`) and wireless 2.4G tunnel (`2DC8:2069`, with `0x50` BOOT disabled). Browser support and physical-device behavior still belong to the hardware validation track.
+Then open <http://localhost:8000/flash.html>. Stop the local server with `Ctrl+C` when finished. It supports direct USB `if1` (`2DC8:2066`), wireless 2.4G tunnel (`2DC8:2069`, with `0x50` BOOT disabled), and local adapter mode (including Adapter v2 `XInput`/`045E:0B22` switching). Browser support and physical-device behavior still belong to the hardware validation track.
 
 ## 2. Automated test suites
 
@@ -49,11 +49,11 @@ All six suites pass in the current development environment (`verify.py` runs `te
 | Suite | What it establishes | What it does not establish |
 | --- | --- | --- |
 | `test_patch_sim.py` | v1 Report Maps, input fields, paddle/share behavior, rumble timelines, selected RV32/WCH instructions, C.JALR same-register behavior | Real BLE enumeration, host drivers, interrupts, or hardware timing |
-| `test_v2_sim.py` | MultiV2 boot paths, profile identity, RAM-assembled `0B13` Report Map, ConfigV1 persistence, aligned DataFlash mock checks, USB commands, selected DataFlash errors, ABI preservation, stock DInput differential parity | Real flash endurance, concurrent IRQs, bootloader acceptance, or physical recovery |
-| `test_flasher.py` | Full/incremental mock flashing, post-write CRC failure, unsafe range/overlap rejection, wrong-address ACK rejection, bounded permanent-BUSY behavior, device selection, open retries, tracing, `--no-verify` | The actual CH585 bootloader implementation or USB disconnect behavior |
-| `test_config_proto.py` | Python ConfigV1 ↔ emulated firmware integration, JSON round-trip, reboot, DataFlash/flash reads, stock-size `0xAE` dumper, simulated 2.4G tunnel (`route=0x80 -> 0x00`), short-response and invalid-kind rejection | Physical HID framing, RF tunnel latency/disconnects, or a real dump's correctness |
-| `test_adapter_sim.py` | Adapter stock-size `0xAE` dumper (`176 640 B`), ping/info/DataFlash/Flash reads, unaligned `off`/non-4B-multiple `n`/`n=0`/`n>55` clamp, ABI preservation, and `kind=2` rejection | Real adapter bootloader recovery or CH585 DataFlash driver alignment rules on silicon |
-| `test_flash_html.mjs` | `flash.html` JS logic loaded directly via Node `vm`: CRC-16/MODBUS, `ConfigV1` binary/Python parity & validation, `detectHidReports`, `hidExchange`, `hidReadMemory` (chunking/errors/abort), and 2.4G `route=0x80` / BOOT-disable guards | Real browser WebHID permissions, USB disconnects, or visual layout rendering |
+| `test_v2_sim.py` | MultiV2 boot paths, profile identity, RAM-assembled `0B13` Report Map, ConfigV1 persistence, `flags` `0..0x0F` & non-mutating `0xA1`, `v2_paddle_remap` bit-clear (`0x200036FC`), `HOOK_RF_RMB` (`0x00014D6C`) 4-ch RF rumble, aligned DataFlash mock checks, USB commands, selected DataFlash errors, ABI preservation, stock DInput differential parity | Real flash endurance, concurrent IRQs, bootloader acceptance, or physical recovery |
+| `test_flasher.py` | Full/incremental mock flashing, post-write CRC failure, unsafe range/overlap rejection, wrong-address ACK rejection, bounded permanent-BUSY behavior, `parse_hid_report_caps` (`rid == 0`), `parse_dat` trailing header check, Linux `usage_page=0` interface filtering (incl. `045E:0B22`), device selection, open retries, tracing, `--no-verify` | The actual CH585 bootloader implementation or USB disconnect behavior |
+| `test_config_proto.py` | Python ConfigV1 ↔ emulated firmware integration, strict `validate()`/`from_dict()` key & `flags` guards, JSON round-trip, reboot, DataFlash/flash reads, stock-size `0xAE` dumper, simulated 2.4G tunnel (`route=0x80 -> 0x00`), short-response and invalid-kind rejection | Physical HID framing, RF tunnel latency/disconnects, or a real dump's correctness |
+| `test_adapter_sim.py` | Adapter stock-size `0xAE` dumper (`176 640 B`), Adapter v2 switchable `XInput`/`045E:0B22` (EP0 descriptors/STALL, EP1 validator, EP2 OUT rumble, `AdConfigV1` persistence & `0xA3` reset, `0xA4` TMOS task), cross-firmware E2E GP↔AD paddle suppression & 4-ch RF rumble, ABI preservation, and `kind=2` rejection | Real adapter bootloader recovery, `stock_rf_enqueue` max payload, `045E:0B22` USB enumeration, or CH585 DataFlash driver alignment rules on silicon |
+| `test_flash_html.mjs` | `flash.html` JS logic loaded directly via Node `vm`: CRC-16/MODBUS, `ConfigV1` binary/Python parity & strict validation (unknown keys, `flags`, `null`), `AdConfigV1` (`buildAdConfig`/`parseAdConfig`/`isAdapterV2Info`), `isDumperInfo`, `Star` bit & hex-grid reuse, `detectHidReports`, `hidExchange`, `hidReadMemory` (chunking/errors/abort), and 2.4G `route=0x80` / BOOT-disable guards | Real browser WebHID permissions, USB disconnects, or visual layout rendering |
 
 ### Important oracle rules
 
@@ -73,14 +73,22 @@ python csrc/build.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 python csrc/build_v2.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 python csrc/build_dumper.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 python csrc/build_ad_dumper.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
+python csrc/build_ad_v2.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 ```
 
-The current MultiV2 build is expected to report:
+The current MultiV2 and Adapter v2 builds are expected to report:
 
 ```text
-TAIL:       3504/3536 B (32 B free)
-RAM_STATE:  40/40 B @ 0x20003A3C
-INPUT_SLOT: 8/574 B @ 0x200037FE
+MultiV2:
+  tail:       3470/3536 B (0x0003922C..0x00039FBA)
+  ram_state:  40/40 B @ 0x20003A3C
+  input_slot: 8/10 B @ 0x200037FE
+  ram_helper: 224/364 B @ 0x200038D0
+
+Adapter v2:
+  dead_ble1: 1708/2590 B (0x0000FB84..0x00010230)
+  dead_ble2: 524/566 B @ 0x000108A4
+  ram_state: 12/16 B @ 0x20008140
 ```
 
 Compiler version and flags can change the bytes. For a reproducibility check, start from a clean tree, rebuild with the recorded toolchain, and inspect any diff:
@@ -104,6 +112,8 @@ python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p 0b13
 python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p 0b22
 python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p v2
 python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p dumper
+python patch_adapter.py -i firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat -p dumper
+python patch_adapter.py -i firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat -p v2
 ```
 
 The patcher must successfully complete:
@@ -207,8 +217,7 @@ Attach logs rather than paraphrasing them when diagnosing bootloader or HID fail
 - Real DataFlash power loss, failed-write recovery, and wear remain unverified.
 - HID disconnect/reconnect and multiple-device selection need physical tests.
 - Alternative entries into replaced stock highcode require ongoing static analysis.
-- The 2.4G wireless config tunnel (`--via-24g` / `route=0x80`) is only simulated; real RF round-trip timing and disconnect behavior require hardware testing.
-- Adapter firmware patching is outside the current gamepad validation scope.
+- The 2.4G wireless config tunnel (`--via-24g` / `route=0x80`) and Adapter v2 (`XInput` / `045E:0B22`, `stock_rf_enqueue` `9 B` `[0x03, ...]` payload, `0xA4` TMOS delay `80`, MS OS string `0xEE` STALL, and cross-firmware GP↔AD 4-ch RF rumble & paddle suppression) are only simulated; real RF timing, USB enumeration, disconnect behavior, and adapter BOOT recovery require hardware testing.
 - Pending host-tool and C review items are tracked in [AUDIT_NOTES.md](AUDIT_NOTES.md).
 
 These gaps feed directly into [ROADMAP.md](ROADMAP.md).

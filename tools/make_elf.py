@@ -132,6 +132,8 @@ def dump_gatt(title, start_va, count):
     for idx in range(count):
         va = start_va + idx * 16
         entry = read_mem(va, 16)
+        if not entry or len(entry) < 16:
+            break
         ulen, uptr, perms, vptr = struct.unpack('<IIII', entry)
         if ulen not in (2, 16):
             print(f'  [{idx:2d}] STOP (ulen=0x{ulen:x})')

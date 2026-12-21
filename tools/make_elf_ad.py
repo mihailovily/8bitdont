@@ -2,8 +2,9 @@ import struct
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN_PATH = ROOT / "firmware" / "3c_plus_ad.bin"
-OUT_ELF = ROOT / "firmware" / "3c_plus_ad.elf"
+BIN_CANDIDATES = (ROOT / "firmware" / "3c_plus_ad.bin", Path("3c_plus_ad.bin"))
+BIN_PATH = next((p for p in BIN_CANDIDATES if p.is_file()), BIN_CANDIDATES[0])
+OUT_ELF = ROOT / "firmware" / "3c_plus_ad.elf" if BIN_PATH.parent == ROOT / "firmware" else Path("3c_plus_ad.elf")
 
 FLASH_BASE = 0x00006000
 RAM_BASE   = 0x20000000
@@ -87,5 +88,6 @@ for off, blob in (
         buf.extend(b"\x00" * (off - len(buf)))
     buf.extend(blob)
 
+OUT_ELF.parent.mkdir(parents=True, exist_ok=True)
 OUT_ELF.write_bytes(buf)
 print(f"Wrote {OUT_ELF} ({len(buf)} B)")

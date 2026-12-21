@@ -1,6 +1,8 @@
 OUTPUT_ARCH(riscv)
 
 MEMORY {
+  HOOK_LED    (rx)  : ORIGIN = 0x00010334, LENGTH = 4
+  HOOK_TMOS   (rx)  : ORIGIN = 0x00013C14, LENGTH = 8
   HOOK_BOOT   (rx)  : ORIGIN = 0x00013666, LENGTH = 6
   HOOK_NAME   (rx)  : ORIGIN = 0x00012A72, LENGTH = 4
   HOOK_RUMBLE (rx)  : ORIGIN = 0x000126FC, LENGTH = 44
@@ -14,10 +16,13 @@ MEMORY {
 }
 
 PROVIDE(stock_led_gpio          = 0x00010334);
+PROVIDE(stock_led_gpio_cont     = 0x00010338);
 PROVIDE(stock_led_blink         = 0x00010514);
 PROVIDE(stock_rumble_fallback   = 0x00012728);
 PROVIDE(stock_rumble_epilogue   = 0x0001276E);
 PROVIDE(stock_load_bd_addr      = 0x00013864);
+PROVIDE(stock_tmos_epilogue     = 0x00013AE2);
+PROVIDE(stock_tmos_boot         = 0x00013C1C);
 PROVIDE(stock_df_read           = 0x000141C6);
 PROVIDE(stock_df_erase          = 0x000141EE);
 PROVIDE(stock_df_write          = 0x00014294);
@@ -27,10 +32,14 @@ PROVIDE(stock_rf_rumble_xinput   = 0x00014D76);
 PROVIDE(stock_rf_rumble_epilogue = 0x00014DCE);
 PROVIDE(stock_stop_rumble       = 0x0001517E);
 PROVIDE(stock_set_rumble_4ch    = 0x0001531C);
+PROVIDE(stock_tmos_start_task   = 0x00015BAC);
 PROVIDE(stock_ggs_set_param     = 0x0001A3D4);
 PROVIDE(stock_gaprole_set_param = 0x000322D4);
 
 SECTIONS {
+  .hook_led  : { KEEP(*(.hook_led))  } > HOOK_LED
+  .hook_tmos : { KEEP(*(.hook_tmos)) } > HOOK_TMOS
+
   .hook_boot : {
     KEEP(*(.hook_boot))
   } > HOOK_BOOT

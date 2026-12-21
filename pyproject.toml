@@ -1,0 +1,17 @@
+[project]
+name = "8bitdont"
+version = "0.1.0"
+description = ""
+authors = [
+    {name = "Ilya",email = "mihailovily@tuta.io"}
+]
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "hidapi (>=0.16.0,<0.17.0)"
+]
+
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"

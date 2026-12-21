@@ -11,6 +11,8 @@ CSRC = Path(__file__).resolve().parent
 OUT_JSON = ROOT / "patches" / "ble_v2_blob.json"
 
 V2_SECTIONS = {
+    ".hook_led":      4,
+    ".hook_tmos":     8,
     ".hook_boot":     6,
     ".hook_name":     4,
     ".hook_rumble":   44,
@@ -90,6 +92,8 @@ def main():
         sections, symbols = parse_elf_v2(elf_path.read_bytes())
 
     expected_syms = {
+        "hook_led_entry": 0x00010334,
+        "hook_tmos_entry": 0x00013C14,
         "hook_boot_entry": 0x00013666,
         "hook_name_entry": 0x00012A72,
         "hook_rumble_entry": 0x000126FC,

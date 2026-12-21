@@ -57,3 +57,43 @@ v2_rf_rumble_trampoline:
 .globl hook_pad_entry
 hook_pad_entry:
     j     v2_paddle_remap
+
+.section .hook_led, "ax", @progbits
+.globl hook_led_entry
+hook_led_entry:
+    j     v2_led_gpio_hook
+
+.section .hook_tmos, "ax", @progbits
+.globl hook_tmos_entry
+hook_tmos_entry:
+    j     v2_tmos_hook
+
+.section .tail_text, "ax", @progbits
+.globl v2_led_gpio_hook
+v2_led_gpio_hook:
+    lui   a5, %hi(g_v2 + 7)
+    lbu   a5, %lo(g_v2 + 7)(a5)
+    li    a4, 2
+    bne   a5, a4, 1f
+    li    a1, 0
+1:
+    andi  a5, a0, 1
+    j     stock_led_gpio_cont
+
+.globl v2_tmos_hook
+v2_tmos_hook:
+    lui   a0, 0x2
+    and   a0, a0, a1
+    beqz  a0, 1f
+    lui   t0, %hi(0x200003F2)
+    jalr  ra, %lo(0x200003F2)(t0)
+    lui   a0, 0x2
+    xor   a0, s0, a0
+    j     stock_tmos_epilogue
+1:
+    lui   a0, 0x4
+    and   a0, a0, a1
+    beqz  a0, 2f
+    j     stock_tmos_boot
+2:
+    j     stock_tmos_epilogue

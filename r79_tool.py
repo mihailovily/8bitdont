@@ -27,7 +27,14 @@ def load_seed_table(path=None):
     if not isinstance(raw_masks, list) or len(raw_masks) != 256:
         got = len(raw_masks) if isinstance(raw_masks, list) else type(raw_masks).__name__
         raise ValueError(f"r79 mask table must contain 256 entries, got {got}")
-    masks = [int(x, 16) for x in raw_masks]
+    masks = []
+    for idx, x in enumerate(raw_masks):
+        if not isinstance(x, str):
+            raise ValueError(f"r79 mask entry {idx} must be a hex string, got {type(x).__name__}")
+        val = int(x, 16)
+        if not (0 <= val <= 0xFFFFFFFF):
+            raise ValueError(f"r79 mask entry {idx} out of u32 range: {x!r}")
+        masks.append(val)
     return [m >> 16 for m in masks]
 
 def block_mask(b, seed):
@@ -113,20 +120,31 @@ def verify_and_export():
         rt_ok = (reenc == orig)
         ok = cs1_file == cs1_calc and cs2_file == cs2_calc and rt_ok
         if ok:
-            Path(out_bin).write_bytes(dec)
+            dat_path.with_name(out_bin).write_bytes(dec)
         all_ok &= ok
         print(f'{name}: img_end=0x{img_end:05x} | cs1={cs1_file:08x}=={cs1_calc:08x} ({cs1_file==cs1_calc}) | cs2={cs2_file:08x}=={cs2_calc:08x} ({cs2_file==cs2_calc}) | roundtrip={rt_ok}')
     if not all_ok:
         raise RuntimeError('Firmware checksum or round-trip verification failed')
 
 if __name__ == '__main__':
-    if len(sys.argv) == 4 and sys.argv[1] == 'pack':
+    if len(sys.argv) == 1:
+        verify_and_export()
+    elif len(sys.argv) == 4 and sys.argv[1] == 'pack':
         seed = load_seed_table()
         hdr = Path(sys.argv[2]).read_bytes()[:28]
         in_bin = Path(sys.argv[3])
         patched = fix_checksums(in_bin.read_bytes())
         out_path = in_bin.with_name(f"{in_bin.stem}_patched.dat")
-        out_path.write_bytes(encrypt_dat(hdr, patched, seed))
+        enc = encrypt_dat(hdr, patched, seed)
+        out_path.write_bytes(enc)
+        try:
+            rt_hdr, rt_bin = decrypt_dat(out_path, seed)
+            if rt_hdr != enc[:28] or rt_bin != patched:
+                raise RuntimeError("Packed .dat round-trip mismatch")
+        except Exception:
+            out_path.unlink(missing_ok=True)
+            raise
         print('Packed:', out_path)
     else:
-        verify_and_export()
+        print(f"Usage: {sys.argv[0]} [pack <orig.dat> <patched.bin>]", file=sys.stderr)
+        sys.exit(2)

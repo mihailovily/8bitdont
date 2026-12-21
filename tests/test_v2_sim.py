@@ -36,6 +36,7 @@ class V2Env:
         self.ggs_calls: list[tuple[int, bytes]] = []
         self.led_blinks: list[tuple[int, int, int, int]] = []
         self.led_gpios: list[tuple[int, int]] = []
+        self.tmos_tasks: list[tuple[int, int, int]] = []
         self.usb_rsps: list[tuple[int, bytes]] = []
         self.reset_called = False
         self.df_read_ret = 0
@@ -131,6 +132,7 @@ class V2Env:
         assert self.sim.x[13] == 0, f"DataFlash flag a3 != 0: {self.sim.x[13]}"
         off, dst, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
         assert (dst & 3) == 0, f"Unaligned DataFlash read dst: 0x{dst:08X}"
+        assert (off & 3) == 0 and (n & 3) == 0, f"Unaligned DataFlash read off=0x{off:X} n={n}"
         if self.df_read_ret or off < 0 or off + n > len(self.dataflash):
             self.sim.x[10] = self.df_read_ret or 1
             return
@@ -172,6 +174,10 @@ class V2Env:
     def _mock_led_gpio(self):
         self.led_gpios.append((self.sim.x[10], self.sim.x[11]))
 
+    def _mock_tmos_start(self):
+        self.tmos_tasks.append((self.sim.x[10], self.sim.x[11], self.sim.x[12]))
+        self.sim.x[10] = 0
+
     def _mock_vendor_rsp(self):
         cmd, ptr, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
         data = self.sim.read_bytes(ptr, n) if (ptr and n) else b""
@@ -182,10 +188,12 @@ class V2Env:
 
     def boot(self):
         self.sim.reset_ram()
+        self.sim.w8(0x200097C7, 0x05)
         self.gap_calls.clear()
         self.ggs_calls.clear()
         self.led_blinks.clear()
         self.led_gpios.clear()
+        self.tmos_tasks.clear()
         self.reset_called = False
         boot_writes = [
             (SP_INIT - 0x600, SP_INIT),
@@ -229,10 +237,12 @@ class V2Env:
         self.sim.x[3] = GP_INIT
         self.sim.x[8] = buf_va
         mocks = {
+            0x00010334: self._mock_led_gpio,
             0x000141C6: self._mock_df_read,
             0x000141EE: self._mock_df_erase,
             0x00014294: self._mock_df_write,
             0x000144B8: self._mock_vendor_rsp,
+            0x00015BAC: self._mock_tmos_start,
             0x200003F2: self._mock_sys_reset,
         }
         stops = {SENTINEL} | set(mocks)
@@ -453,10 +463,13 @@ def run_all():
         assert not env.reset_called
     env.call_input(0x0C01 | 0x1000)
     assert not env.reset_called and env.dataflash[32 + 4] == 0
+    assert env.sim.r8(0x20003A3C + 37) == 0xFF  # latched until release
     env.call_input(0x0C01 | 0x1000)
-    assert not env.reset_called and env.sim.r8(0x20003A3C + 37) == 1
+    assert env.sim.r8(0x20003A3C + 37) == 0xFF  # no retry while held
+    env.call_input(0x0C01 | 0x1000 | (1 << 5))  # extra Y button resets latch
+    assert env.sim.r8(0x20003A3C + 37) == 0
     env.df_read_ret = 0
-    for _ in range(118):
+    for _ in range(119):
         env.call_input(0x0C01 | 0x1000)
         assert not env.reset_called
     env.call_input(0x0C01 | 0x1000)
@@ -479,9 +492,20 @@ def run_all():
     assert r_bad_kind == [(0xAE, bytes(4) + b"\x01")]
     assert env.send_usb(0xA3) == [(0xA3, b"\x00")]
     assert env.dataflash[32 + 4] == 2
+    env.tmos_tasks.clear()
     env.reset_called = False
-    r_reb = env.send_usb(0xA4, max_steps=1_000_000)
-    assert r_reb == [(0xA4, b"\x00")] and env.reset_called
+    r_reb = env.send_usb(0xA4)
+    assert r_reb == [(0xA4, b"\x00")] and env.tmos_tasks == [(5, 0x2000, 80)]
+    # Fire TMOS event 0x2000 -> SYS_ResetExecute; 0x4000 -> stock BOOT; 0x0000 -> epilogue a0=0
+    env.sim.x = [0] * 32
+    env.sim.x[2], env.sim.x[3], env.sim.x[8], env.sim.x[11] = SP_INIT, GP_INIT, 0x2000, 0x2000
+    assert env.sim.run_until(0x00013C14, {0x200003F2, 0x00013AE2}) == 0x200003F2
+    env.sim.x = [0] * 32
+    env.sim.x[2], env.sim.x[3], env.sim.x[8], env.sim.x[11] = SP_INIT, GP_INIT, 0x4000, 0x4000
+    assert env.sim.run_until(0x00013C14, {0x00013C1C, 0x00013AE2}) == 0x00013C1C
+    env.sim.x = [0] * 32
+    env.sim.x[2], env.sim.x[3], env.sim.x[8], env.sim.x[11] = SP_INIT, GP_INIT, 0, 0
+    assert env.sim.run_until(0x00013C14, {0x00013AE2}) == 0x00013AE2 and env.sim.x[10] == 0
     print("[PASS] USB if1 0xAE (Flash + DataFlash dump), 0xA3 reset, 0xA4 reboot")
 
     # 7b. Edge cases: RUMBLE_OFF, gain=0, DInput rumble guards, INV_RY + 50% DZ, hotkeys, 0xAE bounds
@@ -626,6 +650,28 @@ def run_all():
         pwm[env.sim.x[10]] = env.sim.x[11]
         pc = env.sim.x[1]
     assert tuple(pwm) == (30, 70, 40, 40), f"Unexpected 2.4G RF 4-ch PWM: {pwm}"
+
+    # Permanent LED_OFF hook @ 0x00010334
+    for lmode, want_a1 in ((2, 0), (1, 1)):
+        env.sim.w8(0x20003A3C + 7, lmode)
+        env.sim.x = [0] * 32
+        env.sim.x[2], env.sim.x[3], env.sim.x[10], env.sim.x[11] = SP_INIT, GP_INIT, 7, 1
+        assert env.sim.run_until(0x00010334, {0x00010338}) == 0x00010338
+        assert env.sim.x[11] == want_a1 and env.sim.x[15] == 1
+
+    # DInput 8-bit stick symmetry (INV_LY: 0x80->0x80, 0x7F->0x81, 0x81->0x7F)
+    cfg_sym = env.pack_cfg(profile=0, flags=0x01, led_mode=1)
+    assert env.send_usb(0xA2, cfg_sym) == [(0xA2, b"\x00")]
+    env.boot()
+    assert env.call_input(0, sticks_8b=0x80808080)[3] == 0x80
+    assert env.call_input(0, sticks_8b=0x80807F80)[3] == 0x81
+    assert env.call_input(0, sticks_8b=0x80808180)[3] == 0x7F
+
+    # Boot sync_paddles_to_ram clears stale non-zero RAM slots when persisted mask is 0
+    env.sim.w32(0x2000DC1C, 0x2000)
+    env._run(0x00012A72, args=(0, 19, 0x0003783C), stop_va=0x00012A76)
+    assert env.sim.r32(0x2000DC1C) == 0
+
     print("[PASS] MultiV2 RF ch 2 4-ch rumble hook, v2_paddle_remap bit-clear & flags/0xA1 guards")
 
     # 8. Native 4-ch rumble oscillogram regression on v2 defaults (0B22)

@@ -15,6 +15,7 @@ extern void stock_set_rumble_4ch(
 );
 extern uint32_t stock_ggs_set_param(uint32_t param, uint32_t len, const void *val);
 extern uint32_t stock_gaprole_set_param(uint32_t param, uint32_t len, const void *val);
+extern void stock_tmos_start_task(uint32_t task_id, uint32_t event, uint32_t delay);
 
 typedef uint16_t (*crc16_fn_t)(const void *, uint32_t);
 typedef void (*void_fn_t)(void);
@@ -23,6 +24,7 @@ typedef void (*void_fn_t)(void);
 #define CALL_SYS_RESET()     (((void_fn_t)0x200003F2u)())
 
 #define RAM_BD_ADDR     ((volatile uint8_t *)0x200097C0u)
+#define RAM_TMOS_TASK   ((volatile uint8_t *)0x200097C7u)
 #define RAM_PNP_ID      ((volatile uint8_t *)0x20009774u)
 #define RAM_OUT_REF     ((volatile uint8_t *)0x200097A0u)
 #define RAM_RMAP_PTR    ((volatile uint32_t *)0x20009584u)
@@ -113,7 +115,7 @@ static const uint8_t xbox_scan_rsp[26] = {
     'C','o','n','t','r','o','l','l','e','r',
 };
 
-__attribute__((section(".tail_text"), noinline))
+__attribute__((section(".ram_helper"), noinline))
 static void byte_copy(volatile uint8_t *dst, const uint8_t *src, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) {
         dst[i] = src[i];
@@ -159,13 +161,9 @@ static int cfg_validate(const ConfigV1 *c) {
     return c->crc16 == CALL_CRC16(c, sizeof(ConfigV1) - 2u);
 }
 
-__attribute__((section(".tail_text")))
+__attribute__((section(".ram_helper"), noinline))
 static void sync_paddles_to_ram(void) {
-    for (uint32_t i = 0; i < 4u; i++) {
-        if (g_v2.cfg.paddles[i] != 0u) {
-            RAM_REMAP_BASE[i] = g_v2.cfg.paddles[i];
-        }
-    }
+    byte_copy((volatile uint8_t *)RAM_REMAP_BASE, (const uint8_t *)g_v2.cfg.paddles, sizeof(g_v2.cfg.paddles));
 }
 
 __attribute__((section(".tail_text"), noinline))
@@ -255,13 +253,15 @@ void v2_switch_profile_reboot(uint8_t prof) {
     if (prof > PROFILE_0B22 || prof == g_v2.active_profile) {
         return;
     }
-    ConfigV1 tmp;
-    byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_v2.cfg, sizeof(ConfigV1));
-    tmp.ble_profile = prof;
-    if (cfg_save(&tmp)) {
-        return;
+    if (prof != g_v2.cfg.ble_profile) {
+        ConfigV1 tmp;
+        byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_v2.cfg, sizeof(ConfigV1));
+        tmp.ble_profile = prof;
+        if (cfg_save(&tmp)) {
+            return;
+        }
+        g_v2.cfg.ble_profile = prof;
     }
-    g_v2.cfg.ble_profile = prof;
     CALL_SYS_RESET();
 }
 
@@ -310,7 +310,7 @@ void ble_rumble_handler(const uint8_t *data, uint16_t len, uint32_t report_id) {
 
         if (delay_ms == 0u && loop_cnt > 0u) {
             uint32_t total = dur * (loop_cnt + 1u);
-            if (total < 3200u) {
+            if (total <= 3200u) {
                 dur_ms = (total + 1u) * 10u;
                 loop_cnt = 0u;
             } else {
@@ -347,6 +347,19 @@ uint32_t v2_rf_rumble_hook(const uint8_t *buf, uint32_t len) {
         return 1u;
     }
     return (len >= 5u && buf[0] == 0x00u && buf[1] == 0x08u) ? 0u : 1u;
+}
+
+__attribute__((section(".ram_helper"), noinline))
+static uint8_t df_read_aligned(uint32_t addr, uint8_t *rsp_data, uint32_t n) {
+    if (n != 0u) {
+        uint8_t tmp[60] __attribute__((aligned(4)));
+        uint32_t lead = addr & 3u;
+        if (stock_df_read(addr & ~3u, tmp, (lead + n + 3u) & ~3u, 0u)) {
+            return 1u;
+        }
+        byte_copy(rsp_data, tmp + lead, n);
+    }
+    return 0u;
 }
 
 __attribute__((section(".tail_text"), used))
@@ -388,8 +401,9 @@ void usb_custom_cmd(const uint8_t *buf) {
             rsp[0] = 2u;
         } else {
             byte_copy((volatile uint8_t *)&g_v2.cfg, (const uint8_t *)&tmp, sizeof(ConfigV1));
-            for (uint32_t i = 0; i < 4u; i++) {
-                RAM_REMAP_BASE[i] = g_v2.cfg.paddles[i];
+            sync_paddles_to_ram();
+            if (g_v2.cfg.led_mode == LED_OFF) {
+                stock_led_gpio(7u, 0u);
             }
             rsp[0] = 0u;
         }
@@ -404,9 +418,7 @@ void usb_custom_cmd(const uint8_t *buf) {
             rsp[0] = 2u;
         } else {
             byte_copy((volatile uint8_t *)&g_v2.cfg, (const uint8_t *)&tmp, sizeof(ConfigV1));
-            for (uint32_t i = 0; i < 4u; i++) {
-                RAM_REMAP_BASE[i] = 0u;
-            }
+            sync_paddles_to_ram();
             rsp[0] = 0u;
         }
         stock_send_vendor_rsp(0xA3u, rsp, 1u);
@@ -416,8 +428,7 @@ void usb_custom_cmd(const uint8_t *buf) {
     if (cmd == 0xA4u) {
         rsp[0] = 0u;
         stock_send_vendor_rsp(0xA4u, rsp, 1u);
-        for (volatile uint32_t d = 0; d < 120000u; d++) {}
-        CALL_SYS_RESET();
+        stock_tmos_start_task(*RAM_TMOS_TASK, 0x2000u, 80u);
         return;
     }
 
@@ -437,8 +448,7 @@ void usb_custom_cmd(const uint8_t *buf) {
             byte_copy(rsp + 5u, (const uint8_t *)addr, n);
             rsp[4] = 0u;
             stock_send_vendor_rsp(0xAEu, rsp, 5u + n);
-        } else if (kind == 1u && stock_df_read(addr, rsp + 8u, n, 0u) == 0u) {
-            byte_copy(rsp + 5u, rsp + 8u, n);
+        } else if (kind == 1u && df_read_aligned(addr, rsp + 5u, n) == 0u) {
             rsp[4] = 0u;
             stock_send_vendor_rsp(0xAEu, rsp, 5u + n);
         } else {
@@ -527,24 +537,20 @@ static uint32_t apply_trig_dz(uint32_t v, uint8_t dz_pct) {
 
 __attribute__((section(".tail_text"), aligned(2), used))
 void build_input_report_v2(uint32_t btns, uint32_t sticks_8b, uint32_t trig_8b) {
-    if ((btns & 0x0C01u) == 0x0C01u) {
-        uint32_t sel = btns & 0x3010u;
-        uint8_t tgt = 0xFFu;
-        if (sel == 0x2000u) tgt = PROFILE_DINPUT;
-        else if (sel == 0x1000u) tgt = PROFILE_0B13;
-        else if (sel == 0x0010u) tgt = PROFILE_0B22;
-        if (tgt != 0xFFu && tgt != g_v2.active_profile) {
-            if (g_v2.hotkey_target == tgt) {
-                if (++g_v2.hotkey_ticks >= 120u) {
-                    g_v2.hotkey_ticks = 0u;
-                    v2_switch_profile_reboot(tgt);
-                }
-            } else {
-                g_v2.hotkey_target = tgt;
-                g_v2.hotkey_ticks = 1u;
+    uint32_t hb = btns & 0x4623FFFFu;
+    uint8_t tgt = 0xFFu;
+    if (hb == 0x2C01u) tgt = PROFILE_DINPUT;
+    else if (hb == 0x1C01u) tgt = PROFILE_0B13;
+    else if (hb == 0x0C11u) tgt = PROFILE_0B22;
+    if (tgt != 0xFFu && tgt != g_v2.active_profile) {
+        if (g_v2.hotkey_target == tgt) {
+            if (g_v2.hotkey_ticks != 0xFFu && ++g_v2.hotkey_ticks >= 120u) {
+                g_v2.hotkey_ticks = 0xFFu;
+                v2_switch_profile_reboot(tgt);
             }
         } else {
-            g_v2.hotkey_ticks = 0u;
+            g_v2.hotkey_target = tgt;
+            g_v2.hotkey_ticks = 1u;
         }
     } else {
         g_v2.hotkey_ticks = 0u;
@@ -590,8 +596,11 @@ void build_input_report_v2(uint32_t btns, uint32_t sticks_8b, uint32_t trig_8b) 
         for (uint32_t i = 0; i < 4u; i++) {
             uint32_t raw8 = (sticks_8b >> (i * 8u)) & 0xFFu;
             uint8_t inv = (i & 1u) ? (uint8_t)(g_v2.cfg.flags & (1u << (i >> 1))) : 0u;
-            uint32_t v16 = apply_stick_dz((raw8 << 8) | raw8, g_v2.cfg.deadzone[i >> 1], inv);
-            buf[2u + i] = (uint8_t)(v16 >> 8);
+            uint32_t v16 = (raw8 == 0xFFu) ? 0xFFFFu : (raw8 << 8);
+            if (inv) {
+                v16 = (v16 == 0u) ? 0xFFFFu : (65536u - v16);
+            }
+            buf[2u + i] = (uint8_t)(apply_stick_dz(v16, g_v2.cfg.deadzone[i >> 1], 0u) >> 8);
         }
         buf[6] = (uint8_t)rt;
         buf[7] = (uint8_t)lt;

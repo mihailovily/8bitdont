@@ -456,8 +456,8 @@ def parse_hid_report_map(rmap: bytes):
 def parse_hid_report_map_fields(rmap: bytes):
     i, depth = 0, 0
     g = {
-        "page": 0, "log_min": 0, "log_max": 0,
-        "phys_min": 0, "phys_max": 0,
+        "page": 0, "log_min": 0, "log_max_raw": (0, 0),
+        "phys_min": 0, "phys_max_raw": (0, 0),
         "unit_exp": 0, "unit": 0,
         "rsize": 0, "rid": 0, "rcount": 0,
     }
@@ -482,9 +482,9 @@ def parse_hid_report_map_fields(rmap: bytes):
         if itype == 1:
             if tag == 0x0: g["page"] = uval
             elif tag == 0x1: g["log_min"] = sval
-            elif tag == 0x2: g["log_max"] = sval if g["log_min"] < 0 else uval
+            elif tag == 0x2: g["log_max_raw"] = (uval, sval)
             elif tag == 0x3: g["phys_min"] = sval
-            elif tag == 0x4: g["phys_max"] = sval if g["phys_min"] < 0 else uval
+            elif tag == 0x4: g["phys_max_raw"] = (uval, sval)
             elif tag == 0x5: g["unit_exp"] = sext(uval & 0xF, 4)
             elif tag == 0x6: g["unit"] = uval
             elif tag == 0x7: g["rsize"] = uval
@@ -517,9 +517,9 @@ def parse_hid_report_map_fields(rmap: bytes):
                     "page": g["page"],
                     "usages": field_usages,
                     "log_min": g["log_min"],
-                    "log_max": g["log_max"],
+                    "log_max": g["log_max_raw"][1] if g["log_min"] < 0 else g["log_max_raw"][0],
                     "phys_min": g["phys_min"],
-                    "phys_max": g["phys_max"],
+                    "phys_max": g["phys_max_raw"][1] if g["phys_min"] < 0 else g["phys_max_raw"][0],
                     "unit": g["unit"],
                     "unit_exp": g["unit_exp"],
                 })
@@ -784,6 +784,10 @@ def test_profile(orig_bin: bytes, hdr: bytes, seed, profile: str, show_osc: bool
     assert t_split.inject(3, [0x03, 0, 0, 50, 50, 255, 0, 12]) == SENTINEL
     assert (sim.r16(0x20009B42), sim.r8(0x20009B40), sim.r8(0x20009B41)) == (1657, 1, 0)
 
+    t_3200 = RumbleOscillogram(sim, "exact-3200")
+    assert t_3200.inject(3, [0x03, 0, 0, 50, 50, 200, 0, 15]) == SENTINEL
+    assert (sim.r16(0x20009B42), sim.r8(0x20009B40), sim.r8(0x20009B41)) == (3201, 0, 0)
+
     t_zero = RumbleOscillogram(sim, "zero-stop")
     assert t_zero.inject(3, [0x0F, 40, 50, 60, 70, 20, 0, 5]) == SENTINEL
     t_zero.tick(1)
@@ -861,11 +865,19 @@ def test_container_and_bounds(hdr: bytes, seed):
             except ValueError:
                 pass
         bad_masks = Path(td) / "bad_masks.json"
-        for raw_json in ("[]", '["0x00000000"]', "{}"):
+        import json
+        for raw_json in (
+            "[]",
+            '["0x00000000"]',
+            "{}",
+            json.dumps([0] * 256),
+            json.dumps(["0x100000000"] * 256),
+            json.dumps(["-0x1"] * 256),
+        ):
             bad_masks.write_text(raw_json, encoding="utf-8")
             try:
                 load_seed_table(bad_masks)
-                raise AssertionError(f"Expected load_seed_table rejection for {raw_json}")
+                raise AssertionError(f"Expected load_seed_table rejection for {raw_json[:40]}")
             except ValueError:
                 pass
     for bad_bin in (b"\x00" * 16, b"\x00" * 512):
@@ -885,12 +897,25 @@ def test_container_and_bounds(hdr: bytes, seed):
     except ValueError:
         pass
     buf = bytearray(512)
-    for bad_chunk in ({"name": "cs2", "file_off": 508, "data": b"\x00" * 4}, {"name": "neg", "file_off": -1, "data": b"\x00"}):
+    struct.pack_into("<I", buf, 0x14, 0x100)
+    for bad_chunk in (
+        {"name": "cs2", "file_off": 508, "data": b"\x00" * 4},
+        {"name": "neg", "file_off": -1, "data": b"\x00"},
+        {"name": "cs1", "file_off": 0xFE, "data": b"\x00" * 4},
+    ):
         try:
             _write_chunks(buf, [bad_chunk])
-            raise AssertionError("Expected out-of-bounds chunk rejection")
+            raise AssertionError("Expected out-of-bounds/CS1 chunk rejection")
         except ValueError:
             pass
+    try:
+        _write_chunks(buf, [
+            {"name": "a", "file_off": 0x40, "data": b"\x00" * 8},
+            {"name": "b", "file_off": 0x44, "data": b"\x00" * 4},
+        ])
+        raise AssertionError("Expected overlapping chunk rejection")
+    except ValueError:
+        pass
 
 
 def run_all_tests():

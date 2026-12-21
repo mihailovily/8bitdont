@@ -22,6 +22,8 @@ Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10
 | **Xbox Elite Series 2** | `0b22` | `045E:0B22` (v5.13) | 19 B | Native XInput | Independent `P1-P4` | Standard Xbox | `_XboxElite2.dat` |
 | **MultiV2** | `v2` | Switchable DInput / `0B13` / `0B22` | 31 / 16 / 19 B | Profile-dependent | Profile-dependent | Profile-dependent | `_MultiV2.dat` |
 | **0xAE Service Dumper** | `dumper` | `2DC8:2066` (Stock BLE) | Stock (31 B) | Stock | Stock | Stock | `_Dumper0xAE.dat` |
+| **Adapter Dumper** (`patch_adapter.py`) | `dumper` | `2DC8:2069` (Stock XInput) | Stock XInput | Stock | Stock | Stock | `_Dumper0xAE.dat` |
+| **Adapter v2** (`patch_adapter.py`) | `v2` | Switchable `2DC8:2069` / `045E:0B22` | 20 B XInput / 20 B HID | Profile-dependent | `P1-P4` in `0B22` | Profile-dependent | `_Switchable0B22.dat` |
 
 ### Features
 
@@ -32,9 +34,10 @@ Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10
 - **Smart paddles (`0b22`):** Exposes `R4` (`P1`), `PR` (`P2`), `L4` (`P3`), and `PL` (`P4`) with `profile = 0` so Steam Input reads them independently. When a paddle has an onboard hardware remap assigned (`0x2000DC1C..0x2000DC28`), the remap fires normally and its `P1-P4` bit is suppressed.
 - **USB & 2.4G scope:** BLE patches are designed to preserve stock wired and dongle behavior; hardware regression checks are still required.
 - **Rollback design:** The bootloader region (`0x0000..0x5FFF`) is never modified. Verify stock recovery before experimenting with patched images.
-- **MultiV2 configuration:** Persistent `ConfigV1`, runtime USB commands, wireless 2.4G config tunnel (`--via-24g` via stock `2DC8:2069` adapter), profile hotkeys, deadzones, Y inversion, paddle remaps, LED control, and per-channel rumble gain.
-- **Stock-size `0xAE` dumper:** Minimal `209 920 B` image (`dumper`) that leaves BLE untouched so you can dump the 24 KB bootloader and DataFlash before testing extended 52-sector MultiV2.
-- **Browser WebHID helper (`flash.html`):** Single-file ConfigV1 editor, USB/2.4G WebHID client, and `0xAE` dumper (served over `localhost` in Chrome/Edge) while the PySide6 desktop app is planned.
+- **MultiV2 configuration & 2.4G integration:** Persistent `ConfigV1`, runtime USB commands, wireless 2.4G config tunnel (`--via-24g` via stock `2DC8:2069` adapter), RF ch `2` 4-channel rumble hook (`HOOK_RF_RMB`), paddle-remap bit suppression (`v2_paddle_remap`), profile hotkeys, deadzones, Y inversion, paddle remaps, LED control, and per-channel rumble gain.
+- **Stock-size `0xAE` dumpers:** Minimal images for both gamepad (`209 920 B`, BLE untouched) and 2.4G adapter (`176 640 B`, radio/USB untouched) to dump bootloaders and DataFlash before riskier experiments.
+- **Switchable 2.4G Adapter v2 (`patch_adapter.py -p v2`):** Stock-size (`176 640 B`) adapter firmware switching between stock XInput (`2DC8:2069`) and native USB HID Xbox Elite 2 (`045E:0B22`, 229 B Report Map, `if1` `0xFFA0`, independent `P1-P4`, and 4-channel rumble forwarded over RF ch `2` to MultiV2) with persistent `AdConfigV1` (`0xA0..0xA4`) and `0xAE` dump support.
+- **Browser WebHID helper (`flash.html`):** Single-file ConfigV1 editor, USB/2.4G-tunnel/local-adapter WebHID client (including Adapter v2 mode switching), and `0xAE` dumper (served over `localhost` in Chrome/Edge) while the PySide6 desktop app is planned.
 
 ## Requirements
 
@@ -67,6 +70,10 @@ python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p v2
 
 # Stock-size 0xAE service dumper (209 920 B, BLE untouched)
 python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p dumper
+
+# 2.4G adapter stock-size 0xAE dumper / switchable Adapter v2 (176 640 B)
+python patch_adapter.py -i firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat -p dumper
+python patch_adapter.py -i firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat -p v2
 ```
 
 ### Run Simulator & Oscillogram Tests
@@ -74,14 +81,14 @@ python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p dumper
 Executes the compiled RV32IMC machine code from both patched images in a local CH585 CPU/memory simulator: all 11 buttons, 16 D-Pad states, 16-bit sticks, trigger stoppers, `View + Menu` Share combo, `P1-P4` smart remap, full `hid_rpt_cb` epilogue to `ret`, and 10 ms `rumble_tick` (`0x000151A4`) oscillograms with PWM driver interception (`0x200051A8`).
 
 ```bash
-python verify.py -q --check-blobs                 # full build, blob-parity, patch & test run
+python verify.py -q --check-blobs                 # full build, blob-parity, patch & test run (18 steps)
 python tests/test_patch_sim.py
 python tests/test_patch_sim.py -q                 # assertions only
 python tests/test_patch_sim.py --csv rumble.csv   # export tick-by-tick PWM samples
 python tests/test_v2_sim.py -q                  # MultiV2 firmware integration
 python tests/test_flasher.py                    # HID bootloader + failure paths
 python tests/test_config_proto.py               # ConfigV1, dumper & 2.4G tunnel integration
-python tests/test_adapter_sim.py                # 2.4G adapter 0xAE dumper simulator
+python tests/test_adapter_sim.py                # 2.4G adapter dumper, v2 & E2E GP<->AD simulator
 node tests/test_flash_html.mjs                  # flash.html JS/WebHID logic tests
 ```
 
@@ -91,11 +98,15 @@ node tests/test_flash_html.mjs                  # flash.html JS/WebHID logic tes
 python csrc/build.py
 python csrc/build_v2.py
 python csrc/build_dumper.py
+python csrc/build_ad_dumper.py
+python csrc/build_ad_v2.py
 
 # Or specify the toolchain path explicitly:
 python csrc/build.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 python csrc/build_v2.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 python csrc/build_dumper.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
+python csrc/build_ad_dumper.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
+python csrc/build_ad_v2.py --gcc C:\tools\riscv-gcc\bin\riscv-none-elf-gcc.exe
 ```
 
 ### Standalone r79 Crypto Tool
@@ -119,6 +130,8 @@ python -m core.flasher list
 python -m core.flasher flash firmware/Ultimate_3C_Plus_r79_V1.02_MultiV2.dat --auto-boot --backup-dir backups --trace flash.log
 python -m core.config_proto info
 python -m core.config_proto --via-24g info         # wireless via stock 2.4G adapter (2DC8:2069)
+python -m core.config_proto --adapter info         # local 2.4G adapter info (dumper / Adapter v2)
+python -m core.config_proto --adapter ad-mode 0b22 --share-star --reboot
 python -m core.config_proto export config.json
 python -m core.config_proto apply config.json --reboot
 python -m core.config_proto dump-df dataflash.bin
@@ -135,7 +148,7 @@ Serve the repository root over HTTP (WebHID requires `localhost` or HTTPS in Chr
 python -m http.server 8000
 ```
 
-Then open <http://localhost:8000/flash.html>. It supports ConfigV1 editing/validation, live USB `if1` (`2DC8:2066`) and wireless 2.4G tunnel (`2DC8:2069`) connections, `0xAE` DataFlash/bootloader dumps with SHA-256, and software BOOT (`0x50`, USB only).
+Then open <http://localhost:8000/flash.html>. It supports ConfigV1 editing/validation, live USB `if1` (`2DC8:2066`), wireless 2.4G tunnel (`2DC8:2069`), and local adapter mode (including Adapter v2 `XInput`/`045E:0B22` switching and `0xAE` dumps with SHA-256), plus software BOOT (`0x50`, local USB only).
 
 ## Technical Notes
 
@@ -150,19 +163,20 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 ```text
 .
 ├── patch_xbox_ble.py       # Interactive / CLI firmware patcher (reads patches/*.json)
-├── patch_adapter.py        # Stock-size 0xAE dumper patcher for 2.4G adapter
+├── patch_adapter.py        # Stock-size 0xAE dumper & Adapter v2 patcher for 2.4G adapter
 ├── verify.py               # Unified build, --check-blobs parity, patch, and test runner
 ├── flash.html              # Single-file WebHID configurator, dumper & CLI cheat sheet (RU)
 ├── r79_tool.py             # r79 decrypt/encrypt & checksum utility
 ├── r79_masks.json          # Recovered 256-entry r79 mask table
 ├── core/
 │   ├── flasher.py          # HID bootloader client, tracing, device selection & safety checks
-│   └── config_proto.py     # ConfigV1 codec & USB / 2.4G-tunnel vendor client
-├── patches/                # Precompiled v1, MultiV2, gamepad dumper & adapter dumper blobs
+│   └── config_proto.py     # ConfigV1/AdConfigV1 codec & USB / 2.4G-tunnel / adapter vendor client
+├── patches/                # Precompiled v1, MultiV2, gamepad/adapter dumper & Adapter v2 blobs
 │   ├── ble_blobs.json
 │   ├── ble_v2_blob.json
 │   ├── dumper_blob.json
-│   └── ad_dumper_blob.json
+│   ├── ad_dumper_blob.json
+│   └── ad_v2_blob.json
 ├── docs/                   # Architecture, protocol, testing, roadmap, and audit notes
 ├── csrc/
 │   ├── config_v1.h         # Shared ConfigV1 binary layout (36 B)
@@ -170,9 +184,9 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 │   ├── hooks.S             # v1 entry trampoline for hid_rpt_cb (0x000126FC)
 │   ├── link.ld             # v1 CH585 v1.02 memory map & stock symbol addresses
 │   ├── build.py            # Compiles v1 C/ASM patches into patches/ble_blobs.json
-│   ├── xbox_ble_v2.c       # MultiV2 profiles, ConfigV1, USB commands, 0xAE dumper
-│   ├── hooks_v2.S          # MultiV2 boot/name/rumble/USB/input hooks
-│   ├── link_v2.ld          # MultiV2 52-sector memory map & RAM_STATE layout
+│   ├── xbox_ble_v2.c       # MultiV2 profiles, ConfigV1, USB/RF rumble, paddle remap, 0xAE dumper
+│   ├── hooks_v2.S          # MultiV2 boot/name/rumble/USB/RF-rumble/pad/input hooks
+│   ├── link_v2.ld          # MultiV2 52-sector memory map, RAM_HELPER & RAM_STATE layout
 │   ├── build_v2.py         # Builds patches/ble_v2_blob.json
 │   ├── dumper_0xae.c       # Stock-size 0xAE service dumper (shared by GP & adapter)
 │   ├── hooks_dumper.S      # Dumper USB if1 hook (0x00014590)
@@ -180,17 +194,22 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 │   ├── build_dumper.py     # Builds patches/dumper_blob.json
 │   ├── hooks_ad_dumper.S   # Adapter dumper USB if1 hook (0x2000348A)
 │   ├── link_ad_dumper.ld   # Adapter dumper linker script (348 B DEAD_BLE slot)
-│   └── build_ad_dumper.py  # Builds patches/ad_dumper_blob.json
+│   ├── build_ad_dumper.py  # Builds patches/ad_dumper_blob.json
+│   ├── adapter_v2.c        # Adapter v2 switchable XInput / 045E:0B22 USB HID & AdConfigV1
+│   ├── hooks_ad_v2.S       # Adapter v2 boot/EP0/USB/EP1/EP2/input hooks
+│   ├── link_ad_v2.ld       # Adapter v2 linker script (DEAD_BLE1, DEAD_BLE2, RAM_STATE)
+│   └── build_ad_v2.py      # Builds patches/ad_v2_blob.json
 ├── tests/
 │   ├── test_patch_sim.py   # v1 RV32IMC simulator, oscillograms & verification suite
-│   ├── test_v2_sim.py      # MultiV2 simulator, DInput parity, DataFlash & ABI suite
+│   ├── test_v2_sim.py      # MultiV2 simulator, DInput parity, RF rumble, DataFlash & ABI suite
 │   ├── test_flasher.py     # HID bootloader flasher & failure-path tests
 │   ├── test_config_proto.py# ConfigV1, dumper & 2.4G tunnel integration tests
-│   ├── test_adapter_sim.py # 2.4G adapter 0xAE dumper simulator & ABI suite
-│   └── test_flash_html.mjs # Node.js tests for flash.html ConfigV1/WebHID logic
+│   ├── test_adapter_sim.py # Adapter dumper, Adapter v2 & E2E GP<->AD simulator suite
+│   └── test_flash_html.mjs # Node.js tests for flash.html ConfigV1/AdConfigV1/WebHID logic
 ├── tools/
 │   ├── make_elf.py         # Builds gamepad ELF with CH585 Flash/SRAM segments
 │   ├── make_elf_ad.py      # Builds 2.4G adapter ELF
+│   ├── check_ad_layout.py  # Verifies adapter & gamepad hook/RAM layout via objdump
 │   ├── find_paddles.py     # Scans firmware for paddle bits and remap slots
 │   ├── audit_v2_spots.py   # Audits MultiV2 hook & RAM locations
 │   └── re_*.py             # Static reverse-engineering helpers for 2.4G adapter & bridge

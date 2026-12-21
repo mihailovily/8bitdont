@@ -35,6 +35,7 @@ class AdapterEnv:
         assert self.sim.x[13] == 0
         off, dst, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
         assert (dst & 3) == 0, f"Unaligned adapter DataFlash read dst: 0x{dst:08X}"
+        assert (off & 3) == 0 and (n & 3) == 0, f"Unaligned adapter DataFlash read off=0x{off:X} n={n}"
         if self.df_read_ret or off < 0 or off + n > len(self.dataflash):
             self.sim.x[10] = self.df_read_ret or 1
             return

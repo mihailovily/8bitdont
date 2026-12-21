@@ -108,8 +108,18 @@ def main() -> int:
     for prof in profiles:
         steps.append((f"Patch firmware ({prof})", [py, "patch_xbox_ble.py", "-i", stock_dat, "-p", prof]))
 
-    ad_dat = ROOT / "firmware" / "Ultimate_3C_Plus_Adapter_r79_V1.02.dat"
-    if not args.v2_only and ad_dat.is_file():
+    ad_dat = next(
+        (
+            p
+            for p in (
+                ROOT / "firmware" / "Ultimate_3C_Plus_Adapter_r79_V1.02.dat",
+                ROOT / "Ultimate_3C_Plus_Adapter_r79_V1.02.dat",
+            )
+            if p.is_file()
+        ),
+        None,
+    )
+    if not args.v2_only and ad_dat is not None:
         steps.append(("Patch adapter (dumper)", [py, "patch_adapter.py", "-i", str(ad_dat), "-p", "dumper"]))
         steps.append(("Patch adapter (v2)", [py, "patch_adapter.py", "-i", str(ad_dat), "-p", "v2"]))
 
@@ -119,7 +129,7 @@ def main() -> int:
         ("Test HID bootloader flasher", [py, "tests/test_flasher.py"]),
         ("Test ConfigV1 <-> MultiV2 integration", [py, "tests/test_config_proto.py"]),
     ])
-    if ad_dat.is_file():
+    if not args.v2_only and ad_dat is not None:
         steps.append(("Test adapter 0xAE dumper simulator", [py, "tests/test_adapter_sim.py"]))
     node_bin = shutil.which("node")
     if node_bin:

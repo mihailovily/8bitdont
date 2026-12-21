@@ -6,7 +6,7 @@ extern void stock_send_vendor_rsp(uint32_t cmd, const void *data, uint32_t len);
 __attribute__((section(".tail_text"), used))
 void usb_dumper_cmd(const uint8_t *buf) {
     uint8_t cmd = buf[1];
-    uint8_t rsp[64] __attribute__((aligned(4)));
+    uint8_t rsp[68] __attribute__((aligned(4)));
 
     if (cmd == 0x77u) {
         stock_send_vendor_rsp(0x77u, (const void *)0, 0u);
@@ -43,12 +43,25 @@ void usb_dumper_cmd(const uint8_t *buf) {
             }
             rsp[4] = 0u;
             stock_send_vendor_rsp(0xAEu, rsp, 5u + n);
-        } else if (kind == 1u && stock_df_read(addr, rsp + 8u, n, 0u) == 0u) {
-            for (uint32_t i = 0; i < n; i++) {
-                rsp[5u + i] = rsp[8u + i];
+        } else if (kind == 1u) {
+            if (n == 0u) {
+                rsp[4] = 0u;
+                stock_send_vendor_rsp(0xAEu, rsp, 5u);
+            } else {
+                uint32_t a0 = addr & ~3u;
+                uint32_t lead = addr & 3u;
+                uint32_t aligned_n = (lead + n + 3u) & ~3u;
+                if (stock_df_read(a0, rsp + 8u, aligned_n, 0u) == 0u) {
+                    for (uint32_t i = 0; i < n; i++) {
+                        rsp[5u + i] = rsp[8u + lead + i];
+                    }
+                    rsp[4] = 0u;
+                    stock_send_vendor_rsp(0xAEu, rsp, 5u + n);
+                } else {
+                    rsp[4] = 1u;
+                    stock_send_vendor_rsp(0xAEu, rsp, 5u);
+                }
             }
-            rsp[4] = 0u;
-            stock_send_vendor_rsp(0xAEu, rsp, 5u + n);
         } else {
             rsp[4] = 1u;
             stock_send_vendor_rsp(0xAEu, rsp, 5u);

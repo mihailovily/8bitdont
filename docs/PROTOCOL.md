@@ -13,7 +13,8 @@ Reverse-engineered documentation for the bootloader HID flashing protocol, USB v
 | ------------- | -------------------- | -------------------------------------------------------------------------------- | ----------- |
 | `2DC8:2065` | BOOT (bootloader)    | Vendor HID, `Usage Page 0xFFA0` (fallback `0x0000`)                          | 64 B        |
 | `2DC8:2066` | Gamepad working mode | `if0` XInput + `if1` Vendor HID (`0xFFA0`), `IN = 0x02` / `OUT = 0x81` | 64 B        |
-| `2DC8:2069` | 2.4G adapter         | `if0` XInput (`EP 0x81`/`0x02`, 32 B) + `if1` Vendor HID (`0xFFA0`, `IN = 0x02` / `OUT = 0x81`) | 64 B (if1) |
+| `2DC8:2069` | 2.4G adapter (XInput) | `if0` XInput (`EP 0x81`/`0x02`, 32 B) + `if1` Vendor HID (`0xFFA0`, `IN = 0x02` / `OUT = 0x81`) | 64 B (if1) |
+| `045E:0B22` | Adapter v2 Mode 1 (USB HID) | `if0` HID Elite 2 (229 B Report Map, `EP 0x81`/`0x02`, 32 B) + `if1` Vendor HID (`0xFFA0`, `IN = 0x02` / `OUT = 0x81`) | 64 B (if1) |
 
 - Input/Output Report IDs and report lengths (64 B) are read dynamically from HID preparsed caps (`HidP_GetValueCaps`).
 
@@ -157,7 +158,7 @@ JSON keys match the field names. `rumble_gain`, `deadzone`, and `paddles` are fo
 | `0xA4` | None | One zero status byte, followed by MCU reset |
 | `0xAE` | Six bytes `<IBB`: address, length, kind | Four-byte echoed address, one zero status byte, then `length` data bytes |
 
-For `0xAE`, `kind=0` reads the MCU address space and `kind=1` reads DataFlash. The firmware silently clamps `len > 55` down to `55` while returning `status = 0` (to preserve flash tail headroom in MultiV2 and the stock-size dumpers) and reads DataFlash into a 4-byte-aligned scratch offset (`rsp + 8`) before shifting down to `rsp + 5`. Hosts (`core/config_proto.py` and `flash.html`) use `MEM_MAX_CHUNK = 52` (a multiple of 4) so successive chunk addresses and lengths stay word-aligned. Hosts validate the echoed address and explicit status, and reject a successful response shorter than `5+length`. Error responses contain the address and nonzero status without data, so fixed 64-byte HID reports cannot disguise an error as zero-filled data. Other `kind` values return an error rather than dereferencing an address. Callers must request only valid mapped addresses; arbitrary address reads are a service/debug facility, not a memory-safety boundary.
+For `0xAE`, `kind=0` reads the MCU address space and `kind=1` reads DataFlash. The firmware silently clamps `len > 55` down to `55` while returning `status = 0` (to preserve flash tail headroom in MultiV2, `dumper`, `ad_dumper`, and `adapter_v2`) and reads DataFlash into a 4-byte-aligned scratch offset (`rsp + 8`) before shifting down to `rsp + 5`. Hosts (`core/config_proto.py` and `flash.html`) use `MEM_MAX_CHUNK = 52` (a multiple of 4) so successive chunk addresses and lengths stay word-aligned. Hosts validate the echoed address and explicit status, and reject a successful response shorter than `5+length`. Error responses contain the address and nonzero status without data, so fixed 64-byte HID reports cannot disguise an error as zero-filled data. Other `kind` values return an error rather than dereferencing an address. Callers must request only valid mapped addresses; arbitrary address reads are a service/debug facility, not a memory-safety boundary.
 
 `0xA5..0xAD` and `0xAF` currently have no MultiV2 handler. Do not infer success from a missing response. The host also validates nonempty status responses and minimum lengths for BD_ADDR and info replies.
 
@@ -214,10 +215,40 @@ Execution chain:
   - `2DC8:207D` (idle, `0x0002FC8C`, 41 B): single Vendor HID (`0xFFA0`, `EP 0x83`/`0x03`, 64 B).
 - **RF ↔ USB bridge:**
   - **Game input (RF type `0x21`, 14 B):** `u32 btns` (same bit layout as gamepad, including raw paddles `21/25/26/30`), `u16 LX/LY`, `u16 RX/RY`, `u8 LT/RT` → converted to 20 B XInput in `0x20003CDA`.
-  - **Rumble (RF ch `2`):** 8 B XInput OUT (`00 08 ...`) forwarded to gamepad (`0x00014DDA -> 0x0001516C`, 2-channel grips).
+  - **Rumble (RF ch `2`):** stock 8 B XInput OUT (`00 08 ...`) forwarded to gamepad (`0x00014DDA -> 0x0001516C`, 2-channel grips). MultiV2 installs `HOOK_RF_RMB` at `0x00014D6C` (`v2_rf_rumble_hook`): packets starting with `0x03` invoke `ble_rumble_handler(buf + 1, len - 1, 3)` for 4-channel rumble, `00 08` with `len >= 5` falls through to stock XInput (`0x00014D76`), and empty/other frames exit via `0x00014DCE`.
+  - **Smart paddles (`HOOK_PAD`):** MultiV2 hooks `0x200036FC` → `v2_paddle_remap` (`RAM_HELPER`), clearing a raw paddle bit (`30/25/21/26` for `R4/PR/L4/PL`) when its hardware remap slot (`0x2000DC1C..0x2000DC28`) is non-zero so `rf14` carries either the remapped button or the raw `P1–P4` bit, never both.
   - **USB `if1` local vs 2.4G tunnel (`0x20003BF0`):**
     - `route = 0x00` (`[0x81, 0x00, cmd, ...]`): handled locally by adapter (`0x20003414`: `0x21`, `0x50` BOOT via `0x5A5AA5A5 @ 0x20017F84`, `0x51..0x5B`, `0x77`).
     - `route = 0x80` (`[0x81, 0x80, cmd, ...]`): transparently tunneled over 2.4G (ch `3`) to the gamepad (`0x00014DE6` masks `route &= 0x1F` → `0x0001450A`), allowing wireless MultiV2 `ConfigV1` (`0xA0..0xA4`) and `0xAE` dumps through the stock adapter without patching it.
+
+### Adapter v2 (`AdConfigV1` and Switchable `045E:0B22` Mode)
+
+`patch_adapter.py -p v2` (`format: 2`, `176 640 B`, suffix `_Switchable0B22`) stores `AdConfigV1` at DataFlash bytes `32..39` (page CRC at `254..255`, stock CRC-16 helper `0x20000F7C`), struct `<H4BH` (8 bytes):
+
+| Offset | Type | Field | Valid values / default |
+| --- | --- | --- | --- |
+| `0..1` | `u16` | `magic` | `0x4441` (`AD` LE) |
+| `2` | `u8` | `version` | `1` |
+| `3` | `u8` | `size` | `8` |
+| `4` | `u8` | `usb_mode` | `0` = Stock XInput (`2DC8:2069`), `1` = USB HID Xbox Elite 2 (`045E:0B22`); default `0` |
+| `5` | `u8` | `flags` | Bit `0` = `SHARE_STAR` (Star button → Share in Mode 1); default `0` |
+| `6..7` | `u16` | `crc16` | Adapter CRC-16 (`0x20000F7C`) over bytes `0..5` |
+
+Local vendor commands (`route = 0x00`, `ad_usb_cmd` in `DEAD_BLE2`):
+
+- `0x77`: ping (empty payload).
+- `0xA0`: `['8', 'B', 1, active_mode, 8, 0x02]` (`is_adapter_v2`: `bool(features & 0x02) and cfg_size == 8`).
+- `0xA1`: returns 8-byte `AdConfigV1` (recomputes CRC in stack reply buffer).
+- `0xA2`: validates & persists `AdConfigV1` (`0=OK`, `1=bad config`, `2=DataFlash error`).
+- `0xA3`: resets `AdConfigV1` to defaults (`usb_mode=0, flags=0`) and persists (`0=OK`, `2=DataFlash error`).
+- `0xA4`: replies `0x00`, then schedules `stock_tmos_start_task(*RAM_USB_TASK, 4, 80)` (matching stock adapter event `4`).
+- `0xAE`: same `{u32 addr, u8 len <= 55, u8 kind}` reader as MultiV2 (clamps `n > 55 -> 55`).
+
+In **Mode 1 (`045E:0B22`, `bcdDevice=0x0513`)**:
+
+- **USB config descriptor (`73 B`):** `if0` HID gamepad (`229 B` Report Map, EP `0x81` IN 32 B / 1 ms, EP `0x02` OUT 32 B / 2 ms) + `if1` vendor HID (`0xFFA0`, stock `33 B` Report Map at `0x0002FC5C`, EP `0x83` IN / `0x03` OUT 64 B / 1 ms).
+- **Strings / EP0:** index `1` `"Microsoft"` (`20 B`), index `2` `"Xbox Wireless Controller"` (`50 B`); MS OS string (`0xEE`) and `wIndex` high byte `!= 0` are STALLed; LangID (`0`) falls through to stock EP0.
+- **Data path:** `ad_validate_ep1` accepts `pkt[0] == 1` in Mode 1 (`pkt[0] == 0 && pkt[1] == 20` in Mode 0); `ad_build_0b22_report` converts `rf14` to a `20 B` Report ID `0x01` Elite 2 input packet (trigger locks + 10-bit triggers + `hat_lut` + `SHARE_STAR` or `View+Menu` Share + `P1–P4` byte); `ad_ep2_rumble_hook` forwards `a3 == 3 && len >= 7` (`[0x03, ...]`) to RF channel `2` (`stock_rf_enqueue @ 0x20000D44`), pairing with MultiV2 `HOOK_RF_RMB`.
 
 ```mermaid
 flowchart LR
@@ -228,4 +259,4 @@ flowchart LR
   Adapter -->|"IN 0x02 [0x00, cmd, ...]"| Host
 ```
 
-**Still unverified on hardware:** adapter BOOT PID/recovery procedure, RF round-trip latency/timeout budget for `0xAE` dumps over 2.4G, and whether the host OS receives raw `P1–P4` bits without patching the adapter.
+**Still unverified on hardware:** adapter BOOT PID/recovery procedure, RF round-trip latency/timeout budget for `0xAE` dumps over 2.4G, `stock_rf_enqueue` max payload (`9 B` `[0x03, ...]`), Adapter v2 `0xA4` TMOS delay (`80` ticks), and real-host `045E:0B22` enumeration / MS OS string STALL behavior.

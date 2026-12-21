@@ -17,9 +17,10 @@ For the present implementation, see [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). Fo
 Already implemented and simulator-checked (**Done** on host/simulator):
 
 - fixed stock-size v1 `0B13`, `0B22`, and `dumper` (`0xAE`, `209 920 B`, BLE untouched) patches;
-- MultiV2 (`0x34000`, 52 full sectors): DInput / `0B13` / `0B22`, persistent `ConfigV1`, USB `if1` (`0xA0..0xA4`, `0xAE` with explicit status byte and 4-byte-aligned DataFlash scratch buffer), atomic `0xA2`/`0xA3` RAM rollback on DataFlash failures, and DataFlash failure-matrix tests;
+- MultiV2 (`0x34000`, 52 full sectors): DInput / `0B13` / `0B22`, persistent `ConfigV1`, USB `if1` (`0xA0..0xA4`, `0xAE` with explicit status byte and 4-byte-aligned DataFlash scratch buffer), RF ch `2` 4-channel rumble hook (`HOOK_RF_RMB`), paddle-remap bit suppression (`HOOK_PAD` / `v2_paddle_remap`), atomic `0xA2`/`0xA3` RAM rollback on DataFlash failures, and DataFlash failure-matrix tests;
 - four-channel BLE rumble (Xbox `0x03` and DInput `0x05`), paddles, Share, deadzones, Y inversion, profile hotkeys, and LED controls;
-- `r79` container tools, safety-constrained HID flasher (`core/flasher.py`), `ConfigV1` host protocol (`core/config_proto.py`) with `--via-24g` wireless tunnel support, interim browser WebHID client (`flash.html`), static RE of the 2.4G adapter (`Ultimate_3C_Plus_Adapter_r79_V1.02.dat`), and unified build/patch/test runner (`verify.py --check-blobs`).
+- 2.4G adapter stock-size `0xAE` dumper (`ad_dumper_blob.json`) and switchable Adapter v2 (`ad_v2_blob.json`: `2DC8:2069` XInput / `045E:0B22` USB HID Elite 2, `AdConfigV1`, `0xA0..0xA4`, `0xAE`, and E2E GP↔AD paddle & 4-ch RF rumble simulator tests);
+- `r79` container tools, safety-constrained HID flasher (`core/flasher.py`), `ConfigV1`/`AdConfigV1` host protocol (`core/config_proto.py`) with `--via-24g` wireless tunnel and `--adapter ad-mode` support, interim browser WebHID client (`flash.html`), static RE of the 2.4G adapter (`Ultimate_3C_Plus_Adapter_r79_V1.02.dat`), and unified build/patch/test runner (`verify.py --check-blobs`, 18 steps).
 
 Still hardware-unverified (**Blocked by hardware**):
 
@@ -129,7 +130,7 @@ The stages below are ordered so all host-verifiable work finishes cleanly before
 
 *Status: **Proposed** (gated on Stage 3 bootloader proof).*
 
-Because MultiV2 currently uses `3504/3536 B` of the 52-sector `TAIL` (**32 B free**), any new firmware feature in this stage requires expanding the image beyond 52 sectors (e.g., 53–54+ sectors; >200 KB of free flash remains on CH585) once Stage 3 confirms the bootloader's upper bound.
+Because MultiV2 currently uses `3470/3536 B` of the 52-sector `TAIL` (**66 B free**), any new firmware feature in this stage requires expanding the image beyond 52 sectors (e.g., 53–54+ sectors; >200 KB of free flash remains on CH585) once Stage 3 confirms the bootloader's upper bound.
 
 ### Planned features
 
@@ -162,7 +163,7 @@ Reclaiming stock factory commands (`0x36`, `0x51..0x59`) is not the default spac
 
 ## Stage 5 — 2.4G Adapter Research & Patches
 
-*Status: **In progress** (static RE of memory map, USB descriptors, RF↔USB bridge, and `route = 0x80` wireless tunnel is complete, and the stock-size `0xAE` dumper patch `patch_adapter.py` / `ad_dumper_blob.json` is simulator-checked; adapter recovery path, hardware dumps, and functional patches remain gated on Stage 3).*
+*Status: **In progress** (static RE, stock-size `0xAE` dumper `ad_dumper_blob.json`, and switchable Adapter v2 `ad_v2_blob.json` with `XInput` / `045E:0B22`, `AdConfigV1`, `0xAE`, and E2E GP↔AD 4-ch RF rumble & paddle suppression are implemented and simulator-checked; adapter recovery path, hardware dumps, `045E:0B22` USB enumeration, `stock_rf_enqueue` payload limits, and `0xA4` timing remain gated on Stage 3).*
 
 Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [PROTOCOL.md section 5](PROTOCOL.md#5-24g-adapter-ultimate_3c_plus_adapter_r79_v102dat-wch-ch585)).
 
@@ -171,7 +172,7 @@ Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [P
 1. ~~Recover the adapter memory map, USB modes (`2DC8:2069` / `2DC8:207D`), and RF↔USB bridge (`route = 0x80` tunnel).~~ *(Done statically; documented in `PROTOCOL.md`.)*
 2. Validate container/checksum handling and establish a separate stock recovery path for the adapter (`2DC8:2069` BOOT mode).
 3. Verify wireless `--via-24g` config/dump reliability and timing on physical hardware.
-4. Design functional patches for four-channel vibration, independent `P1–P4` paddles, and native Xbox/Elite USB modes at 1000 Hz (note: `0 B` free tail in stock adapter image; the stock-size `0xAE` dumper uses `254/348 B` of the `DEAD_BLE` slot).
+4. ~~Design and simulator-verify switchable Adapter v2 (`XInput` / `045E:0B22`, 4-ch RF rumble, independent `P1–P4`).~~ *(Done in simulator; `DEAD_BLE1 1708/2590 B`, `DEAD_BLE2 524/566 B`.)* Hardware-verify `045E:0B22` enumeration, MS OS string STALL, `stock_rf_enqueue` `9 B` max payload, `0xA4` TMOS delay (`80`), and optional per-axis deadzone/inversion parity with MultiV2.
 
 ### Constraints
 

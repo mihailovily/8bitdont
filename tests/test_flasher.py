@@ -29,6 +29,7 @@ from core.flasher import (
     parse_hid_report_caps,
     open_transport,
     select_device,
+    wait_for_bootloader,
 )
 
 class MockBootloaderTransport(HidTransport):
@@ -112,7 +113,19 @@ def run_tests():
     )
     assert parse_hid_report_caps(if1_desc) == (0x02, 0x81, 64, 64)
     rid0_desc = bytes.fromhex("06 a0 ff 09 01 a1 01 75 08 95 40 81 02 91 02 c0")
-    assert parse_hid_report_caps(rid0_desc) == (0, 0, 64, 64)
+    assert parse_hid_report_caps(rid0_desc) == (0, 0, 64, 65)
+    push_pop_desc = bytes.fromhex(
+        "06 a0 ff 85 02 75 08 95 3f a4 05 01 85 01 95 08 81 02 91 02 b4 81 02 85 81 91 02"
+    )
+    assert parse_hid_report_caps(push_pop_desc) == (0x02, 0x81, 64, 64)
+    long_item_desc = bytes.fromhex(
+        "06 a0 ff 09 01 a1 01 fe 02 01 aa bb 85 02 75 08 95 3f 81 02 85 81 91 02 c0"
+    )
+    assert parse_hid_report_caps(long_item_desc) == (0x02, 0x81, 64, 64)
+    prio_desc = bytes.fromhex(
+        "05 01 85 01 75 08 95 08 81 02 91 02 06 a0 ff 85 02 75 08 95 3f 81 02 85 81 91 02"
+    )
+    assert parse_hid_report_caps(prio_desc) == (0x02, 0x81, 64, 64)
 
     stock_dat = ROOT / "firmware" / "Ultimate_3C_Plus_r79_V1.02.dat"
     patched_dat = ROOT / "firmware" / "Ultimate_3C_Plus_r79_V1.02_XboxElite2.dat"
@@ -129,15 +142,32 @@ def run_tests():
 
     if patched_dat.is_file():
         patched_secs = parse_dat(patched_dat)
-        tr_inc = MockBootloaderTransport({0x6000: stock_secs[0].payload})
-        client_inc = BootloaderClient(tr_inc, sleep_fn=lambda _: None)
-        st2 = client_inc.flash_sections(patched_secs)
-        assert tr_inc.finished and st2["written_sectors"] < 10 and st2["skipped_sectors"] > 40
-        assert bytes(tr_inc.flash[0x6000 : 0x6000 + patched_secs[0].payload_len]) == patched_secs[0].payload
-        print(
-            f"[PASS] Incremental patch flash (rewrote {st2['written_sectors']}/52 sectors, "
-            f"skipped {st2['skipped_sectors']})"
-        )
+        inc_label = "patched .dat"
+    else:
+        mod = bytearray(stock_secs[0].payload)
+        mod[0x100] ^= 0xFF
+        patched_secs = [
+            DatSection(
+                stock_secs[0].version,
+                stock_secs[0].base_addr,
+                stock_secs[0].payload_len,
+                stock_secs[0].pid,
+                stock_secs[0].beta,
+                stock_secs[0].rev,
+                stock_secs[0].reserved,
+                bytes(mod),
+            )
+        ]
+        inc_label = "1-sector diff"
+    tr_inc = MockBootloaderTransport({0x6000: stock_secs[0].payload})
+    client_inc = BootloaderClient(tr_inc, sleep_fn=lambda _: None)
+    st2 = client_inc.flash_sections(patched_secs)
+    assert tr_inc.finished and st2["written_sectors"] < 10 and st2["skipped_sectors"] > 40
+    assert bytes(tr_inc.flash[0x6000 : 0x6000 + patched_secs[0].payload_len]) == patched_secs[0].payload
+    print(
+        f"[PASS] Incremental patch flash ({inc_label}: rewrote {st2['written_sectors']}/52 sectors, "
+        f"skipped {st2['skipped_sectors']})"
+    )
     class CorruptWriteTransport(MockBootloaderTransport):
         def write(self, data: bytes) -> None:
             super().write(data)
@@ -338,9 +368,30 @@ def run_tests():
         except ValueError as exc:
             assert "Trailing truncated header" in str(exc)
 
+        for pad in (b"\x00" * 32, b"\xFF" * 32):
+            pad_dat = Path(td) / "padded.dat"
+            pad_dat.write_bytes(valid_sec + pad)
+            assert len(parse_dat(pad_dat)) == 1
+
+        for bad_tail in (
+            struct.pack("<7I", 102, 0x6000, 0, 0x2066, 0, 79, 0),
+            struct.pack("<7I", 102, 0x6000, 0xFFFFFFFF, 0x2066, 0, 79, 0),
+            b"\x00" * 28 + b"\x01",
+            b"\xFF" * 28 + b"\xFE",
+        ):
+            bad_pad = Path(td) / "bad_pad.dat"
+            bad_pad.write_bytes(valid_sec + bad_tail)
+            try:
+                parse_dat(bad_pad)
+                raise AssertionError("Expected non-padding rejection after zero/empty header")
+            except ValueError as exc:
+                assert "Unexpected non-padding data" in str(exc)
+
     fake_hid = types.ModuleType("hid")
     fake_devs = [
         {"vendor_id": 0x2DC8, "product_id": 0x2066, "usage_page": 0, "interface_number": 0, "path": b"gp/if0"},
+        {"vendor_id": 0x2DC8, "product_id": 0x2066, "usage_page": 0, "interface_number": -1, "path": b"gp/ifm1"},
+        {"vendor_id": 0x2DC8, "product_id": 0x2066, "usage_page": 0, "interface_number": None, "path": b"gp/ifnone"},
         {"vendor_id": 0x2DC8, "product_id": 0x2066, "usage_page": 0, "interface_number": 1, "path": b"gp/if1"},
         {"vendor_id": 0x2DC8, "product_id": 0x2069, "usage_page": 0, "interface_number": 0, "path": b"ad/if0"},
         {"vendor_id": 0x2DC8, "product_id": 0x2069, "usage_page": 0, "interface_number": 1, "path": b"ad/if1"},
@@ -349,6 +400,7 @@ def run_tests():
         {"vendor_id": 0x045E, "product_id": 0x0B22, "usage_page": 0, "interface_number": 0, "path": b"xb/if0"},
         {"vendor_id": 0x045E, "product_id": 0x0B22, "usage_page": 0, "interface_number": 1, "path": b"xb/if1"},
         {"vendor_id": 0x045E, "product_id": 0x0B22, "usage_page": 0xFFA0, "interface_number": 1, "path": b"xb/ffa0"},
+        {"vendor_id": 0x045E, "product_id": 0x0B22, "usage_page": 0xFFA0, "interface_number": 1, "bus_type": 2, "path": b"xb/bt"},
     ]
     fake_hid.enumerate = lambda vid: [d for d in fake_devs if d["vendor_id"] == vid]
     old_hid = sys.modules.get("hid")
@@ -365,6 +417,53 @@ def run_tests():
         else:
             sys.modules["hid"] = old_hid
     print("[PASS] parse_dat trailing header check & Linux usage_page=0 interface filtering")
+
+    import core.flasher as flasher_mod
+    old_enum = flasher_mod.enumerate_devices
+    old_sleep = flasher_mod.time.sleep
+    flasher_mod.time.sleep = lambda _: None
+    try:
+        boot_empty_new = {"role": "boot", "vendor_id": 0x2DC8, "product_id": 0x2065, "path": b"dev/boot-new", "serial_number": ""}
+        boot_empty_old = {"role": "boot", "vendor_id": 0x2DC8, "product_id": 0x2065, "path": b"dev/boot-old", "serial_number": ""}
+        boot_ser_match = {"role": "boot", "vendor_id": 0x2DC8, "product_id": 0x2065, "path": b"dev/boot-ser", "serial_number": "66732DE1EAF0"}
+        boot_ser_other = {"role": "boot", "vendor_id": 0x2DC8, "product_id": 0x2065, "path": b"dev/boot-oth", "serial_number": "OTHER-SERIAL"}
+
+        flasher_mod.enumerate_devices = lambda: [boot_empty_new]
+        assert wait_for_bootloader(timeout_s=0.0, selector="66732DE1EAF0", allow_empty_serial=True, existing_paths=set()) is boot_empty_new
+        try:
+            wait_for_bootloader(timeout_s=0.0, selector="66732DE1EAF0")
+            raise AssertionError("Expected strict selector rejection when allow_empty_serial=False")
+        except RuntimeError:
+            pass
+
+        polls = [[boot_empty_old], [boot_empty_old, boot_empty_new]]
+        flasher_mod.enumerate_devices = lambda: polls.pop(0) if len(polls) > 1 else polls[0]
+        assert wait_for_bootloader(
+            timeout_s=0.5, selector="66732DE1EAF0", allow_empty_serial=True, existing_paths={"dev/boot-old"}
+        ) is boot_empty_new
+
+        flasher_mod.enumerate_devices = lambda: [boot_empty_new, boot_ser_match]
+        assert wait_for_bootloader(
+            timeout_s=0.0, selector="66732DE1EAF0", allow_empty_serial=True, existing_paths=set()
+        ) is boot_ser_match
+
+        flasher_mod.enumerate_devices = lambda: [boot_empty_old, boot_empty_new]
+        try:
+            wait_for_bootloader(timeout_s=0.0, selector="66732DE1EAF0", allow_empty_serial=True, existing_paths=set())
+            raise AssertionError("Expected ambiguity error for two new empty-serial bootloaders")
+        except RuntimeError:
+            pass
+
+        flasher_mod.enumerate_devices = lambda: [boot_ser_other]
+        try:
+            wait_for_bootloader(timeout_s=0.0, selector="66732DE1EAF0", allow_empty_serial=True, existing_paths=set())
+            raise AssertionError("Expected rejection of unrelated non-empty serial bootloader")
+        except RuntimeError:
+            pass
+    finally:
+        flasher_mod.enumerate_devices = old_enum
+        flasher_mod.time.sleep = old_sleep
+    print("[PASS] wait_for_bootloader empty-serial fallback, pre-existing skip, and ambiguity guards")
 
     print("\nALL FLASHER TESTS PASSED")
 

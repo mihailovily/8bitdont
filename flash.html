@@ -1608,9 +1608,23 @@
       throw new Error(`Таймаут ответа USB if1 на команду ${toHex(cmd, 2)}`);
     }
 
-    async function hidReadMemory(addr, length, kind, onProgress) {
+    async function hidReboot() {
+      try {
+        const rsp = await hidExchange(0xA4, new Uint8Array(0), 0xA4, 400);
+        if (rsp.length && rsp[0] !== 0) {
+          throw new Error(`Устройство отклонило ребут 0xA4 (status=${rsp[0]})`);
+        }
+      } catch (err) {
+        if (!hidState.dev || !hidState.dev.opened) return;
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+
+    async function hidReadMemory(addr, length, kind, onProgress, retries = 3) {
       const MAX_CHUNK = 52;
       const out = new Uint8Array(length);
+      const maxAttempts = Math.max(1, retries);
       let done = 0;
       hidState.dumpAbort = false;
       while (done < length) {
@@ -1622,14 +1636,32 @@
         dv.setUint32(0, cur, true);
         req[4] = n;
         req[5] = kind;
-        const rsp = await hidExchange(0xAE, req, 0xAE, 600);
-        if (rsp.length < 5) throw new Error(`Короткий ответ 0xAE на ${toHex(cur, 8)}`);
-        const echoAddr = new DataView(rsp.buffer, rsp.byteOffset, 4).getUint32(0, true);
-        const status = rsp[4];
-        if (echoAddr !== cur) throw new Error(`Рассинхрон адреса 0xAE: ${toHex(echoAddr, 8)} != ${toHex(cur, 8)}`);
-        if (status !== 0) throw new Error(`Ошибка чтения 0xAE @ ${toHex(cur, 8)} (status=${status})`);
-        if (rsp.length < 5 + n) throw new Error(`Усечённый чанк 0xAE @ ${toHex(cur, 8)}`);
-        out.set(rsp.subarray(5, 5 + n), done);
+        let chunk = null;
+        let lastErr = null;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          if (hidState.dumpAbort) throw new Error("Дамп отменён пользователем");
+          try {
+            const rsp = await hidExchange(0xAE, req, 0xAE, 600);
+            if (rsp.length < 5) throw new Error(`Короткий ответ 0xAE на ${toHex(cur, 8)}`);
+            const echoAddr = new DataView(rsp.buffer, rsp.byteOffset, 4).getUint32(0, true);
+            const status = rsp[4];
+            if (echoAddr !== cur) throw new Error(`Рассинхрон адреса 0xAE: ${toHex(echoAddr, 8)} != ${toHex(cur, 8)}`);
+            if (status !== 0) {
+              const err = new Error(`Ошибка чтения 0xAE @ ${toHex(cur, 8)} (status=${status})`);
+              err.fatal = true;
+              throw err;
+            }
+            if (rsp.length < 5 + n) throw new Error(`Усечённый чанк 0xAE @ ${toHex(cur, 8)}`);
+            chunk = rsp.subarray(5, 5 + n);
+            break;
+          } catch (err) {
+            if (err.fatal || hidState.dumpAbort) throw err;
+            lastErr = err;
+            if (attempt + 1 < maxAttempts) await new Promise((r) => setTimeout(r, 20));
+          }
+        }
+        if (!chunk) throw lastErr || new Error(`Ошибка чтения 0xAE @ ${toHex(cur, 8)}`);
+        out.set(chunk, done);
         done += n;
         if (onProgress) onProgress(done, length);
       }
@@ -1674,7 +1706,7 @@
         dot.className = "hid-dot dumper";
         statusText.textContent = hidState.dev.productName || "8BitDo Ultimate 3C+";
         modeBadge.className = "badge badge-reboot";
-        modeBadge.textContent = "0xAE Dumper (Stock BLE)";
+        modeBadge.textContent = hidState.isLocalAdapter ? "0xAE Dumper (2.4G адаптер)" : "0xAE Dumper (Stock BLE)";
         meta.textContent = hidState.bdAddr ? `MAC ${hidState.bdAddr}` : "";
       } else if (hidState.isAdapterV2) {
         dot.className = "hid-dot online";
@@ -1693,7 +1725,7 @@
         dot.className = "hid-dot dumper";
         statusText.textContent = hidState.dev.productName || "8BitDo Ultimate 3C+";
         modeBadge.className = "badge badge-danger";
-        modeBadge.textContent = hidState.is24g ? "Нет ответа по 2.4G" : "Сток / v1 (нет 0xA0)";
+        modeBadge.textContent = hidState.is24g ? "Нет ответа по 2.4G" : (hidState.isLocalAdapter ? "Сток адаптер (нет 0xA0)" : "Сток / v1 (нет 0xA0)");
         meta.textContent = hidState.is24g
           ? "геймпад выключен, вне зоны или со стоковой прошивкой"
           : (hidState.bdAddr ? `MAC ${hidState.bdAddr} • доступен 0x50 BOOT` : "доступен только 0x50 BOOT");
@@ -1722,10 +1754,14 @@
       while (stack.length) {
         const col = stack.shift();
         if (col.usagePage === 0xFFA0) {
-          if (col.inputReports?.length) inRid = col.inputReports[0].reportId;
+          if (col.inputReports?.length) {
+            const inRep = col.inputReports.find((r) => r.reportId === 0x02) || col.inputReports[0];
+            inRid = inRep.reportId;
+          }
           if (col.outputReports?.length) {
-            outRid = col.outputReports[0].reportId;
-            const bits = (col.outputReports[0].items || []).reduce((s, it) => s + (it.reportSize || 0) * (it.reportCount || 0), 0);
+            const outRep = col.outputReports.find((r) => r.reportId === 0x81) || col.outputReports[0];
+            outRid = outRep.reportId;
+            const bits = (outRep.items || []).reduce((s, it) => s + (it.reportSize || 0) * (it.reportCount || 0), 0);
             if (bits > 0) outPayloadLen = Math.ceil(bits / 8);
           }
           break;
@@ -1837,9 +1873,9 @@
             baselineCfg.ble_profile = hidState.info.active_profile;
             showToast(`Подключено: MultiV2 (${PROFILE_NAMES[hidState.info.active_profile] || "?"})`);
           } else if (hidState.isDumper) {
-            showToast("Подключено: Stock + 0xAE Service Dumper");
+            showToast(hidState.isLocalAdapter ? "Подключено: 2.4G адаптер + 0xAE Dumper" : "Подключено: Stock + 0xAE Service Dumper");
           } else {
-            showToast(hidState.is24g ? "Нет ответа от геймпада по 2.4G" : "Подключено: сток/v1 (доступен только вход в BOOT 0x50)");
+            showToast(hidState.is24g ? "Нет ответа от геймпада по 2.4G" : (hidState.isLocalAdapter ? "Подключено: сток адаптер (доступен только вход в BOOT 0x50)" : "Подключено: сток/v1 (доступен только вход в BOOT 0x50)"));
           }
         } catch (err) {
           await disconnectHid(true);
@@ -1885,8 +1921,9 @@
       if (navigator.hid) {
         navigator.hid.addEventListener("disconnect", (e) => {
           if (hidState.dev && e.device === hidState.dev) {
+            const devLabel = hidState.isLocalAdapter ? "2.4G адаптер" : "Геймпад";
             disconnectHid(true);
-            showToast("Геймпад отключён от USB");
+            showToast(`${devLabel} отключён от USB`);
           }
         });
       }
@@ -2208,8 +2245,7 @@
         if (rsp[0] === 1) throw new Error("Геймпад отклонил ConfigV1 (валидация/CRC)");
         if (rsp[0] !== 0) throw new Error(`Ошибка записи DataFlash (status=${rsp[0]})`);
         if (withReboot) {
-          await hidSend(0xA4);
-          await new Promise((r) => setTimeout(r, 150));
+          await hidReboot();
           showToast("Записано. Отправлен софт-ребут (0xA4) — переподключи после перезапуска");
           await disconnectHid(true);
         } else {
@@ -2232,8 +2268,7 @@
         if (!rsp.length || rsp[0] !== 0) throw new Error(`Адаптер отклонил AdConfigV1 (status=${rsp[0] ?? "?"})`);
         hidState.adCfg = { usb_mode: mode, flags };
         if (withReboot) {
-          await hidSend(0xA4);
-          await new Promise((r) => setTimeout(r, 150));
+          await hidReboot();
           showToast("Режим адаптера сохранён. Перезагрузка (0xA4)...");
           await disconnectHid(true);
         } else {
@@ -2248,10 +2283,10 @@
     });
 
     document.getElementById("btn-hid-reboot").addEventListener("click", () => {
-      if (!confirm("Перезагрузить геймпад в рабочую прошивку (cmd 0xA4)?")) return;
+      const devLabel = hidState.isLocalAdapter ? "2.4G адаптер" : "геймпад";
+      if (!confirm(`Перезагрузить ${devLabel} в рабочую прошивку (cmd 0xA4)?`)) return;
       runHidAction(async () => {
-        await hidSend(0xA4);
-        await new Promise((r) => setTimeout(r, 150));
+        await hidReboot();
         showToast("Отправлен софт-ребут (0xA4)");
         await disconnectHid(true);
       });
@@ -2278,7 +2313,8 @@
     });
 
     document.getElementById("btn-hid-enter-boot").addEventListener("click", () => {
-      if (!confirm("Перевести геймпад в режим загрузчика BOOT (2DC8:2065, cmd 0x50)?")) return;
+      const devLabel = hidState.isLocalAdapter ? "2.4G адаптер" : "геймпад";
+      if (!confirm(`Перевести ${devLabel} в режим загрузчика BOOT (2DC8:2065, cmd 0x50)?`)) return;
       runHidAction(async () => {
         await hidSend(0x50);
         await new Promise((r) => setTimeout(r, 150));

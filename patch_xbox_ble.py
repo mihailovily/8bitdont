@@ -40,7 +40,10 @@ def load_v2_blob(path: Path = V2_BLOB_PATH) -> dict:
         }
         for c in raw["chunks"]
     ]
-    tail_end = max(c["va"] + len(c["data"]) for c in chunks if c["name"].startswith(".tail_"))
+    tail_ends = [c["va"] + len(c["data"]) for c in chunks if c["name"].startswith(".tail_")]
+    if not tail_ends:
+        raise ValueError(f"Missing .tail_* chunk in v2 blob: {path}")
+    tail_end = max(tail_ends)
     return {
         "format": 2,
         "name": "Multi-Profile v2",
@@ -68,7 +71,10 @@ def load_dumper_blob(path: Path = DUMPER_BLOB_PATH) -> dict:
         }
         for c in raw["chunks"]
     ]
-    tail_end = max(c["va"] + len(c["data"]) for c in chunks if c["name"].startswith(".tail_"))
+    tail_ends = [c["va"] + len(c["data"]) for c in chunks if c["name"].startswith(".tail_")]
+    if not tail_ends:
+        raise ValueError(f"Missing .tail_* chunk in dumper blob: {path}")
+    tail_end = max(tail_ends)
     return {
         "format": 3,
         "name": "Stock + 0xAE Service Dumper",
@@ -276,7 +282,11 @@ def select_profile(profiles: dict) -> str:
 
 
 def calc_checksums(bin_data: bytes):
+    if len(bin_data) < 0x20:
+        raise ValueError(f"Firmware image too short: {len(bin_data)}B")
     img_end = struct.unpack_from("<I", bin_data, 0x14)[0]
+    if not (0x18 <= img_end <= len(bin_data) - 8):
+        raise ValueError(f"Invalid image checksum offset: 0x{img_end:x}")
     cs1_stored = struct.unpack_from("<I", bin_data, img_end)[0]
     cs1_calc = sum(bin_data[:img_end]) & 0xFFFFFFFF
     cs2_stored = struct.unpack_from("<I", bin_data, len(bin_data) - 4)[0]
@@ -308,6 +318,9 @@ def verify_stock_layout(buf: bytearray, tail_needed: int):
 
 def _write_chunks(buf: bytearray, chunks: list[dict]) -> None:
     limit = len(buf) - 4
+    img_end = struct.unpack_from("<I", buf, 0x14)[0] if len(buf) >= 0x20 else 0
+    cs1_range = (img_end, img_end + 4) if (0x18 <= img_end <= len(buf) - 8) else None
+    written: list[tuple[int, int, str]] = []
     for chunk in chunks:
         off = chunk["file_off"]
         data = chunk["data"]
@@ -316,7 +329,13 @@ def _write_chunks(buf: bytearray, chunks: list[dict]) -> None:
             raise ValueError(
                 f"Chunk {chunk['name']} out of bounds: 0x{off:x}..0x{end:x} (limit 0x{limit:x})"
             )
+        if cs1_range and off < cs1_range[1] and end > cs1_range[0]:
+            raise ValueError(f"Chunk {chunk['name']} overlaps CS1 @ 0x{cs1_range[0]:x}")
+        for w_off, w_end, w_name in written:
+            if off < w_end and end > w_off:
+                raise ValueError(f"Chunk {chunk['name']} overlaps {w_name}")
         buf[off:end] = data
+        written.append((off, end, chunk["name"]))
 
 
 def _apply_v2_blob(orig_bin: bytes, cfg: dict):
@@ -331,6 +350,8 @@ def _apply_v2_blob(orig_bin: bytes, cfg: dict):
         ("Hook USB  (0x0E590)", buf[0x0E590:0x0E594] == bytes.fromhex("13077007")),
         ("Hook RF rumble (0x0ED6C)", buf[0x0ED6C:0x0ED76] == bytes.fromhex("ade31831a147631ef704")),
         ("Hook pad remap (0x03700)", buf[0x03700:0x03704] == bytes.fromhex("1c413705")),
+        ("Hook LED gpio (0x0A334)",  buf[0x0A334:0x0A338] == bytes.fromhex("93771500")),
+        ("Hook TMOS evt (0x0DC14)",  buf[0x0DC14:0x0DC1C] == bytes.fromhex("11656d8de30505ec")),
     ]
     failed = [name for name, ok in v2_checks if not ok]
     if failed:
@@ -360,6 +381,8 @@ def apply_v2_patch(orig_bin: bytes, blob_path: Path = V2_BLOB_PATH):
 
 
 def apply_patches(orig_bin: bytes, profile: str, profiles: dict | None = None):
+    if len(orig_bin) != 209920:
+        raise ValueError(f"Unexpected stock image size: {len(orig_bin)} != 209920")
     profs = profiles or get_profiles()
     if profile not in profs:
         raise KeyError(f"Profile {profile!r} not available (build patches first)")
@@ -421,15 +444,17 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
 
     UI.section("1. Load & Decrypt Stock Firmware")
     raw_orig = dat_path.read_bytes()
+    if len(raw_orig) < 28:
+        raise ValueError("Truncated .dat header")
     orig_sha = hashlib.sha256(raw_orig).hexdigest()[:16]
     ver, addr, plen, pid, _, rev, _ = struct.unpack_from("<7I", raw_orig, 0)
     UI.log("INFO", f"Input: {dat_path.name}", f"({len(raw_orig)} bytes, sha256:{orig_sha}...)")
     UI.log("INFO", f"Header: v{ver/100:.2f}, rev r{rev}, PID=0x{pid:04X}, base=0x{addr:04X}, payload={plen}B")
 
-    if pid != 0x2066 or rev != 79 or plen != 209920:
+    if (ver, addr, pid, rev, plen) != (102, 0x6000, 0x2066, 79, 209920):
         raise ValueError(
-            f"Expected 3C+ gamepad firmware (PID=0x2066, r79, 209920B), "
-            f"got PID=0x{pid:04X}, r{rev}, {plen}B"
+            f"Expected 3C+ gamepad firmware v1.02 (addr=0x6000, PID=0x2066, r79, 209920B), "
+            f"got v{ver/100:.2f} addr=0x{addr:X} PID=0x{pid:04X} r{rev} {plen}B"
         )
 
     seed = load_seed_table(str(seed_path))
@@ -496,15 +521,20 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
 
     encrypted = encrypt_dat(out_hdr, patched_bin, seed)
     out_dat.write_bytes(encrypted)
-    out_bin.write_bytes(patched_bin)
-    UI.log("STEP", f"Wrote {out_dat.name}", f"({len(encrypted)} bytes)")
+    try:
+        out_bin.write_bytes(patched_bin)
+        UI.log("STEP", f"Wrote {out_dat.name}", f"({len(encrypted)} bytes)")
 
-    rt_hdr, rt_bin = decrypt_dat(str(out_dat), seed)
-    if rt_hdr != out_hdr or rt_bin != patched_bin:
-        raise RuntimeError("Round-trip mismatch after re-encryption")
-    _, rcs1_s, rcs1_c, rcs2_s, rcs2_c = calc_checksums(rt_bin)
-    if rcs1_s != rcs1_c or rcs2_s != rcs2_c:
-        raise RuntimeError("Checksum mismatch after disk round-trip")
+        rt_hdr, rt_bin = decrypt_dat(str(out_dat), seed)
+        if rt_hdr != out_hdr or rt_bin != patched_bin:
+            raise RuntimeError("Round-trip mismatch after re-encryption")
+        _, rcs1_s, rcs1_c, rcs2_s, rcs2_c = calc_checksums(rt_bin)
+        if rcs1_s != rcs1_c or rcs2_s != rcs2_c:
+            raise RuntimeError("Checksum mismatch after disk round-trip")
+    except Exception:
+        out_dat.unlink(missing_ok=True)
+        out_bin.unlink(missing_ok=True)
+        raise
 
     out_sha = hashlib.sha256(encrypted).hexdigest()[:16]
     UI.log("OK", "Disk round-trip decryption matched bit-for-bit")

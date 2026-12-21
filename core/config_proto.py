@@ -2,6 +2,7 @@ import argparse
 import json
 import struct
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -261,8 +262,12 @@ class VendorHidClient:
         want = cmd if expect_cmd is None else expect_cmd
         wait_ms = max(timeout_ms, 800) if self.route == ROUTE_24G_TUNNEL else timeout_ms
         self.tr.write(self._build_req(cmd, payload))
-        for _ in range(10):
-            raw = self.tr.read(wait_ms)
+        deadline = time.monotonic() + (wait_ms / 1000.0)
+        for _ in range(32):
+            left_ms = int((deadline - time.monotonic()) * 1000)
+            if left_ms <= 0:
+                break
+            raw = self.tr.read(left_ms)
             if not raw:
                 break
             if len(raw) >= 3 and raw[0] == self.tr.in_rid and (raw[1] & 0x7F) == 0x00 and raw[2] == want:
@@ -334,13 +339,24 @@ class VendorHidClient:
             raise OSError(f"Device config reset failed (status={status})")
 
     def reboot(self) -> None:
+        wait_ms = 800 if self.route == ROUTE_24G_TUNNEL else 300
         self.tr.write(self._build_req(CMD_REBOOT))
-        try:
-            raw = self.tr.read(150)
-        except OSError:
-            return
-        if raw and len(raw) >= 4 and raw[0] == self.tr.in_rid and raw[2] == CMD_REBOOT and raw[3] != 0:
-            raise OSError(f"Device rejected reboot (status={raw[3]})")
+        deadline = time.monotonic() + (wait_ms / 1000.0)
+        for _ in range(16):
+            left_ms = int((deadline - time.monotonic()) * 1000)
+            if left_ms <= 0:
+                break
+            try:
+                raw = self.tr.read(left_ms)
+            except OSError:
+                return
+            if not raw:
+                break
+            if len(raw) >= 4 and raw[0] == self.tr.in_rid and (raw[1] & 0x7F) == 0x00 and raw[2] == CMD_REBOOT:
+                if raw[3] != 0:
+                    raise OSError(f"Device rejected reboot (status={raw[3]})")
+                return
+        raise TimeoutError("Reboot command (0xA4) was not acknowledged")
 
     def enter_bootloader(self) -> None:
         if self.route != ROUTE_LOCAL:
@@ -353,6 +369,7 @@ class VendorHidClient:
         length: int,
         kind: int = MEM_KIND_ADDRESS,
         on_progress: Callable[[int, int], None] | None = None,
+        retries: int = 3,
     ) -> bytes:
         if kind not in (MEM_KIND_ADDRESS, MEM_KIND_DATAFLASH):
             raise ValueError(f"Invalid memory kind: {kind}")
@@ -362,21 +379,34 @@ class VendorHidClient:
             raise ValueError(f"Invalid memory read length: {length}")
         out = bytearray()
         done = 0
+        attempts = max(1, retries)
         while done < length:
             n = min(MEM_MAX_CHUNK, length - done)
             cur = (addr + done) & 0xFFFFFFFF
-            rsp = self._exchange(CMD_READ_MEM, struct.pack("<IBB", cur, n, kind), timeout_ms=600)
-            if len(rsp) < 5:
-                raise OSError(f"Short 0xAE header at 0x{cur:08X}: {len(rsp)}B")
-            echo_addr = struct.unpack_from("<I", rsp, 0)[0]
-            status = rsp[4]
-            if echo_addr != cur:
-                raise OSError(f"0xAE address mismatch: asked 0x{cur:08X}, got 0x{echo_addr:08X}")
-            if status != 0:
-                raise OSError(f"0xAE read failed at 0x{cur:08X} (kind={kind}, status={status})")
-            if len(rsp) < 5 + n:
-                raise OSError(f"Short 0xAE response at 0x{cur:08x}: {len(rsp)} < {5 + n}")
-            out.extend(rsp[5 : 5 + n])
+            chunk = None
+            last_err: Exception | None = None
+            for _ in range(attempts):
+                try:
+                    rsp = self._exchange(CMD_READ_MEM, struct.pack("<IBB", cur, n, kind), timeout_ms=600)
+                    if len(rsp) < 5:
+                        raise OSError(f"Short 0xAE header at 0x{cur:08X}: {len(rsp)}B")
+                    echo_addr = struct.unpack_from("<I", rsp, 0)[0]
+                    status = rsp[4]
+                    if echo_addr != cur:
+                        raise OSError(f"0xAE address mismatch: asked 0x{cur:08X}, got 0x{echo_addr:08X}")
+                    if status != 0:
+                        raise RuntimeError(f"0xAE read failed at 0x{cur:08X} (kind={kind}, status={status})")
+                    if len(rsp) < 5 + n:
+                        raise OSError(f"Short 0xAE response at 0x{cur:08x}: {len(rsp)} < {5 + n}")
+                    chunk = rsp[5 : 5 + n]
+                    break
+                except RuntimeError as exc:
+                    raise OSError(str(exc)) from None
+                except (TimeoutError, OSError) as exc:
+                    last_err = exc
+            if chunk is None:
+                raise last_err if last_err else OSError(f"0xAE read failed at 0x{cur:08X}")
+            out.extend(chunk)
             done += n
             if on_progress:
                 on_progress(done, length)
@@ -418,23 +448,25 @@ def open_24g_adapter(
 
 def main():
     parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ MultiV2 USB if1 config tool")
-    parser.add_argument("--device", help="Select gamepad by serial number or HID path")
+    parser.add_argument("--device", help="Select device by serial number or HID path")
     parser.add_argument("--trace", nargs="?", const="-", help="Log raw HID packets to stderr or file")
     target = parser.add_mutually_exclusive_group()
-    target.add_argument("--via-24g", action="store_true", help="Tunnel commands to gamepad wirelessly via 2.4G adapter (2DC8:2069)")
-    target.add_argument("--adapter", action="store_true", help="Talk directly to 2.4G adapter locally (2DC8:2069/207D, route=0x00)")
+    target.add_argument("--via-24g", action="store_true", help="Tunnel commands to gamepad wirelessly via 2.4G adapter (2DC8:2069 or 045E:0B22)")
+    target.add_argument("--adapter", action="store_true", help="Talk directly to 2.4G adapter locally (2DC8:2069/207D or 045E:0B22, route=0x00)")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("info", help="Query MultiV2 firmware info and current ConfigV1")
+    sub.add_parser("info", help="Query MultiV2 / Adapter v2 / Dumper info and current config")
     p_export = sub.add_parser("export", help="Read ConfigV1 from gamepad and save to JSON")
     p_export.add_argument("out", type=Path)
     p_apply = sub.add_parser("apply", help="Write ConfigV1 from JSON to gamepad")
     p_apply.add_argument("src", type=Path)
     p_apply.add_argument("--reboot", action="store_true", help="Reboot gamepad after applying")
-    sub.add_parser("reset", help="Reset ConfigV1 to defaults")
-    sub.add_parser("reboot", help="Soft-reboot gamepad via 0xA4")
+    sub.add_parser("reset", help="Reset ConfigV1 or Adapter v2 config to defaults")
+    sub.add_parser("reboot", help="Soft-reboot gamepad or Adapter v2 via 0xA4")
     p_ad = sub.add_parser("ad-mode", help="Set Adapter v2 USB mode (requires --adapter)")
     p_ad.add_argument("mode", choices=("xinput", "0b22"))
-    p_ad.add_argument("--share-star", action="store_true", help="Map Star button to Share in 0B22 mode")
+    share_grp = p_ad.add_mutually_exclusive_group()
+    share_grp.add_argument("--share-star", action="store_true", help="Map Star button to Share in 0B22 mode (preserves existing if omitted)")
+    share_grp.add_argument("--no-share-star", action="store_true", help="Disable Star -> Share mapping (flags=0)")
     p_ad.add_argument("--reboot", action="store_true", help="Reboot adapter to apply new USB mode")
     p_df = sub.add_parser("dump-df", help="Dump DataFlash via 0xAE")
     p_df.add_argument("out", type=Path)
@@ -442,7 +474,7 @@ def main():
     p_bl = sub.add_parser("dump-boot", help="Dump 24 KB bootloader (0x0000..0x5FFF) via 0xAE")
     p_bl.add_argument("out", type=Path)
     args = parser.parse_args()
-    if args.adapter and args.cmd in ("export", "apply", "reset"):
+    if args.adapter and args.cmd in ("export", "apply"):
         raise ValueError(f"Command {args.cmd!r} is for gamepad ConfigV1; use --via-24g or direct USB")
     if args.cmd == "ad-mode" and not args.adapter:
         raise ValueError("Command 'ad-mode' requires --adapter")
@@ -480,29 +512,52 @@ def main():
             if not info.is_adapter_v2:
                 raise RuntimeError("Connected adapter is not running Adapter v2 firmware")
             mode_val = 1 if args.mode == "0b22" else 0
-            flags_val = 1 if args.share_star else 0
+            if mode_val == 0 and args.share_star:
+                raise ValueError("--share-star only applies to 0b22 mode")
+            if args.share_star:
+                flags_val = 1
+            elif args.no_share_star:
+                flags_val = 0
+            else:
+                _, cur_flags = cli.read_adapter_config()
+                flags_val = cur_flags & 1
             cli.set_adapter_mode(mode_val, flags_val)
             print(f"Adapter mode saved: {args.mode} (flags=0x{flags_val:02X}).")
             if args.reboot:
                 cli.reboot()
-                print("Adapter reboot scheduled.")
+                print("Adapter reboot acknowledged.")
         elif args.cmd == "export":
+            info = cli.get_info()
+            if info.is_dumper or info.is_adapter_v2:
+                raise RuntimeError(f"Command 'export' requires MultiV2 gamepad firmware (got {info.profile_name})")
             cfg = cli.read_config()
             cfg.save_json(args.out)
             print(f"Saved ConfigV1 to {args.out}")
         elif args.cmd == "apply":
+            info = cli.get_info()
+            if info.is_dumper or info.is_adapter_v2:
+                raise RuntimeError(f"Command 'apply' requires MultiV2 gamepad firmware (got {info.profile_name})")
             cfg = ConfigV1.load_json(args.src)
             cli.write_config(cfg)
             print("ConfigV1 written to DataFlash.")
             if args.reboot:
                 cli.reboot()
-                print("Reboot command sent.")
+                print("Reboot command acknowledged.")
         elif args.cmd == "reset":
+            info = cli.get_info()
+            if info.is_dumper:
+                raise RuntimeError("Command 'reset' is not supported on Service Dumper firmware")
             cli.reset_config()
-            print("ConfigV1 reset to defaults.")
+            if info.is_adapter_v2:
+                print("Adapter v2 config reset to defaults (Stock XInput).")
+            else:
+                print("ConfigV1 reset to defaults.")
         elif args.cmd == "reboot":
+            info = cli.get_info()
+            if info.is_dumper:
+                raise RuntimeError("Command 'reboot' (0xA4) is not supported on Service Dumper firmware")
             cli.reboot()
-            print("Reboot command sent.")
+            print("Reboot command acknowledged.")
         elif args.cmd == "dump-df":
             if not (1 <= args.size <= 0x8000):
                 raise ValueError(f"--size must be in 1..0x8000, got {args.size}")

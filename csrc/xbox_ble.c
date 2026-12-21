@@ -96,7 +96,7 @@ void ble_rumble_handler(const uint8_t *data, uint16_t len) {
     uint32_t dur_ms;
     if (delay_ms == 0u && loop_cnt > 0u) {
         uint32_t total = dur * (loop_cnt + 1u);
-        if (total < 3200u) {
+        if (total <= 3200u) {
             dur_ms = (total + 1u) * 10u;
             loop_cnt = 0u;
         } else {
