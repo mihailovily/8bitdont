@@ -216,10 +216,8 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 │   ├── inspect_boot.py     # Disassembles bootloader _start and scans key constants
 │   ├── make_elf.py         # Builds gamepad ELF with CH585 Flash/SRAM segments
 │   ├── make_elf_ad.py      # Builds 2.4G adapter ELF
-│   ├── check_ad_layout.py  # Verifies adapter & gamepad hook/RAM layout via objdump
-│   ├── find_paddles.py     # Scans firmware for paddle bits and remap slots
-│   ├── audit_v2_spots.py   # Audits MultiV2 hook & RAM locations
-│   └── archive/            # One-off RE scripts (re_*.py, check_prereqs*.py, analyze_adapter.py, diag_bt_rumble.py)
+│   ├── diag_ad_all.py      # Dumps adapter USB IRQ router, EP0 dispatch, mode switch & EP2 queue
+│   └── archive/            # Completed one-off RE/diagnostic scripts (23 files)
 └── firmware/               # Local .dat / .bin / .elf files (gitignored)
 ```
 

@@ -13,10 +13,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Корень репозитория — на уровень выше папки tools/, где лежит этот скрипт.
+# Корень репозитория — на два уровня выше папки tools/archive/, где лежит этот скрипт.
 # Так пути (csrc, backups/..., firmware/...) работают независимо от того,
 # откуда скрипт запущен.
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))           # здесь лежит r79_tool.py
 sys.path.insert(0, str(REPO_ROOT / "csrc"))  # здесь лежит build.py
 

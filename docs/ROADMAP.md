@@ -32,7 +32,8 @@ Hardware-verified on gamepad (**Done** on physical hardware):
 
 Still open on hardware (**In progress**):
 
-- **Stage 5 (Adapter v2.1 Mode 2):** live `2DC8:206A` composite GIP (`MI_00=XGIP10` `dc1-controller` + `xboxgip.sys`, `MI_01=0xFFA0` `HidUsb`), WGI `trigger-rumble` at 1000 Hz, `Menu + LB + RB + A/B/X` (800 ms) mode-switch hotkey, and follow-up upgrade to `045E:0B00` (fragmented `0x04` descriptor + `P1–P4`).
+- **Stage 5 Priority 1 (finish Mode 2 GIP thoroughly first):** implement smart **`444 Hz` (`2, 2, 2, 3 ms` @ `bInterval = 1`) + `settle_pending` (12 ms)** pacing (see [PROTOCOL.md](PROTOCOL.md#planned-mode-2-completion-priority-1--before-adapter-v22-ep0--dinput--dualsense)), then upgrade Mode 2 from `045E:02D1` to **`045E:0B00` (Xbox Elite Series 2 GIP)** for independent **`P1–P4` paddles** and audited **4-channel vibration (`0x09`)** (composite `2DC8:206A` remains retired after `Wdf01000.sys` BSOD).
+- **Stage 5 Priority 2 (Adapter v2.2 — EP0 HID hooks, clean DInput Mode 1, DualSense Mode 3):** add `HOOK_CLASS`/`HOOK_EP0_OUT`/`HOOK_EP0_IN` in `3c_plus_ad.elf` (mapped in [PROTOCOL.md](PROTOCOL.md#ep0-hid-class-hook-analysis-3c_plus_adelf-read-only-re)), rework Mode 1 into clean `2DC8:206B` DInput (`1000 Hz`, `P1–P4` as `Button 16..19`, full PID `0x0F` native FFB/rumble), and add Mode 3 DualSense (`054C:0CE6` / optional `054C:0DF2` Edge via `AdConfigV1.flags` bit, `1000 Hz`, live `0xFFA0`, Feature `0x05`/`0x09`/`0x20`, Output `0x02` trigger mapping).
 - *(Linux/macOS interoperability is hypothetical/expected, not yet tested on hardware.)*
 
 The stages below are ordered so all host-verifiable work finishes cleanly before hardware bring-up, and all risky firmware expansions wait for real bootloader proof.
@@ -171,7 +172,7 @@ Reclaiming stock factory commands (`0x36`, `0x51..0x59`) is not the default spac
 
 ## Stage 5 — 2.4G Adapter Research & Patches
 
-*Status: **In progress** (Gates A–B, `bootloader_ad_stock.bin`/`dataflash_ad_stock.bin`, 48-sector flash acceptance, atomic A/B `AdPersistV2`, live `0xA4` reboot, and Mode 1 `045E:0B22` USB enumeration + 4-ch RF rumble are **Done on hardware**; remaining is live **Mode 2 `2DC8:206A` composite GIP** + hotkey bring-up, followed by `045E:0B00` + `0x04` descriptor + `P1–P4`).*
+*Status: **In progress** (Gates A–B, `bootloader_ad_stock.bin`/`dataflash_ad_stock.bin`, 48-sector flash acceptance, A/B `AdPersistV2`, `0xA4` reboot, `Menu + LB + RB + A/B/X` hotkey, Mode 0 `2DC8:2069` 1000 Hz, and **Mode 2 `045E:02D1` GIP** [`IG_00`, `XInputGetState(0) == 0`, `trigger-rumble`, ~333 Hz] are **Done on hardware**; next is **Adapter v2.2**: EP0 HID hooks, clean DInput Mode 1 `2DC8:206B` + PID `0x0F`, and DualSense Mode 3 `054C:0CE6`/`0DF2`).*
 
 Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [PROTOCOL.md section 5](PROTOCOL.md#5-24g-adapter-ultimate_3c_plus_adapter_r79_v102dat-wch-ch585)).
 
@@ -179,9 +180,12 @@ Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [P
 
 1. ~~Recover the adapter memory map, USB modes (`2DC8:2069` / `2DC8:207D`), and RF↔USB bridge (`route = 0x80` tunnel).~~ *(Done statically; documented in `PROTOCOL.md`.)*
 2. ~~Validate container/checksum handling, establish stock recovery (`2DC8:2068`, `cmd 0x50` from `2DC8:207D`, `gate_a_ad_stock.log`), and dump `bootloader_ad_stock.bin` / `dataflash_ad_stock.bin` (`ad_dumper`, `gate_b_ad_dumper.log`).~~ *(Done on hardware; Flash ceiling `0x6000..0x70000`, no HW BOOT button.)*
-3. ~~Expand Adapter v2 to 48 sectors (`0x30000`), migrate to A/B `AdPersistV2` (`0x400`/`0x500`), and hardware-verify Mode 1 `045E:0B22` (20 B input, 4-ch RF rumble L/LT, `0xA4` reboot).~~ *(Done on hardware; confirmed Windows binds `HidUsb`, not `xinputhid.sys`.)*
-4. Implement & hardware-verify **Mode 2 Composite USB Xbox GIP (`2DC8:206A`, `MI_00 = XGIP10` + `MI_01 = 0xFFA0`)** (`usbccgp` split: `dc1-controller` + `xboxgip.sys` WGI 4-ch Impulse Triggers at 1000 Hz + live `HidUsb` config interface) + `Menu + LB + RB + A/B/X` (800 ms) mode-switch hotkey *(code & simulator tests complete; pending live hardware test)*.
-5. Follow-up: upgrade Mode 2 GIP wire identity from `045E:02D1` to **`045E:0B00`** (fragmented `0x04` GIP descriptor + independent `P1–P4`).
+3. ~~Expand Adapter v2 to 48 sectors (`0x30000`), migrate to A/B `AdPersistV2` (`0x400`/`0x500`), verify Mode 1 `045E:0B22`, and bring up Mode 2 GIP on Windows.~~ *(Done on hardware: `2DC8:206A` composite BSOD'd `Wdf01000.sys` and was retired; single-interface `045E:02D1` with 198 B `0x04` metadata + Opt-Out GUID works with `trigger-rumble` and hotkey, capped at ~333 Hz by `xboxgip.sys` ~8 pkts / 15.6 ms burst drop; Mode 0 `2DC8:2069` verified at 1000 Hz.)*
+4. ~~Read-only RE of `firmware/3c_plus_ad.elf` EP0 HID Class / OUT / IN hooks.~~ *(Done: `HOOK_CLASS @ 0x20002A74`, `HOOK_EP0_OUT @ 0x2000293A`, `HOOK_EP0_IN @ 0x200028BA`; documented in `PROTOCOL.md`.)*
+5. **Priority 1 — Finish Mode 2 GIP cleanly (`045E:02D1` → `045E:0B00`):**
+   - Implement & HW-verify **`444 Hz` pacing (`2, 2, 2, 3 ms` @ `bInterval = 1`) + `settle_pending` (12 ms)** (fallback matrix `429 Hz` `2,2,3` / `389 Hz` `7/18 ms` / `333 Hz` `3,3,3` documented in [PROTOCOL.md](PROTOCOL.md#planned-mode-2-completion-priority-1--before-adapter-v22-ep0--dinput--dualsense)).
+   - Source a verified `045E:0B00` (Xbox Elite Series 2 GIP) `cmd=0x04` descriptor + extended `0x20` input layout from `xone` / `SDL` / real capture (never guess by memory), keep PC USB Security Opt-Out GUID, bump FW version, wire independent **`P1–P4` paddles**, and audit full **4-channel `0x09` vibration** + `0x05`/`0x0A` handling and stop-rumble on Sleep/disconnect.
+6. **Priority 2 — Adapter v2.2:** implement EP0 `GET_REPORT`/`SET_REPORT` hooks, rework **Mode 1 → clean DInput (`2DC8:206B`, 1000 Hz, `P1–P4`, full PID `0x0F` native FFB/rumble)**, and add **Mode 3 → DualSense (`054C:0CE6` / optional `054C:0DF2` Edge, 1000 Hz, live `0xFFA0`, Feature `0x05`/`0x09`/`0x20`, Output `0x02` trigger mapping, hotkey `Y`)**.
 
 ### Constraints
 
@@ -205,7 +209,10 @@ Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [P
 
 ## Next actions (in order)
 
-1. **Stage 5 (Adapter v2.1 Mode 2):** flash 48-sector Adapter v2.1, switch to `ad-mode gip --reboot`, and hardware-verify `2DC8:206A` composite (`usbccgp`: `MI_00` `dc1-controller` + `xboxgip.sys`, WGI `trigger-rumble` at 1000 Hz, `MI_01` `HidUsb` `0xFFA0`, `GIP->rx_log[8]` @ `0x2000E028`, and `Menu + LB + RB + A/B/X` 800 ms hotkey) on Windows.
-2. **Stage 5 follow-up:** upgrade Mode 2 GIP wire identity from `045E:02D1` to `045E:0B00` (fragmented `0x04` GIP descriptor + independent `P1–P4`).
-3. **Stage 4 / Stage 2 optional features:** BLE Feature 48, macros (using free `0x600..0xC00` / `0xE00..0xF00`), live DInput battery, and WebHID flasher in `flash.html` vs PySide6 desktop GUI.
-4. **Optional host checks:** Linux and macOS (currently hypothetical/expected compatibility; Windows and iOS `0B13` are verified).
+1. **Mode 2 GIP pacing (`444 Hz` + `settle_pending`):** implement `2, 2, 2, 3 ms` cadence @ `bInterval = 1` + one-shot 12 ms `settle_pending` resend in `csrc/adapter_v2.c`, add simulator checks in `tests/test_adapter_sim.py`, flash, and run 5–10 Python `XInputGetState(0)` LT/RT tests + `controllertest.io` Triggers (fall back to `2, 2, 3` / `7/18 ms` / `333 Hz` only if jitter clips).
+2. **Mode 2 GIP `045E:0B00` (Elite 2: `P1–P4` + full 4-ch rumble):** fetch verified `0B00` `0x04` descriptor and extended `0x20` layout (`xone` / `SDL`), audit `0x09` 4-ch rumble fields & stop-rumble paths, keep Opt-Out GUID + FW bump + easy `02D1` rollback, test `P1–P4` in Steam Input/SDL and `L/R/LT/RT` independently on Windows.
+3. **Adapter v2.2 (EP0 hooks):** implement & simulate `HOOK_CLASS (0x20002A74)`, `HOOK_EP0_OUT (0x2000293A)`, and `HOOK_EP0_IN (0x200028BA)` in `csrc/link_ad_v2.ld`, `csrc/hooks_ad_v2.S`, `csrc/adapter_v2.c`, and `patch_adapter.py`.
+4. **Adapter v2.2 (Mode 1 clean DInput):** replace `045E:0B22` with `2DC8:206B` (6 axes + `Hat` + 20 buttons incl. `P1–P4` + full PID `0x0F` FFB/rumble + `MI_01=0xFFA0`), test in `joy.cpl`, Steam/SDL, and a DirectInput game.
+5. **Adapter v2.2 (Mode 3 DualSense):** add `054C:0CE6` (and optional `054C:0DF2` Edge via `AdConfigV1.flags` bit) with Feature Reports `0x05`/`0x09`/`0x20`, `0x01` Input, `0x02` Output trigger mapping, `MI_01=0xFFA0`, host/UI/tests, and live hardware test at 1000 Hz.
+6. **Stage 4 / Stage 2 optional features:** BLE Feature 48, macros (using free `0x600..0xC00` / `0xE00..0xF00`), live DInput battery, and WebHID flasher in `flash.html` vs PySide6 desktop GUI.
+7. **Optional host checks:** Linux and macOS (currently hypothetical/expected compatibility; Windows and iOS `0B13` are verified).

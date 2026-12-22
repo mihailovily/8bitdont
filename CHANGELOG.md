@@ -11,6 +11,21 @@ All resolved bugs, firmware fixes, host/patcher hardening, UI updates, and test 
 - **Gamepad MultiV2 5-mode rumble, `HOOK_RF14`, & `is_usb_conn()` verified on hardware:** confirmed `effects: ['dual-rumble', 'trigger-rumble']` in Chrome/Edge (`type` stays `'dual-rumble'` for compatibility), direct `hidapi` `LT`/`RT`/`OFF`, `max(L, R)` mirroring in `RUMBLE_MIRROR_TRIG` (`mode = 1`), and solid white USB LED when the physical switch is in `BT` (`RAM_BOOT_MODE == 1`, active USB detected via `0x20009B28 == 3 || 0x20009B1C == 3` rather than VBUS `0x200097CA`).
 - **Windows `dc1-controller.inf` & adapter static RE (`diag_ad_gip*.py`, `diag_ad_all.py`):** confirmed `dc1-controller.inf` matches `02EA`, `0B00`, `0B12`, and `USB\MS_COMP_XGIP10` (`UpperFilters = xboxgip`, parent binding without `usbccgp`), 64 B EP1/EP2 buffers (`0x2000C898` / `0x2000C818`), 100 ms EP1 watchdog (`0x20008514`), MS OS 1.0 (`"MSFT100"` / vendor `0x90` @ `0x2FD60`, `"XUSB10"` @ `0x2FD28`), and unaligned `+1` `rf14` caller (`0x2000235A`).
 
+## Hardware Session (22.12.2026) — Mode 2 GIP Bring-Up, `xboxgip.sys` Rate Limit & EP0 RE
+
+- **Composite `2DC8:206A` GIP retired (BSOD `0x0000007E` / `0xC0000005` in `Wdf01000.sys`):** `setupapi.dev.log` pinpointed the crash to `Start: USB\VID_2DC8&PID_206A&MI_00` (`dc1-controller.inf`, `XboxComposite`). `dc1-controller.sys` must bind as a root single-interface device (`bDeviceClass = 0xFF, 0x47, 0xD0`, `045E:02D1`, `32 B` cfg); `0xFFA0` remains reachable in `IDLE` (`2DC8:207D`).
+- **EP1 100 ms watchdog (`0x20008514`) & `IDLE 207D` mode guard (`0x20008294`):** confirmed `0x20008294` (`3` = active, `5` = `IDLE 207D`) and moved `*RAM_EP1_WD = 0` unconditionally to the end of `ad_gip_tick()` (fixing repeated USB disconnect/reconnect loops in `ACTIVE`). Also confirmed `0x05 0x01` Sleep handling and `HOOK_VAL` `20 -> 8 B` fix.
+- **Native GIP `045E:02D1` verified on hardware (`HID\VID_045E&PID_02FF&IG_00`, `XInputGetState(0) == 0`, `trigger-rumble` + mode hotkey OK):**
+  - `gip_announce_payload` bumped to FW `3.0` to avoid Windows `(VID, PID, FW)` metadata caching.
+  - Added canonical fragmented `cmd=0x04` metadata (`198 B`, 5/6-byte headers without `0x80` bit on `pkt[3]`, plus 0-byte terminator `04 B0 seq 00 C6 01`) including the `[MS-GIPUSB]` **PC USB Security Opt-Out GUID** (`7a34ce77-7de2-45c6-8ca4-0042c08bd94a`) so `xboxgip.sys` clears `cmd=0x06` without hardware crypto.
+  - Replaced `input_dirty`/`guide_dirty` flags with `volatile` `rf_seq`/`sent_seq`/`guide_sent` snapshot + `gip_peek_seq()`.
+- **Polling rate root cause isolated (`XInputGetState(0)` measurements):**
+  - Stock XInput (`2DC8:2069`, `xusb22.sys`): **1000 Hz**, 3/3 runs `final=(0, 0)`, no gaps.
+  - GIP `bInterval = 1` (1000 Hz): consistent bursts of **8 packets @ 1 ms + 8–9 ms gap** per `~15.6 ms` Windows tick, dropping release frames (`LT_ram=0 RT_ram=0` and `rf_seq=208 sent_seq=208` in adapter RAM while Windows held `LT=8/11/31`).
+  - GIP `bInterval = 2` (500 Hz): occasional tick jitter dropped 2–4 slots (`2.4% loss`, stuck `RT=4%`).
+  - GIP `bInterval = 1` + `>= 3 ms` pacing (~333 Hz, current rollback in `csrc/adapter_v2.c`): steady `3.0 ms` steps, 3/3 runs `final=(0, 0)`. Browser tester `~30% loss` is synthetic (power-of-two `2.0 ms` grid).
+- **Read-only EP0 HID Class RE (`firmware/3c_plus_ad.elf`):** identified exact 8-byte active-ISR hook sites for **Adapter v2.2** (clean DInput `2DC8:206B` + PID `0x0F` as Mode 1, DualSense `054C:0CE6`/`0DF2` as Mode 3): `HOOK_CLASS @ 0x20002A74`, `HOOK_EP0_OUT @ 0x2000293A` (`0x2F7EC[0]`), and `HOOK_EP0_IN @ 0x200028BA` (`0x2F804` confirmed to be EP1..EP4 IN, not EP0). Recorded in `docs/PROTOCOL.md`.
+
 ## Adapter v2.1 — 3-Mode Composite USB Xbox GIP (`2DC8:206A`: `MI_00=XGIP10` + `MI_01=0xFFA0`) & Mode Hotkey
 
 - **Firmware (`csrc/link_ad_v2.ld`, `csrc/hooks_ad_v2.S`, `csrc/adapter_v2.c`, `csrc/build_ad_v2.py`):**

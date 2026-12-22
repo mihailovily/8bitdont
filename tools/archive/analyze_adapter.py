@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
-from tools.find_paddles import dis32, sext
+from tools.archive.find_paddles import dis32, sext
 
 BIN_PATH = ROOT / "firmware" / "3c_plus_ad.bin"
 raw = BIN_PATH.read_bytes()
