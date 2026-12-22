@@ -23,7 +23,8 @@ Target hardware and stock image:
 | Stock firmware | `Ultimate_3C_Plus_r79_V1.02.dat` |
 | Version / revision | v1.02 / r79 |
 | Runtime USB VID:PID | `2DC8:2066` |
-| Bootloader USB VID:PID | `2DC8:2065` |
+| Gamepad bootloader USB VID:PID | `2DC8:2065` |
+| Adapter bootloader USB VID:PID | `2DC8:2068` (`8BitDo 81HLR Boot`) |
 | Application flash base | `0x00006000` |
 | Stock decrypted payload | `209920` bytes (`0x33400`) |
 | Stock `.dat` size | `209948` bytes: 28-byte header plus payload |
@@ -300,6 +301,6 @@ These are regression-test requirements, not merely historical notes.
 
 - The simulator is not a complete CH585 IRQ/CSR/concurrency model.
 - Linux and macOS interoperability is expected (hypothetical) from standard Xbox HID/SDL compatibility, but has not yet been hardware-tested (Windows and iOS `0B13` are verified).
-- Remaining open hardware items are all **Stage 5 (2.4G adapter)**: BOOT PID/recovery, `ad_dumper` dumps (`stock_df_read` @ `0x000107A4` alignment and real bootloader ceiling), atomic A/B `ad_cfg_save`, and live `Adapter v2` `045E:0B22` bring-up (`0xA4` TMOS delay `80`, MS OS string STALL, RF delivery/timing; `stock_rf_enqueue` payload limit is statically confirmed as `64 B`).
+- Remaining open hardware items are all **Stage 5 (2.4G adapter)**: repeatable stock recovery (BOOT PID `2DC8:2068` and `cmd 0x50` from `2DC8:207D` are confirmed), `ad_dumper` dumps (`stock_df_read` @ `0x000107A4` alignment and real bootloader ceiling), atomic A/B `ad_cfg_save`, and live `Adapter v2` `045E:0B22` bring-up (MS OS string STALL, RF delivery/timing, and live `0xA4` reboot timing; `event 4` @ `0x105E2` -> `SYS_ResetExecute` @ `0x20000830`, `rf14` unsigned 16-bit Y-down axes via `0x20003CAA`, `207D` separate EP0 handler `0x20003142`, and `stock_rf_enqueue` `64 B` limit are statically confirmed).
 
 See [ROADMAP.md](ROADMAP.md) for next steps.

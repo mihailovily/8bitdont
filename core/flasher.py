@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Callable
 
 BOOT_VID = 0x2DC8
-BOOT_PIDS = (0x2065,)
+BOOT_PIDS = (0x2065, 0x2068)
+DAT_TO_BOOT_PID = {0x2066: 0x2065, 0x2069: 0x2068}
 RUNTIME_PIDS = (0x2066, 0x2069, 0x207D)
 VENDOR_USAGE_PAGE = 0xFFA0
 
@@ -403,23 +404,25 @@ def wait_for_bootloader(
     selector: str | None = None,
     allow_empty_serial: bool = False,
     existing_paths: set[str] | None = None,
+    boot_pids: tuple[int, ...] = BOOT_PIDS,
 ) -> dict | None:
     deadline = time.monotonic() + timeout_s
     q = (selector or "").strip()
     last_devs: list[dict] = []
+    boot_label = f"bootloader ({BOOT_VID:04X}:{'/'.join(f'{p:04X}' for p in boot_pids)})"
     while True:
-        devs = [d for d in enumerate_devices() if d["role"] == "boot"]
+        devs = [d for d in enumerate_devices() if d["role"] == "boot" and d["product_id"] in boot_pids]
         if devs:
             last_devs = devs
             if not q or not allow_empty_serial:
-                return select_device(devs, selector, "bootloader (2DC8:2065)")
+                return select_device(devs, selector, boot_label)
             ql = q.lower()
             matched = [
                 d for d in devs
                 if ql in device_id(d).lower() or ql in _device_path(d).lower()
             ]
             if matched:
-                return select_device(devs, selector, "bootloader (2DC8:2065)")
+                return select_device(devs, selector, boot_label)
             new_empty = [
                 d for d in devs
                 if not (d.get("serial_number") or "").strip()
@@ -430,14 +433,14 @@ def wait_for_bootloader(
             if len(new_empty) > 1:
                 avail = "\n  ".join(format_device(d) for d in new_empty)
                 raise RuntimeError(
-                    f"Multiple new bootloader (2DC8:2065) devices with empty serial found; "
+                    f"Multiple new {boot_label} devices with empty serial found; "
                     f"specify --device <id>:\n  {avail}"
                 )
         if time.monotonic() >= deadline:
             break
         time.sleep(poll_s)
     if q and allow_empty_serial and last_devs:
-        return select_device(last_devs, selector, "bootloader (2DC8:2065)")
+        return select_device(last_devs, selector, boot_label)
     return None
 
 class BootloaderClient:
@@ -652,16 +655,16 @@ def main():
     parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ cross-platform HID flasher")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="List connected 8BitDo boot/runtime HID devices")
-    p_boot = sub.add_parser("boot", help="Reboot running gamepad (2DC8:2066) into BOOT mode via USB if1")
-    p_boot.add_argument("--device", help="Select gamepad by serial number or HID path")
+    p_boot = sub.add_parser("boot", help="Reboot running device (2DC8:2066/2069/207D or 045E:0B22) into BOOT mode via USB if1")
+    p_boot.add_argument("--device", help="Select device by serial number or HID path")
 
-    p_flash = sub.add_parser("flash", help="Flash a .dat image in BOOT mode (2DC8:2065)")
+    p_flash = sub.add_parser("flash", help="Flash a .dat image in BOOT mode (2DC8:2065/2068)")
     p_flash.add_argument("dat", type=Path, help="Path to .dat firmware file")
     p_flash.add_argument("--force", action="store_true", help="Erase and rewrite all sectors")
     p_flash.add_argument("--backup-dir", type=Path, help="Copy .dat to backup directory before flashing")
     p_flash.add_argument("--in-rid", type=lambda x: int(x, 0), help="Override HID Input Report ID")
     p_flash.add_argument("--out-rid", type=lambda x: int(x, 0), help="Override HID Output Report ID")
-    p_flash.add_argument("--auto-boot", action="store_true", help="Auto-reboot runtime 2DC8:2066 into BOOT mode")
+    p_flash.add_argument("--auto-boot", action="store_true", help="Auto-reboot runtime device into matching BOOT mode")
     p_flash.add_argument("--allow-any-pid", action="store_true", help="Allow .dat sections with non-gamepad PIDs")
     p_flash.add_argument("--device", help="Select gamepad by serial number or HID path")
     p_flash.add_argument("--no-verify", action="store_true", help="Skip post-write sector CRC verification")
@@ -679,23 +682,26 @@ def main():
     if args.cmd == "boot":
         all_devs = enumerate_devices()
         pre_boot_paths = {_device_path(d) for d in all_devs if d["role"] == "boot"}
-        rt = [d for d in all_devs if d["role"] == "runtime" and d["product_id"] == 0x2066]
-        dev = select_device(rt, args.device, "running gamepad (2DC8:2066)")
+        rt = [d for d in all_devs if d["role"] == "runtime"]
+        dev = select_device(rt, args.device, "running 8BitDo device (USB if1)")
         boot_sel = boot_selector_for(dev)
         tr = open_transport(dev)
         try:
             reboot_to_bootloader(tr)
         finally:
             tr.close()
-        print("Sent enter-bootloader command (0x50), waiting for 2DC8:2065...")
+        boot_pids = (0x2065,) if dev["product_id"] == 0x2066 else (0x2068,)
+        boot_label = f"{BOOT_VID:04X}:{boot_pids[0]:04X}"
+        print(f"Sent enter-bootloader command (0x50), waiting for {boot_label}...")
         if wait_for_bootloader(
             selector=boot_sel,
             allow_empty_serial=True,
             existing_paths=pre_boot_paths,
+            boot_pids=boot_pids,
         ):
-            print("Device is now in BOOT mode (2DC8:2065).")
+            print(f"Device is now in BOOT mode ({boot_label}).")
         else:
-            print("Timed out waiting for 2DC8:2065.", file=sys.stderr)
+            print(f"Timed out waiting for {boot_label}.", file=sys.stderr)
             sys.exit(1)
         return
 
@@ -714,13 +720,15 @@ def main():
         if args.backup_dir:
             bkp = backup_firmware_file(args.dat, args.backup_dir)
             print(f"Backed up to {bkp}")
-        devs = [d for d in enumerate_devices() if d["role"] == "boot"]
+        sec_pids = {s.pid for s in sections}
+        expected_boot_pids = tuple(sorted({DAT_TO_BOOT_PID[p] for p in sec_pids if p in DAT_TO_BOOT_PID})) or BOOT_PIDS
+        boot_label = f"{BOOT_VID:04X}:{'/'.join(f'{p:04X}' for p in expected_boot_pids)}"
+        devs = [d for d in enumerate_devices() if d["role"] == "boot" and d["product_id"] in expected_boot_pids]
         dev = None
         if devs:
-            dev = select_device(devs, args.device, "bootloader (2DC8:2065)")
+            dev = select_device(devs, args.device, f"bootloader ({boot_label})")
         elif args.auto_boot:
             auto_boot_pids = (0x2066, 0x2069) if args.allow_any_pid else (0x2066,)
-            sec_pids = {s.pid for s in sections}
             target_pids = tuple(p for p in auto_boot_pids if p in sec_pids)
             if not target_pids:
                 print(
@@ -731,11 +739,20 @@ def main():
                 d for d in enumerate_devices()
                 if d["role"] == "runtime" and (
                     (d["vendor_id"] == BOOT_VID and d["product_id"] in target_pids)
-                    or (0x2069 in target_pids and d["vendor_id"] == 0x045E and d["product_id"] == 0x0B22)
+                    or (
+                        0x2069 in target_pids
+                        and (
+                            (d["vendor_id"] == BOOT_VID and d["product_id"] == 0x207D)
+                            or (d["vendor_id"] == 0x045E and d["product_id"] == 0x0B22)
+                        )
+                    )
                 )
             ]
             if rt:
-                rt_label = ", ".join(f"2DC8:{p:04X}" for p in target_pids)
+                rt_label = ", ".join(
+                    "2DC8:2069/207D or 045E:0B22" if p == 0x2069 else f"2DC8:{p:04X}"
+                    for p in target_pids
+                )
                 rt_dev = select_device(rt, args.device, f"running device ({rt_label})")
                 boot_sel = boot_selector_for(rt_dev)
                 tr_rt = open_transport(rt_dev, trace=trace_fn)
@@ -747,9 +764,10 @@ def main():
                     selector=boot_sel,
                     allow_empty_serial=True,
                     existing_paths=set(),
+                    boot_pids=expected_boot_pids,
                 )
         if dev is None:
-            print("Bootloader device (2DC8:2065) not found.", file=sys.stderr)
+            print(f"Bootloader device ({boot_label}) not found.", file=sys.stderr)
             sys.exit(1)
         tr = open_transport(dev, in_rid=args.in_rid, out_rid=args.out_rid, trace=trace_fn)
         try:

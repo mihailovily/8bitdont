@@ -10,11 +10,14 @@ extern void stock_tmos_start_task(uint32_t task_id, uint32_t event, uint32_t del
 typedef uint16_t (*crc16_fn_t)(const void *, uint32_t);
 #define CALL_AD_CRC16(buf, len) (((crc16_fn_t)0x20000F7Cu)((buf), (len)))
 
-#define AD_CFG_MAGIC    0x4441u
-#define AD_CFG_VER      1u
-#define AD_DF_OFFSET    32u
-#define AD_MODE_XINPUT  0u
-#define AD_MODE_HID0B22 1u
+#define AD_CFG_MAGIC       0x4441u
+#define AD_CFG_VER         1u
+#define AD_DF_LEGACY_OFF   32u
+#define AD_PERSIST_MAGIC   0x32504441u
+#define AD_PERSIST_SLOT_A  0x0400u
+#define AD_PERSIST_SLOT_B  0x0500u
+#define AD_MODE_XINPUT     0u
+#define AD_MODE_HID0B22    1u
 
 #define RAM_USB_TASK    ((volatile uint8_t *)0x200083CCu)
 #define RAM_EP0_DESC    ((volatile uint32_t *)0x200084C8u)
@@ -34,28 +37,45 @@ typedef struct {
 _Static_assert(sizeof(AdConfigV1) == 8, "AdConfigV1 must be 8 bytes");
 
 typedef struct {
+    uint32_t   magic;
+    uint32_t   seq;
+    AdConfigV1 cfg;
+    uint16_t   reserved;
+    uint16_t   crc16;
+} AdPersistV2;
+
+_Static_assert(sizeof(AdPersistV2) == 20, "AdPersistV2 must be 20 bytes");
+
+typedef struct {
     AdConfigV1 cfg;
     uint8_t    active_mode;
-    uint8_t    pad[3];
+    uint8_t    active_slot;
+    uint8_t    hotkey_ticks;
+    uint8_t    pad;
+    uint32_t   persist_seq;
 } AdState;
 
-_Static_assert(sizeof(AdState) == 12, "AdState must be 12 bytes");
+_Static_assert(sizeof(AdState) == 16, "AdState must be 16 bytes");
+_Static_assert(__builtin_offsetof(AdState, active_mode) == 8, "active_mode offset");
 
 __attribute__((section(".ram_state"), used))
 AdState g_ad = {
-    .cfg = { AD_CFG_MAGIC, AD_CFG_VER, sizeof(AdConfigV1), AD_MODE_XINPUT, 0u, 0u },
-    .active_mode = AD_MODE_XINPUT,
-    .pad = { 0u, 0u, 0u },
+    .cfg          = { AD_CFG_MAGIC, AD_CFG_VER, sizeof(AdConfigV1), AD_MODE_XINPUT, 0u, 0u },
+    .active_mode  = AD_MODE_XINPUT,
+    .active_slot  = 1u,
+    .hotkey_ticks = 0u,
+    .pad          = 0u,
+    .persist_seq  = 0u,
 };
 
-__attribute__((section(".ble1_rodata"), used))
+__attribute__((section(".tail_rodata"), used))
 const uint8_t usb_dev_desc_0b22[18] = {
     0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40,
     0x5E, 0x04, 0x22, 0x0B, 0x13, 0x05, 0x01, 0x02,
     0x03, 0x01,
 };
 
-__attribute__((section(".ble1_rodata"), used))
+__attribute__((section(".tail_rodata"), used))
 const uint8_t usb_cfg_0b22[73] = {
     0x09, 0x02, 0x49, 0x00, 0x02, 0x01, 0x00, 0xA0, 0xF0,
     0x09, 0x04, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00,
@@ -68,7 +88,7 @@ const uint8_t usb_cfg_0b22[73] = {
     0x07, 0x05, 0x03, 0x03, 0x40, 0x00, 0x01,
 };
 
-__attribute__((section(".ble1_rodata"), used))
+__attribute__((section(".tail_rodata"), used))
 const uint8_t hid_report_map_0b22[233] = {
     0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xA1, 0x00,
     0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00, 0x95,
@@ -93,42 +113,42 @@ const uint8_t hid_report_map_0b22[233] = {
     0xC0, 0xC0,
 };
 
-__attribute__((section(".ble1_rodata")))
+__attribute__((section(".tail_rodata")))
 static const uint8_t str_mfg_ms[20] = {
     20, 3, 'M',0,'i',0,'c',0,'r',0,'o',0,'s',0,'o',0,'f',0,'t',0,
 };
 
-__attribute__((section(".ble1_rodata")))
+__attribute__((section(".tail_rodata")))
 static const uint8_t str_prod_xbox[50] = {
     50, 3,
     'X',0,'b',0,'o',0,'x',0,' ',0,'W',0,'i',0,'r',0,'e',0,'l',0,'e',0,'s',0,'s',0,
     ' ',0,'C',0,'o',0,'n',0,'t',0,'r',0,'o',0,'l',0,'l',0,'e',0,'r',0,
 };
 
-__attribute__((section(".ble1_rodata")))
+__attribute__((section(".tail_rodata")))
 static const uint8_t hat_lut[16] = {
     0, 3, 7, 0, 5, 4, 6, 0, 1, 2, 8, 0, 0, 0, 0, 0,
 };
 
-__attribute__((section(".ble1_rodata")))
+__attribute__((section(".tail_rodata")))
 static const uint8_t btn_src[11] = {
     13, 12, 4, 5, 10, 11, 3, 0, 17, 1, 2,
 };
 
-__attribute__((section(".ble1_rodata")))
+__attribute__((section(".tail_rodata")))
 static const uint8_t btn_dst[11] = {
     0, 1, 3, 4, 6, 7, 10, 11, 12, 13, 14,
 };
 
-__attribute__((section(".ble1_rodata")))
+__attribute__((section(".tail_rodata")))
 static const uint8_t pad_src[4] = { 30, 25, 21, 26 };
 
-__attribute__((section(".ble1_text"), noinline))
+__attribute__((section(".tail_text"), noinline))
 static void ad_copy(volatile uint8_t *dst, const uint8_t *src, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) dst[i] = src[i];
 }
 
-__attribute__((section(".ble1_text"), noinline))
+__attribute__((section(".tail_text"), noinline))
 static void ad_cfg_defaults(AdConfigV1 *c) {
     c->magic    = AD_CFG_MAGIC;
     c->version  = AD_CFG_VER;
@@ -138,42 +158,85 @@ static void ad_cfg_defaults(AdConfigV1 *c) {
     c->crc16    = CALL_AD_CRC16(c, sizeof(AdConfigV1) - 2u);
 }
 
-__attribute__((section(".ble1_text"), noinline))
+__attribute__((section(".tail_text"), noinline))
 static int ad_cfg_validate(const AdConfigV1 *c) {
     if (c->magic != AD_CFG_MAGIC || c->version != AD_CFG_VER || c->size != sizeof(AdConfigV1)) return 0;
     if (c->usb_mode > AD_MODE_HID0B22 || c->flags > 1u) return 0;
     return c->crc16 == CALL_AD_CRC16(c, sizeof(AdConfigV1) - 2u);
 }
 
-__attribute__((section(".ble1_text"), noinline))
+__attribute__((section(".tail_text"), noinline))
+static int ad_persist_validate(const AdPersistV2 *p) {
+    if (p->magic != AD_PERSIST_MAGIC || p->seq == 0u || p->seq == 0xFFFFFFFFu || p->reserved != 0u) return 0;
+    if (!ad_cfg_validate(&p->cfg)) return 0;
+    return p->crc16 == CALL_AD_CRC16(p, sizeof(AdPersistV2) - 2u);
+}
+
+__attribute__((section(".tail_text"), noinline))
 static uint8_t ad_cfg_save(AdConfigV1 *c) {
-    uint8_t page[256] __attribute__((aligned(4)));
+    uint8_t next_slot = (g_ad.active_slot == 0u) ? 1u : 0u;
+    uint32_t off = next_slot ? AD_PERSIST_SLOT_B : AD_PERSIST_SLOT_A;
+    uint32_t next_seq = g_ad.persist_seq + 1u;
+    if (next_seq == 0u || next_seq == 0xFFFFFFFFu) next_seq = 1u;
+
     c->magic   = AD_CFG_MAGIC;
     c->version = AD_CFG_VER;
     c->size    = sizeof(AdConfigV1);
     c->crc16   = CALL_AD_CRC16(c, sizeof(AdConfigV1) - 2u);
-    if (stock_df_read(0u, page, 256u, 0u)) return 1u;
-    ad_copy(page + AD_DF_OFFSET, (const uint8_t *)c, sizeof(AdConfigV1));
-    uint16_t pcrc = CALL_AD_CRC16(page, 254u);
-    page[254] = (uint8_t)pcrc;
-    page[255] = (uint8_t)(pcrc >> 8);
-    if (stock_df_erase(0u, 256u, 0u)) return 1u;
-    return stock_df_write(0u, page, 256u, 0u);
+
+    AdPersistV2 p __attribute__((aligned(4)));
+    p.magic    = AD_PERSIST_MAGIC;
+    p.seq      = next_seq;
+    ad_copy((volatile uint8_t *)&p.cfg, (const uint8_t *)c, sizeof(AdConfigV1));
+    p.reserved = 0u;
+    p.crc16    = CALL_AD_CRC16(&p, sizeof(AdPersistV2) - 2u);
+
+    if (stock_df_erase(off, 256u, 0u)) return 1u;
+    if (stock_df_write(off, &p, sizeof(AdPersistV2), 0u)) return 1u;
+    g_ad.persist_seq = next_seq;
+    g_ad.active_slot = next_slot;
+    return 0u;
 }
 
-__attribute__((section(".ble1_text"), used))
-void ad_boot_init(void) {
-    AdConfigV1 tmp __attribute__((aligned(4)));
-    if (stock_df_read(AD_DF_OFFSET, &tmp, sizeof(AdConfigV1), 0u) == 0u && ad_cfg_validate(&tmp)) {
-        ad_copy((volatile uint8_t *)&g_ad.cfg, (const uint8_t *)&tmp, sizeof(AdConfigV1));
+__attribute__((section(".tail_text"), noinline))
+static void ad_persist_load(void) {
+    AdPersistV2 sa __attribute__((aligned(4)));
+    AdPersistV2 sb __attribute__((aligned(4)));
+    int va = (stock_df_read(AD_PERSIST_SLOT_A, &sa, sizeof(AdPersistV2), 0u) == 0u) && ad_persist_validate(&sa);
+    int vb = (stock_df_read(AD_PERSIST_SLOT_B, &sb, sizeof(AdPersistV2), 0u) == 0u) && ad_persist_validate(&sb);
+
+    if (va && (!vb || (int32_t)(sa.seq - sb.seq) >= 0)) {
+        ad_copy((volatile uint8_t *)&g_ad.cfg, (const uint8_t *)&sa.cfg, sizeof(AdConfigV1));
+        g_ad.persist_seq = sa.seq;
+        g_ad.active_slot = 0u;
+        return;
+    }
+    if (vb) {
+        ad_copy((volatile uint8_t *)&g_ad.cfg, (const uint8_t *)&sb.cfg, sizeof(AdConfigV1));
+        g_ad.persist_seq = sb.seq;
+        g_ad.active_slot = 1u;
+        return;
+    }
+
+    AdConfigV1 legacy __attribute__((aligned(4)));
+    if (stock_df_read(AD_DF_LEGACY_OFF, &legacy, sizeof(AdConfigV1), 0u) == 0u && ad_cfg_validate(&legacy)) {
+        ad_copy((volatile uint8_t *)&g_ad.cfg, (const uint8_t *)&legacy, sizeof(AdConfigV1));
     } else {
         ad_cfg_defaults(&g_ad.cfg);
     }
-    g_ad.active_mode = g_ad.cfg.usb_mode;
+    g_ad.persist_seq = 0u;
+    g_ad.active_slot = 1u;
+}
+
+__attribute__((section(".tail_text"), used))
+void ad_boot_init(void) {
+    ad_persist_load();
+    g_ad.active_mode  = g_ad.cfg.usb_mode;
+    g_ad.hotkey_ticks = 0u;
     stock_usb_init();
 }
 
-__attribute__((section(".ble1_text"), used))
+__attribute__((section(".tail_text"), used))
 int32_t ad_ep0_get_desc(const uint8_t *setup) {
     uint8_t dtype = setup[3];
     uint8_t idx   = setup[2];
@@ -211,7 +274,7 @@ int32_t ad_ep0_get_desc(const uint8_t *setup) {
     return -1;
 }
 
-__attribute__((section(".ble1_text"), used))
+__attribute__((section(".tail_text"), used))
 uint32_t ad_build_0b22_report(const uint8_t *rf14, uint8_t *out) {
     uint32_t btns = (uint32_t)rf14[0]
                   | ((uint32_t)rf14[1] << 8)
@@ -257,7 +320,7 @@ uint32_t ad_build_0b22_report(const uint8_t *rf14, uint8_t *out) {
     return 20u;
 }
 
-__attribute__((section(".ble1_text"), noinline))
+__attribute__((section(".tail_text"), noinline))
 static uint8_t ad_df_read_aligned(uint32_t addr, uint8_t *dst, uint32_t n) {
     if (addr >= 0x8000u || n > 0x8000u - addr) return 1u;
     if (n == 0u) return 0u;
@@ -270,7 +333,7 @@ static uint8_t ad_df_read_aligned(uint32_t addr, uint8_t *dst, uint32_t n) {
     return 0u;
 }
 
-__attribute__((section(".ble2_text"), used))
+__attribute__((section(".tail_text"), used))
 void ad_usb_cmd(const uint8_t *buf) {
     uint8_t cmd = buf[1];
     uint8_t rsp[64] __attribute__((aligned(4)));

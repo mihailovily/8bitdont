@@ -1218,8 +1218,8 @@
                   <tr><td class="mono">0x77</td><td>Сток / v2 / Dumper</td><td>Ping (эхо <span class="mono">0x77</span>)</td></tr>
                   <tr><td class="mono">0xA0</td><td>MultiV2 / Dumper</td><td>Info: <span class="mono">"8B"</span>, версия, активный профиль, размер конфига, флаги (<span class="mono">0x80</span> = дампер)</td></tr>
                   <tr><td class="mono">0xA1</td><td>MultiV2</td><td>Чтение 36 байт <span class="mono">ConfigV1</span></td></tr>
-                  <tr><td class="mono">0xA2</td><td>MultiV2</td><td>Запись <span class="mono">ConfigV1</span> (<span class="mono">0=OK, 1=CRC/val, 2=DF</span>; атомарно только в RAM — DataFlash стирает страницу 0 до записи)</td></tr>
-                  <tr><td class="mono">0xA3</td><td>MultiV2</td><td>Сброс <span class="mono">ConfigV1</span> к дефолтам (атомарно только в RAM — DataFlash стирает страницу 0 до записи)</td></tr>
+                  <tr><td class="mono">0xA2</td><td>MultiV2</td><td>Запись <span class="mono">ConfigV1</span> (<span class="mono">0=OK, 1=CRC/val, 2=DF</span>; атомарная запись в A/B слоты <span class="mono">PersistV2</span> (<span class="mono">0x400</span>/<span class="mono">0x500</span>), страница 0 не стирается)</td></tr>
+                  <tr><td class="mono">0xA3</td><td>MultiV2</td><td>Сброс <span class="mono">ConfigV1</span> к дефолтам (атомарная запись в A/B слоты <span class="mono">PersistV2</span> (<span class="mono">0x400</span>/<span class="mono">0x500</span>), страница 0 не стирается)</td></tr>
                   <tr><td class="mono">0xA4</td><td>MultiV2</td><td>Ответ + софт-ребут MCU (<span class="mono">SYS_ResetExecute</span>)</td></tr>
                   <tr><td class="mono">0xAE</td><td>MultiV2 / Dumper</td><td>Чтение памяти/DataFlash (<span class="mono">&lt;IBB</span> → <span class="mono">&lt;IB</span> + до 52 Б)</td></tr>
                 </tbody>

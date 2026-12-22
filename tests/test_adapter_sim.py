@@ -6,10 +6,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.config_proto import ROUTE_LOCAL, VendorHidClient
-from core.flasher import HidTransport, crc16_modbus
+from core.flasher import BootloaderClient, DatSection, HidTransport, crc16_modbus
 from patch_adapter import apply_adapter_dumper, apply_adapter_v2, find_adapter_dat
 from patch_xbox_ble import apply_v2_patch
-from r79_tool import decrypt_dat, load_seed_table
+from r79_tool import decrypt_dat, encrypt_dat, load_seed_table
+from tests.test_flasher import MockBootloaderTransport
 from tests.test_patch_sim import RV32Sim, SENTINEL, SP_INIT, assert_xbox_hid_semantics, find_stock_dat
 from tests.test_v2_sim import V2Env
 
@@ -26,7 +27,7 @@ class AdapterRV32Sim(RV32Sim):
 class AdapterEnv:
     def __init__(self, fw: bytes):
         self.sim = AdapterRV32Sim(fw)
-        self.dataflash = bytearray(b"\xFF" * 1024)
+        self.dataflash = bytearray(b"\xFF" * 0x8000)
         self.df_read_ret = 0
         self.usb_rsps: list[tuple[int, bytes]] = []
 
@@ -315,7 +316,7 @@ class AdapterV2Env(AdapterEnv):
 
 def run_v2_tests(orig_ad_bin: bytes):
     fw_ad = apply_adapter_v2(orig_ad_bin)
-    assert len(fw_ad) == len(orig_ad_bin) == 176640
+    assert len(fw_ad) == 0x30000
     env = AdapterV2Env(fw_ad)
     env.dataflash[0:32] = bytes(range(32))
     env.boot()
@@ -336,8 +337,24 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert env.ep2_out(bytes([0x03, 0x0F, 50, 50, 50, 50, 5, 0, 0]))[0] == SENTINEL
 
     # Switch to Mode 1 (045E:0B22) + Share on Star, schedule delayed TMOS reboot (evt 4)
+    stock_p0 = bytes(env.dataflash[0:256])
     cli.set_adapter_mode(1, flags=1)
-    assert env.dataflash[0:32] == bytes(range(32))
+    assert bytes(env.dataflash[0:256]) == stock_p0
+    assert struct.unpack_from("<II", env.dataflash, 0x400) == (0x32504441, 1)
+    cli.set_adapter_mode(1, flags=1)
+    assert struct.unpack_from("<II", env.dataflash, 0x500) == (0x32504441, 2)
+    env.dataflash[0x500 + 8] ^= 0xFF
+    env.boot()
+    assert env.sim.r32(0x2000814C) == 1 and cli.read_adapter_config() == (1, 1)
+    env.dataflash[0x500 + 8] ^= 0xFF
+
+    env_mig = AdapterV2Env(fw_ad)
+    leg = struct.pack("<H4B", 0x4441, 1, 8, 1, 1)
+    leg += struct.pack("<H", crc16_modbus(leg))
+    env_mig.dataflash[32:40] = leg
+    env_mig.boot()
+    assert env_mig.sim.r8(0x20008148) == 1
+
     assert env.send_usb(0xA4) == [(0xA4, b"\x00")]
     assert env.tmos_tasks == [(7, 4, 80)]
 
@@ -418,7 +435,7 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert ticks[0] == (100, 100, 80, 80), f"E2E 2.4G kick PWM mismatch: {ticks[0]}"
     assert ticks[6] == (88, 94, 32, 36), f"E2E 2.4G curved PWM mismatch: {ticks[6]}"
 
-    # Preserve RAM config on DataFlash write failure (erase runs before write on single page 0)
+    # Preserve RAM config on DataFlash write failure (atomic A/B slot)
     env.df_write_ret = 1
     try:
         cli.set_adapter_mode(0, flags=0)
@@ -432,7 +449,18 @@ def run_v2_tests(orig_ad_bin: bytes):
     # Factory reset 0xA3 restores XInput mode
     cli.reset_config()
     assert cli.read_adapter_config() == (0, 0)
-    print("[PASS] Adapter v2 Switchable XInput/0B22 + E2E GP<->AD paddles & 4-ch RF rumble")
+
+    # Simulate flashing the 48-sector Adapter v2 .dat through BootloaderClient
+    hdr_ad, _ = decrypt_dat(find_adapter_dat(None), load_seed_table())
+    enc_ad = encrypt_dat(hdr_ad, fw_ad, load_seed_table())
+    assert struct.unpack_from("<I", enc_ad, 8)[0] == 0x30000
+    bl_tr = MockBootloaderTransport(busy_polls=0)
+    bl_cli = BootloaderClient(bl_tr, sleep_fn=lambda _: None)
+    sec = DatSection(102, 0x6000, len(fw_ad), 0x2069, 0, 79, 0, enc_ad[28:])
+    stats = bl_cli.flash_sections([sec])
+    assert stats["written_sectors"] == 48 and stats["total_bytes"] == 0x30000
+    assert bl_tr.flash[0x6000 : 0x6000 + 0x30000] == enc_ad[28:] and bl_tr.finished
+    print("[PASS] Adapter v2 Switchable XInput/0B22 + A/B 0x400/0x500 + 48-sector flash + E2E GP<->AD paddles & 4-ch RF rumble")
 
 
 if __name__ == "__main__":

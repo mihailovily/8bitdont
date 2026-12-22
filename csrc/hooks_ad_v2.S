@@ -36,7 +36,7 @@ hook_in_entry:
     lui   t0, %hi(ad_input_dispatch)
     jalr  x0, %lo(ad_input_dispatch)(t0)
 
-.section .ble1_text, "ax", @progbits
+.section .tail_text, "ax", @progbits
 .globl ad_ep0_dispatch
 ad_ep0_dispatch:
     lui   t0, %hi(g_ad)
@@ -125,7 +125,9 @@ ad_ep2_rumble_hook:
 ad_input_dispatch:
     lui   t0, %hi(g_ad)
     lbu   t0, %lo(g_ad + 8)(t0)
-    bnez  t0, ad_build_0b22_report
+    beqz  t0, 1f
+    j     ad_build_0b22_report
+1:
     addi  sp, sp, -64
     sw    s0, 56(sp)
     mv    s0, a1

@@ -2,6 +2,15 @@
 
 All resolved bugs, firmware fixes, host/patcher hardening, UI updates, and test additions moved out of [docs/AUDIT_NOTES.md](docs/AUDIT_NOTES.md) are recorded here. Pending items, hardware checks, and intentional boundaries remain in [docs/AUDIT_NOTES.md](docs/AUDIT_NOTES.md).
 
+## Stage 5 Adapter Findings & Flasher Guard
+
+- **Adapter BOOT PID confirmed on hardware (`2DC8:2068`, `8BitDo 81HLR Boot`):** distinct from the gamepad bootloader (`2DC8:2065`), preventing cross-flashing. `cmd 0x50` enters BOOT directly from `2DC8:207D`.
+- **`core/flasher.py` & `tests/test_flasher.py`:** expanded `BOOT_PIDS` to `(0x2065, 0x2068)`, added `DAT_TO_BOOT_PID = {0x2066: 0x2065, 0x2069: 0x2068}`, and added `boot_pids` filtering to `wait_for_bootloader()`, `cmd == "boot"`, and `cmd == "flash"`.
+- **Static confirmations on adapter firmware (`Ultimate_3C_Plus_Adapter_r79_V1.02.dat`):**
+  - `event 4` (`0x105E2`) is a full soft reboot (disables USB, clears EP flags, waits 10 ms, jumps to `SYS_ResetExecute` @ `0x20000830`), confirming `cmd 0xA4` fully reboots Adapter v2 and runs `ad_boot_init()`.
+  - `rf14` stick axes are unsigned 16-bit Y-down centered at `0x8000` (`0x20003CAA` converts them to signed `int16_t` for XInput and inverts Y when `a1 == 1`), confirming direct `ad_copy` in `ad_build_0b22_report()`.
+  - `IDLE` (`2DC8:207D`) uses a separate EP0 handler (`0x20003142`), keeping the dongle accessible when the gamepad is off while `HOOK_EP0` (`0x20002AE2`) runs only in active mode.
+
 ## Stage 4 Hardware Confirmations & Final Cleanups (post-`786f5c9`)
 
 - **Windows `Problem : 10` (`0xC0110004`) resolved on hardware:** after flashing the 56-sector build (`0x0F:0x97` `75 04 95 01` + `HOOK_GATT` 18 attrs + `HOOK_RPTM` `mode=0`), `HID\...&IG_00` starts cleanly with `Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, and 4-channel `hidapi` verified.

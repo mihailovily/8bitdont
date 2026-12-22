@@ -7,8 +7,7 @@ MEMORY {
   HOOK_VAL  (rx)  : ORIGIN = 0x2000389C, LENGTH = 8
   HOOK_EP2  (rx)  : ORIGIN = 0x20003BC2, LENGTH = 20
   HOOK_IN   (rx)  : ORIGIN = 0x20003CDA, LENGTH = 10
-  DEAD_BLE1 (rx)  : ORIGIN = 0x0000FB84, LENGTH = 2590
-  DEAD_BLE2 (rx)  : ORIGIN = 0x000108A4, LENGTH = 566
+  TAIL      (rx)  : ORIGIN = 0x00031200, LENGTH = 19964
   RAM_STATE (rwx) : ORIGIN = 0x20008140, LENGTH = 16
 }
 
@@ -32,20 +31,15 @@ SECTIONS {
   .hook_ep2  : { KEEP(*(.hook_ep2))  } > HOOK_EP2
   .hook_in   : { KEEP(*(.hook_in))   } > HOOK_IN
 
-  .ble1_rodata : ALIGN(4) {
-    KEEP(*(.ble1_rodata))
-    *(.ble1_rodata.* .rodata .rodata.*)
-  } > DEAD_BLE1
+  .tail_rodata : ALIGN(4) {
+    KEEP(*(.tail_rodata))
+    *(.tail_rodata.* .rodata .rodata.*)
+  } > TAIL
 
-  .ble1_text : ALIGN(2) {
-    KEEP(*(.ble1_text))
-    *(.ble1_text.* .text .text.*)
-  } > DEAD_BLE1
-
-  .ble2_text : ALIGN(2) {
-    KEEP(*(.ble2_text))
-    *(.ble2_text.*)
-  } > DEAD_BLE2
+  .tail_text : ALIGN(2) {
+    KEEP(*(.tail_text))
+    *(.tail_text.* .text .text.*)
+  } > TAIL
 
   .ram_state : ALIGN(4) { KEEP(*(.ram_state)) } > RAM_STATE
 

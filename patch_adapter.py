@@ -59,14 +59,18 @@ def apply_adapter_dumper(orig_bin: bytes, blob_path: Path = AD_DUMPER_BLOB) -> b
         raise ValueError("Adapter v1.02 signature mismatch: " + ", ".join(failed))
 
     buf = bytearray(orig_bin)
+    target_size = blob["image_size"]
+    if target_size > len(buf):
+        buf[len(orig_bin) - 4 : len(orig_bin)] = b"\xFF" * 4
+        buf.extend(b"\xFF" * (target_size - len(buf)))
     _write_chunks(buf, blob["chunks"])
     return fix_checksums(bytes(buf))
 
 
 def apply_adapter_v2(orig_bin: bytes, blob_path: Path = AD_V2_BLOB) -> bytes:
     blob = load_ad_dumper_blob(blob_path, build_hint="csrc/build_ad_v2.py", expected_format=2)
-    if len(orig_bin) != blob["image_size"]:
-        raise ValueError(f"Unexpected adapter image size: {len(orig_bin)} != {blob['image_size']}")
+    if len(orig_bin) != 176640:
+        raise ValueError(f"Unexpected stock adapter image size: {len(orig_bin)} != 176640")
     checks = [
         ("Active mode == 2 (0x2B0B4)", orig_bin[0x2B0B4] == 0x02),
         ("Mode check (0x02632)",       orig_bin[0x02632:0x0263A] == bytes.fromhex("83c7418405476399")),
@@ -85,6 +89,10 @@ def apply_adapter_v2(orig_bin: bytes, blob_path: Path = AD_V2_BLOB) -> bytes:
         raise ValueError("Adapter v1.02 v2-signature mismatch: " + ", ".join(failed))
 
     buf = bytearray(orig_bin)
+    target_size = blob["image_size"]
+    if target_size > len(buf):
+        buf[len(orig_bin) - 4 : len(orig_bin)] = b"\xFF" * 4
+        buf.extend(b"\xFF" * (target_size - len(buf)))
     _write_chunks(buf, blob["chunks"])
     return fix_checksums(bytes(buf))
 
@@ -139,14 +147,19 @@ def main() -> None:
             f"CS1 {pcs1_s:08X}!={pcs1_c:08X}, CS2 {pcs2_s:08X}!={pcs2_c:08X}"
         )
 
+    out_hdr = bytearray(hdr)
+    if len(patched) != len(orig_bin):
+        struct.pack_into("<I", out_hdr, 8, len(patched))
+    out_hdr = bytes(out_hdr)
+
     out_dat = dat_path.with_name(f"{dat_path.stem}{suffix}.dat")
     out_bin = dat_path.with_name(f"{dat_path.stem}{suffix}.bin")
-    enc = encrypt_dat(hdr, patched, seed)
+    enc = encrypt_dat(out_hdr, patched, seed)
     out_dat.write_bytes(enc)
     out_bin.write_bytes(patched)
     try:
         rt_hdr, rt_bin = decrypt_dat(out_dat, seed)
-        if rt_hdr != hdr or rt_bin != patched:
+        if rt_hdr != out_hdr or rt_bin != patched:
             raise RuntimeError("Adapter round-trip mismatch")
         _, r1s, r1c, r2s, r2c = calc_checksums(rt_bin)
         if r1s != r1c or r2s != r2c:

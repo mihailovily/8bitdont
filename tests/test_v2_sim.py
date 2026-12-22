@@ -842,6 +842,13 @@ def run_all():
     env.sim.w8(G_V2 + OFF_HOTKEY_TICKS, 0)
     env.sim.w8(G_V2 + OFF_ACTIVE_PROFILE, 0)
     env.sim.write_bytes(G_V2 + OFF_CFG + 8, bytes([100, 100, 100, 100]))
+    env.sim.w8(0x200097BF, 2)
+    env.rumble_calls.clear()
+    env.tmos_tasks.clear()
+    for _ in range(125):
+        env.call_input(0x0C01 | 0x1000, mock_rumble=True)
+    assert env.sim.r8(G_V2 + OFF_HOTKEY_TICKS) == 0 and not env.rumble_calls and not env.tmos_tasks
+    env.sim.w8(0x200097BF, 1)
     print("[PASS] Hotkey LB+RB+Menu+B -> saves PersistV2, gain-scaled rumble, waits release, tmos_action=2")
 
     # 10. USB 0xAE bounds + 0xA3 factory reset + 0xA4 reboot (tmos_action=2)

@@ -8,10 +8,10 @@ This document tracks **remaining open items**, Stage 5 hardware checks, and inte
 
 ## 1. Remaining Open Items — Stage 5 (2.4G Adapter)
 
-1. **`[Stage 5: adapter]` Adapter `BOOT` entry & stock recovery (Gate A):** confirm the adapter's BOOT PID (`2DC8:2065` or another PID) and repeatable stock recovery of `Ultimate_3C_Plus_Adapter_r79_V1.02.dat`.
+1. **`[Stage 5: adapter]` Adapter stock recovery (Gate A):** BOOT PID is confirmed as **`2DC8:2068` (`8BitDo 81HLR Boot`)**, `cmd 0x50` enters BOOT directly from `2DC8:207D`, and `core/flasher.py` now enforces `DAT_TO_BOOT_PID` (`0x2066 -> 0x2065`, `0x2069 -> 0x2068`). Remaining: prove repeatable stock recovery of `Ultimate_3C_Plus_Adapter_r79_V1.02.dat`.
 2. **`[Stage 5: adapter]` Adapter dumps & real Flash/DataFlash limits (Gate B):** flash `ad_dumper` (`176 640 B`), dump `bootloader_ad_stock.bin` and `dataflash_ad_stock.bin`, verify aligned `stock_df_read` (`0x000107A4`) on real silicon, and check the real bootloader Flash ceiling (expected `0x70000`, which would relieve `DEAD_BLE1/2` tightness).
 3. **`[Stage 5: adapter]` Atomic A/B storage for `AdConfigV1` (`csrc/adapter_v2.c`, `ad_cfg_save`):** currently erases/writes adapter page 0 directly; migrate to alternating A/B pages after analyzing the real adapter DataFlash dump.
-4. **`[Stage 5: adapter]` Live `Adapter v2` bring-up (`045E:0B22`):** verify `XInput ↔ 045E:0B22` switching, `0xA4` reboot (TMOS event `4`, `80` ticks), Windows MS OS string (`0xEE`) STALL behavior, independent `P1–P4`, and 4-channel rumble delivery over 2.4G (optional future addition: on-gamepad mode-switch hotkey).
+4. **`[Stage 5: adapter]` Live `Adapter v2` bring-up (`045E:0B22`):** verify `XInput ↔ 045E:0B22` switching, live `0xA4` reboot timing (`event 4` @ `0x105E2` is statically confirmed as a full soft reboot to `SYS_ResetExecute` @ `0x20000830`), Windows MS OS string (`0xEE`) STALL behavior, independent `P1–P4`, and 4-channel rumble delivery over 2.4G (optional future addition: on-gamepad mode-switch hotkey).
 
 ## 2. Minor / Deferred Test Note
 

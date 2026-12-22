@@ -7,6 +7,7 @@ sys.path.insert(0, str(ROOT))
 
 from core.flasher import (
     BOOT_PIDS,
+    DAT_TO_BOOT_PID,
     MAGIC,
     OP_CRC,
     OP_ERASE,
@@ -106,7 +107,8 @@ def run_tests():
     except ValueError:
         pass
     assert crc16_modbus(b"123456789") == 0x4B37
-    assert BOOT_PIDS == (0x2065,)
+    assert BOOT_PIDS == (0x2065, 0x2068)
+    assert DAT_TO_BOOT_PID == {0x2066: 0x2065, 0x2069: 0x2068}
 
     if1_desc = bytes.fromhex(
         "06 a0 ff 09 01 a1 01 85 02 09 02 a1 00 09 03 15 00 25 ff 75 08 95 3f 81 02 85 81 09 05 91 02 c0 c0"
@@ -460,6 +462,13 @@ def run_tests():
             raise AssertionError("Expected rejection of unrelated non-empty serial bootloader")
         except RuntimeError:
             pass
+
+        boot_ad = {"role": "boot", "vendor_id": 0x2DC8, "product_id": 0x2068, "path": b"dev/boot-ad", "serial_number": "AD-BOOT"}
+        flasher_mod.enumerate_devices = lambda: [boot_ser_match, boot_ad]
+        assert wait_for_bootloader(timeout_s=0.0, boot_pids=(0x2065,)) is boot_ser_match
+        assert wait_for_bootloader(timeout_s=0.0, boot_pids=(0x2068,)) is boot_ad
+        flasher_mod.enumerate_devices = lambda: [boot_ser_match]
+        assert wait_for_bootloader(timeout_s=0.0, boot_pids=(0x2068,)) is None
     finally:
         flasher_mod.enumerate_devices = old_enum
         flasher_mod.time.sleep = old_sleep

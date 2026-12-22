@@ -6,7 +6,6 @@ from pathlib import Path
 
 import build as bmod
 from build import find_gcc, parse_elf
-from build_ad_dumper import va_to_file_off_ad
 
 ROOT = Path(__file__).resolve().parent.parent
 CSRC = Path(__file__).resolve().parent
@@ -19,9 +18,8 @@ AD_V2_SECTIONS = {
     ".hook_val":    8,
     ".hook_ep2":    20,
     ".hook_in":     10,
-    ".ble1_rodata": None,
-    ".ble1_text":   None,
-    ".ble2_text":   None,
+    ".tail_rodata": None,
+    ".tail_text":   None,
     ".ram_state":   None,
 }
 
@@ -29,7 +27,11 @@ AD_V2_SECTIONS = {
 def va_to_file_off_ad_v2(va: int) -> int:
     if 0x20007D74 <= va < 0x200083C0:
         return 0x2ABAC + (va - 0x20007D74)
-    return va_to_file_off_ad(va)
+    if 0x20000000 <= va < 0x20007D74:
+        return 4 + (va - 0x20000000)
+    if 0x00006000 <= va < 0x00036000:
+        return va - 0x00006000
+    raise ValueError(f"Unmapped adapter v2 VA: 0x{va:08X}")
 
 
 def parse_elf_ad_v2(elf_bytes: bytes):
@@ -42,7 +44,7 @@ def parse_elf_ad_v2(elf_bytes: bytes):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Compile Adapter v2 (Switchable XInput / USB HID 0B22 + 0xAE)")
+    parser = argparse.ArgumentParser(description="Compile Adapter v2 (48-sector Switchable XInput / USB HID 0B22 + 0xAE)")
     parser.add_argument("--gcc", help="Path to riscv-none-elf-gcc")
     args = parser.parse_args()
 
@@ -99,19 +101,15 @@ def main():
             "data": data.hex(),
         })
 
-    ble1_end = max(va + len(data) for n, (va, data) in sections.items() if n.startswith(".ble1_"))
-    ble1_used = ble1_end - 0x0000FB84
-    ble2_used = len(sections[".ble2_text"][1])
+    tail_end = max(va + len(data) for n, (va, data) in sections.items() if n.startswith(".tail_"))
+    tail_used = tail_end - 0x00031200
     ram_used = len(sections[".ram_state"][1])
-    if ble1_used > 2590:
-        raise RuntimeError(f"DEAD_BLE1 overflow: {ble1_used} > 2590")
-    if ble2_used > 566:
-        raise RuntimeError(f"DEAD_BLE2 overflow: {ble2_used} > 566")
+    if tail_used > 19964:
+        raise RuntimeError(f"Adapter TAIL overflow: {tail_used} > 19964")
     if ram_used > 16:
         raise RuntimeError(f"RAM_STATE overflow: {ram_used} > 16")
 
-    print(f"  dead_ble1: {ble1_used}/2590 B (0x0000FB84..0x{ble1_end:08X})")
-    print(f"  dead_ble2: {ble2_used}/566 B @ 0x000108A4")
+    print(f"  tail:      {tail_used}/19964 B (0x00031200..0x{tail_end:08X})")
     print(f"  ram_state: {ram_used}/16 B @ 0x20008140")
     if res.stdout.strip():
         print(res.stdout.strip())
@@ -119,7 +117,7 @@ def main():
     out = {
         "format": 2,
         "target": "3c_plus_ad_r79_v1.02",
-        "image_size": 176640,
+        "image_size": 0x30000,
         "toolchain": ver_line,
         "symbols": {
             k: f"0x{symbols[k]:08X}"

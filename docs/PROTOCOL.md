@@ -11,7 +11,8 @@ Reverse-engineered documentation for the bootloader HID flashing protocol, USB v
 
 | VID:PID       | Mode                 | Interfaces / HID                                                                 | Report size |
 | ------------- | -------------------- | -------------------------------------------------------------------------------- | ----------- |
-| `2DC8:2065` | BOOT (bootloader)    | Vendor HID, `Usage Page 0xFFA0` (fallback `0x0000`)                          | 64 B        |
+| `2DC8:2065` | Gamepad BOOT (bootloader) | Vendor HID, `Usage Page 0xFFA0` (fallback `0x0000`)                          | 64 B        |
+| `2DC8:2068` | Adapter BOOT (bootloader) | Vendor HID (`8BitDo 81HLR Boot`), `Usage Page 0xFFA0` (fallback `0x0000`)    | 64 B        |
 | `2DC8:2066` | Gamepad working mode | `if0` XInput + `if1` Vendor HID (`0xFFA0`), `IN = 0x02` / `OUT = 0x81` | 64 B        |
 | `2DC8:2069` | 2.4G adapter (XInput) | `if0` XInput (`EP 0x81`/`0x02`, 32 B) + `if1` Vendor HID (`0xFFA0`, `IN = 0x02` / `OUT = 0x81`) | 64 B (if1) |
 | `045E:0B22` | Adapter v2 Mode 1 (USB HID) | `if0` HID Elite 2 (233 B Report Map, `EP 0x81`/`0x02`, 32 B) + `if1` Vendor HID (`0xFFA0`, `IN = 0x02` / `OUT = 0x81`) | 64 B (if1) |
@@ -78,6 +79,7 @@ Dumped from physical hardware (`bootloader_stock.bin`, `24 576 B`, SHA-256 `ed41
 The Python client deliberately adds checks that are not supplied by the image header:
 
 - erase ranges must stay within the half-open interval `[0x6000, 0x70000)`;
+- `DAT_TO_BOOT_PID` binds `.dat` PIDs to their matching BOOT PID (`0x2066 -> 0x2065`, `0x2069 -> 0x2068`), preventing gamepad firmware from being flashed to the adapter or vice versa;
 - `--backup-dir` copies the input `.dat` **before** `--auto-boot` reboots the device into BOOT mode;
 - section bases must be 4096-byte aligned and payload lengths must match the actual data;
 - sections whose erase sectors overlap are rejected before any HID write;
@@ -252,10 +254,11 @@ Send a 64 B Output Report on `if1` with Report ID `0x81`, `buf[0] = 0x00`, `buf[
 - **Memory map:** `.highcode` `0x00004..0x07D78 -> 0x20000000..0x20007D74`, `.data` `0x2ABAC..0x2B1F8 -> 0x20007D74..0x200083C0`, `.bss` `..0x2000D9D8`, `GP = 0x20008A38`, `_start = 0x0000DD78`, `main = 0x200025DA`.
 - **Active radio mode:** `[0x2000827C] == 2` (proprietary 2.4G PHY; the `== 1` BLE `GAPRole`/`GGS` branch is dead SDK template code).
 - **USB modes:**
+  - `2DC8:2068` (`8BitDo 81HLR Boot`, hardware-verified): adapter BOOT mode (`Usage Page 0xFFA0`). Distinct from the gamepad bootloader (`2DC8:2065`), acting as a hardware safeguard against cross-flashing.
   - `2DC8:2069` (active, `0x0002FC0C`, 80 B): `if0` XInput (`EP 0x81` IN 32 B / 1 ms = 1000 Hz, `EP 0x02` OUT 32 B / 2 ms) + `if1` Vendor HID (`Usage Page 0xFFA0`, `IN = 0x02`, `OUT = 0x81`, 64 B).
-  - `2DC8:207D` (idle, `0x0002FC8C`, 41 B): single Vendor HID (`0xFFA0`, `EP 0x83`/`0x03`, 64 B).
+  - `2DC8:207D` (idle, `0x0002FC8C`, 41 B): single Vendor HID (`0xFFA0`, `EP 0x83`/`0x03`, 64 B). Runs on a **separate EP0 handler (`0x20003142`)**, keeping the dongle always accessible in `207D` when the gamepad is powered off while `HOOK_EP0` (`0x20002AE2`) is enabled only in active mode; `cmd 0x50` (BOOT entry into `2DC8:2068`) is hardware-verified directly from `207D`.
 - **RF ↔ USB bridge:**
-  - **Game input (RF type `0x21`, 14 B):** `u32 btns` (same bit layout as gamepad, including raw paddles `21/25/26/30`), `u16 LX/LY`, `u16 RX/RY`, `u8 LT/RT` → converted to 20 B XInput in `0x20003CDA`.
+  - **Game input (RF type `0x21`, 14 B):** `u32 btns` (same bit layout as gamepad, including raw paddles `21/25/26/30`), unsigned 16-bit `LX/LY`, `RX/RY` (Y-down, center `0x8000`; `0x20003CAA` converts them to signed `int16_t` for XInput and inverts Y when `a1 == 1`), `u8 LT/RT` → converted to 20 B XInput in `0x20003CDA`.
   - **Rumble (RF ch `2`):** stock 8 B XInput OUT (`00 08 ...`) forwarded to gamepad (`0x00014DDA -> 0x0001516C`, 2-channel grips). MultiV2 installs `HOOK_RF_RMB` at `0x00014D6C` (`v2_rf_rumble_hook`): packets starting with `0x03` invoke `ble_rumble_handler(buf + 1, len - 1, 3)` for 4-channel rumble; `00 08` with `len >= 5` honors `RUMBLE_OFF` (`stock_stop_rumble()` + exit `0x00014DCE`) and scales `buf[3]`/`buf[4]` by `rumble_gain[0..1]` before falling through to stock XInput (`0x00014D76`); empty/other frames exit via `0x00014DCE`.
   - **Smart paddles (`HOOK_PAD`):** MultiV2 hooks `0x200036FC` → `v2_paddle_remap` (`RAM_HELPER`, reading `pad_src`/`pad_slot` from SRAM `.input_rodata`), clearing a raw paddle bit (`30/25/21/26` for `R4/PR/L4/PL`) when its hardware remap slot (`0x2000DC1C..0x2000DC28`) is non-zero so `rf14` carries either the remapped button or the raw `P1–P4` bit, never both.
   - **USB `if1` local vs 2.4G tunnel (`0x20003BF0`):**
@@ -282,14 +285,14 @@ Local vendor commands (`route = 0x00`, `ad_usb_cmd` in `DEAD_BLE2`):
 - `0xA1`: returns 8-byte `AdConfigV1` (recomputes CRC in stack reply buffer).
 - `0xA2`: validates & persists `AdConfigV1` (`0=OK`, `1=bad config`, `2=DataFlash error`).
 - `0xA3`: resets `AdConfigV1` to defaults (`usb_mode=0, flags=0`) and persists (`0=OK`, `2=DataFlash error`).
-- `0xA4`: replies `0x00`, then schedules `stock_tmos_start_task(*RAM_USB_TASK, 4, 80)` (matching stock adapter event `4`).
+- `0xA4`: replies `0x00`, then schedules `stock_tmos_start_task(*RAM_USB_TASK, 4, 80)`. Stock `event 4` (`0x105E2`) is statically confirmed as a **full soft reboot**: disables USB, clears EP flags, waits 10 ms, and jumps to `SYS_ResetExecute` (`0x20000830`), so `cmd 0xA4` fully reboots the adapter and runs `ad_boot_init()`.
 - `0xAE`: same `{u32 addr, u8 len <= 55, u8 kind}` reader as MultiV2 (clamps `n > 55 -> 55`).
 
 In **Mode 1 (`045E:0B22`, `bcdDevice=0x0513`)**:
 
 - **USB config descriptor (`73 B`):** `if0` HID gamepad (`233 B` Report Map with `0x0F:0x97` `75 04 95 01` fix, EP `0x81` IN 32 B / 1 ms, EP `0x02` OUT 32 B / 2 ms) + `if1` vendor HID (`0xFFA0`, stock `33 B` Report Map at `0x0002FC5C`, EP `0x83` IN / `0x03` OUT 64 B / 1 ms).
 - **Strings / EP0:** index `1` `"Microsoft"` (`20 B`), index `2` `"Xbox Wireless Controller"` (`50 B`); MS OS string (`0xEE`) and `wIndex` high byte `!= 0` are STALLed; LangID (`0`) falls through to stock EP0.
-- **Data path:** `ad_validate_ep1` accepts `pkt[0] == 1` in Mode 1 (`pkt[0] == 0 && pkt[1] == 20` in Mode 0); `ad_build_0b22_report` converts `rf14` to a `20 B` Report ID `0x01` Elite 2 input packet (trigger locks + 10-bit triggers + `hat_lut` + `SHARE_STAR` or `View+Menu` Share + `P1–P4` byte); `ad_ep2_rumble_hook` forwards `a3 == 3` packets of **`7..9 B`** (`len >= 7`, clamped `<= 9 B`, `[0x03, ...]`) to RF channel `2` (`stock_rf_enqueue @ 0x20000D44`), pairing with MultiV2 `HOOK_RF_RMB`.
+- **Data path:** `ad_validate_ep1` accepts `pkt[0] == 1` in Mode 1 (`pkt[0] == 0 && pkt[1] == 20` in Mode 0); `ad_build_0b22_report` converts `rf14` to a `20 B` Report ID `0x01` Elite 2 input packet (direct `ad_copy` of the unsigned 16-bit Y-down `0x8000`-centered axes is confirmed correct by `0x20003CAA`, plus trigger locks + 10-bit triggers + `hat_lut` + `SHARE_STAR` or `View+Menu` Share + `P1–P4` byte); `ad_ep2_rumble_hook` forwards `a3 == 3` packets of **`7..9 B`** (`len >= 7`, clamped `<= 9 B`, `[0x03, ...]`) to RF channel `2` (`stock_rf_enqueue @ 0x20000D44`), pairing with MultiV2 `HOOK_RF_RMB`.
 
 ```mermaid
 flowchart LR
@@ -304,4 +307,6 @@ flowchart LR
 
 **Verified on gamepad hardware over 2.4G tunnel:** unaligned `0xAE` DataFlash tail read (`0x7FFD`, `3 B` → `ffffff`) and `0xA4` soft reset (`80` ticks / `50 ms` → `2.4G reboot OK`).
 
-**Still unverified on hardware (Stage 5 — 2.4G adapter):** adapter BOOT PID/recovery procedure, `stock_df_read` (`0x000107A4`) alignment on adapter silicon, RF round-trip latency/timeout budget for full `0xAE` dumps over 2.4G, real RF delivery/timing of `9 B` `[0x03, ...]` frames (`stock_rf_enqueue @ 0x20000D44` is statically confirmed to allow `64 B` payload: `71 B` stride − `7 B` header), Adapter v2 `0xA4` TMOS delay (`80` ticks), and real-host `045E:0B22` enumeration / MS OS string STALL behavior.
+**Verified on adapter hardware & static RE:** adapter BOOT PID is **`2DC8:2068`** (`8BitDo 81HLR Boot`), `cmd 0x50` enters BOOT directly from `2DC8:207D` (separate EP0 handler `0x20003142`; `HOOK_EP0 @ 0x20002AE2` runs only in active mode), `event 4` (`0x105E2`) is a full soft reboot to `SYS_ResetExecute` (`0x20000830`), and `rf14` axes are unsigned 16-bit Y-down (`0x8000` center, converted to signed `int16_t` by `0x20003CAA`).
+
+**Still unverified on hardware (Stage 5 — 2.4G adapter):** repeatable stock recovery of `Ultimate_3C_Plus_Adapter_r79_V1.02.dat`, `stock_df_read` (`0x000107A4`) alignment on adapter silicon, RF round-trip latency/timeout budget for full `0xAE` dumps over 2.4G, real RF delivery/timing of `9 B` `[0x03, ...]` frames (`stock_rf_enqueue @ 0x20000D44` is statically confirmed to allow `64 B` payload: `71 B` stride − `7 B` header), live Adapter v2 `0xA4` reboot timing (`80` ticks), and real-host `045E:0B22` enumeration / MS OS string STALL behavior.

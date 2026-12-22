@@ -470,6 +470,9 @@ uint32_t v2_on_tmos_2000(uint32_t events) {
 
 __attribute__((section(".tail_text"), noinline))
 static void v2_hotkey_tick(uint32_t btns) {
+    if (*RAM_BOOT_MODE != 1u) {
+        return;
+    }
     V2State *st = &g_v2;
     uint8_t ht = st->hotkey_ticks;
     if (ht == 0xFEu) {
