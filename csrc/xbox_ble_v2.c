@@ -15,6 +15,7 @@ extern uint8_t stock_df_erase(uint32_t off, uint32_t len, uint32_t flag);
 extern uint8_t stock_df_write(uint32_t off, const void *buf, uint32_t len, uint32_t flag);
 extern void stock_send_vendor_rsp(uint32_t cmd, const void *data, uint32_t len);
 extern void stock_rumble_curve(uint32_t strength, uint32_t ch);
+extern void stock_pwm_set(uint32_t ch, uint32_t duty);
 extern void stock_stop_rumble(void);
 extern void stock_set_rumble_4ch(
     uint32_t left, uint32_t right, uint32_t lt, uint32_t rt,
@@ -39,6 +40,11 @@ typedef uint16_t (*crc16_fn_t)(const void *, uint32_t);
 #define RAM_RMAP_PTR    ((volatile uint32_t *)0x20009584u)
 #define RAM_RMAP_LEN    ((volatile uint16_t *)0x200097B0u)
 #define RAM_REMAP_BASE  ((volatile uint32_t *)0x2000DC1Cu)
+
+static inline uint32_t is_usb_conn(void) {
+    return (*(const volatile uint32_t *)0x20009B28u == 3u) ||
+           (*(const volatile uint32_t *)0x20009B1Cu == 3u);
+}
 
 #define HK_LEN_DEDUP1   ((volatile uint16_t *)0x200024AAu)
 #define HK_LEN_DEDUP2   ((volatile uint16_t *)0x200024CAu)
@@ -449,7 +455,7 @@ void v2_hidemu_name_hook(uint32_t param, uint32_t len, const void *val) {
 
     if (g_v2.persist.cfg.led_mode == LED_OFF) {
         stock_led_gpio(7u, 0u);
-    } else if (*RAM_BOOT_MODE == 1u && g_v2.persist.cfg.led_mode == LED_PROFILE_BLINK) {
+    } else if (*RAM_BOOT_MODE == 1u && !is_usb_conn() && g_v2.persist.cfg.led_mode == LED_PROFILE_BLINK) {
         uint32_t cnt = (uint32_t)g_v2.active_profile + 1u;
         stock_led_blink(1u, cnt, 50u, 320u);
         if (g_v2.tmos_action != 2u) {
@@ -465,15 +471,19 @@ uint32_t v2_on_tmos_2000(uint32_t events) {
     g_v2.tmos_action = 0u;
     if (act == 2u) {
         stock_soft_reset();
-    } else if (act == 1u && !g_v2.ble_connected && g_v2.persist.cfg.led_mode == LED_PROFILE_BLINK) {
-        stock_led_preset(1u, stock_is_pairing() ? 16u : 4u);
+    } else if (act == 1u && g_v2.persist.cfg.led_mode == LED_PROFILE_BLINK) {
+        if (is_usb_conn()) {
+            stock_led_preset(1u, 1u);
+        } else if (!g_v2.ble_connected && *RAM_BOOT_MODE == 1u) {
+            stock_led_preset(1u, stock_is_pairing() ? 16u : 4u);
+        }
     }
     return events ^ 0x2000u;
 }
 
 __attribute__((section(".tail_text"), noinline))
 static void v2_hotkey_tick(uint32_t btns) {
-    if (*RAM_BOOT_MODE != 1u) {
+    if (*RAM_BOOT_MODE != 1u || is_usb_conn()) {
         return;
     }
     V2State *st = &g_v2;
@@ -624,10 +634,35 @@ void v2_rumble_curve_hook(uint32_t strength, uint32_t ch) {
                 strength = 0u;
             } else if (rm == RUMBLE_TRIG_PROPORTIONAL) {
                 strength = (strength * trig + 127u) / 255u;
+                if (strength > 0u && *(const volatile uint8_t *)(0x20009B38u + ch) == 0u) {
+                    volatile uint8_t *cnt = (volatile uint8_t *)(0x20009B34u + ch);
+                    volatile uint8_t *cache = (volatile uint8_t *)(0x200097D4u + ch);
+                    uint8_t k = (uint8_t)(*cnt + 1u);
+                    *cnt = k;
+                    if (k > 5u) {
+                        *(volatile uint8_t *)(0x20009B38u + ch) = 1u;
+                    }
+                    *(volatile uint8_t *)(0x20009B30u + ch) = 0u;
+                    uint8_t pwm = (uint8_t)(45u + (strength * 35u) / 100u);
+                    if (*cache != pwm) {
+                        *cache = pwm;
+                        stock_pwm_set(ch, pwm);
+                    }
+                    return;
+                }
             }
         }
     }
     stock_rumble_curve(strength, ch);
+}
+
+__attribute__((section(".tail_text"), used))
+void v2_cmd58_rumble_hook(
+    uint32_t left, uint32_t right, uint32_t lt, uint32_t rt,
+    uint32_t dur_ms, uint32_t delay_ms, uint32_t loop_count
+) {
+    g_v2.rumble_mirrored = 0u;
+    stock_set_rumble_4ch(left, right, lt, rt, dur_ms, delay_ms, loop_count);
 }
 
 __attribute__((section(".tail_text"), used))
@@ -701,8 +736,12 @@ void usb_custom_cmd(const uint8_t *buf) {
             sync_paddles_to_ram();
             if (g_v2.persist.cfg.led_mode == LED_OFF) {
                 stock_led_gpio(7u, 0u);
-            } else if (prev_led == LED_OFF && *RAM_BOOT_MODE == 1u) {
-                stock_led_preset(1u, g_v2.ble_connected ? 1u : (stock_is_pairing() ? 16u : 4u));
+            } else if (prev_led == LED_OFF) {
+                if (is_usb_conn()) {
+                    stock_led_preset(1u, 1u);
+                } else if (*RAM_BOOT_MODE == 1u) {
+                    stock_led_preset(1u, g_v2.ble_connected ? 1u : (stock_is_pairing() ? 16u : 4u));
+                }
             }
             if (g_v2.persist.cfg.rumble_mode == RUMBLE_OFF ||
                 (g_v2.persist.cfg.rumble_gain[0] | g_v2.persist.cfg.rumble_gain[1] |
@@ -725,8 +764,12 @@ void usb_custom_cmd(const uint8_t *buf) {
             rsp[0] = 2u;
         } else {
             sync_paddles_to_ram();
-            if (prev_led == LED_OFF && *RAM_BOOT_MODE == 1u) {
-                stock_led_preset(1u, g_v2.ble_connected ? 1u : (stock_is_pairing() ? 16u : 4u));
+            if (prev_led == LED_OFF) {
+                if (is_usb_conn()) {
+                    stock_led_preset(1u, 1u);
+                } else if (*RAM_BOOT_MODE == 1u) {
+                    stock_led_preset(1u, g_v2.ble_connected ? 1u : (stock_is_pairing() ? 16u : 4u));
+                }
             }
             rsp[0] = 0u;
         }

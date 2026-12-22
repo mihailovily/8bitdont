@@ -416,6 +416,20 @@ def run_all():
     assert hit == 0x00013AE2 and rem == 0 and env.led_presets == [(1, 16)]
     env.is_pairing = 0
 
+    # BT switch + wired USB active (RAM_BOOT_MODE=1, [0x20009B28]=3): TMOS 0x2000 restores solid white preset 1
+    env.sim.w8(0x200097BF, 1)
+    env.sim.w32(0x20009B28, 3)
+    env.sim.w8(G_V2 + OFF_TMOS_ACTION, 1)
+    env.led_presets.clear()
+    hit, rem = env.fire_tmos(0x2000)
+    assert hit == 0x00013AE2 and rem == 0 and env.led_presets == [(1, 1)]
+    # HidEmu name hook must not start BT blink when USB is active
+    env.led_blinks.clear()
+    env.tmos_tasks.clear()
+    env._run(0x00012A72, args=(0, 19, 0x0003783C), stop_va=0x00012A76, allowed_writes=[(SP_INIT - 0x600, SP_INIT), (G_V2, G_V2_END)])
+    assert not env.led_blinks and not env.tmos_tasks and env.sim.r8(G_V2 + OFF_TMOS_ACTION) == 0
+    env.sim.w32(0x20009B28, 0)
+
     # When connected before timeout, HOOK_BLE_CONN clears tmos_action & disc_streak, sets ble_connected
     env.led_presets.clear()
     env.sim.w8(G_V2 + OFF_TMOS_ACTION, 1)
@@ -816,25 +830,42 @@ def run_all():
     assert env.sim.r8(G_V2 + OFF_RUMBLE_MIRRORED) == 0
     assert step_rumble_tick(intercept_curve=True)[1] == (0, 0, 50, 0)
 
-    # mode 4 (TRIG_PROPORTIONAL): L=100, R=0 -> ~50% at RT=128 (with DZ=0), 100% at RT=255 or stopper, 0% at RT<=DZ
+    # mode 4 (TRIG_PROPORTIONAL): soft scaled kick (45..80% over 6 ticks) + steady strength
     reset_rumble_hw()
     cfg_m4 = env.pack_cfg(profile=1, flags=0x05, rumble_mode=4, led_mode=2, gain=(100, 100, 100, 100), dz=(0, 0, 0, 0))
     assert env.send_usb(0xA2, cfg_m4) == [(0xA2, b"\x00")]
     run_ble_rumble_cb(bytes([0x02, 0, 0, 100, 0, 10, 0, 0]), report_id=3)
+    # Soft kick phase at RT=128 (strength=50 -> kick 62%, NOT 80%) and transition to steady on tick 6
     env.sim.w8(0x20009AF5, 128)
+    m4_ticks = [step_rumble_tick()[0] for _ in range(7)]
+    assert m4_ticks[0][3] == 62, f"Expected soft kick 62% at RT=128, got {m4_ticks[0]}"
+    assert m4_ticks[6][3] == 40, f"Expected steady 40% after kick at RT=128, got {m4_ticks[6]}"
+    # Verify steady curve args once kick is complete (0x20009B38[3] == 1)
     assert step_rumble_tick(intercept_curve=True)[1] == (100, 0, 0, 50)
     env.sim.w8(0x20009AF5, 255)
     assert step_rumble_tick(intercept_curve=True)[1] == (100, 0, 0, 100)
     env.sim.w8(0x20009AF5, 0)
     env.sim.w32(0x20009B04, 0x8000)
     assert step_rumble_tick(intercept_curve=True)[1] == (100, 0, 0, 100)
+    # Fresh kick at RT=255 gives full 80% stock kick
+    reset_rumble_hw()
+    run_ble_rumble_cb(bytes([0x02, 0, 0, 100, 0, 10, 0, 0]), report_id=3)
+    env.sim.w8(0x20009AF5, 255)
+    assert step_rumble_tick()[0][3] == 80
     cfg_m4_dz = env.pack_cfg(profile=1, flags=0x05, rumble_mode=4, led_mode=2, gain=(100, 100, 100, 100), dz=(0, 0, 0, 20))
     assert env.send_usb(0xA2, cfg_m4_dz) == [(0xA2, b"\x00")]
     env.sim.w32(0x20009B04, 0)
     env.sim.w8(0x20009AF5, 51)
     assert step_rumble_tick(intercept_curve=True)[1] == (100, 0, 0, 0)
 
-    # 0xA2 zero-gain stop + 0xA3 LED recovery in BT mode
+    # cmd 0x58 hook (0x00014674): clears rumble_mirrored before stock_set_rumble_4ch
+    env.sim.w8(G_V2 + OFF_RUMBLE_MIRRORED, 1)
+    env.rumble_calls.clear()
+    env._run(0x00014674, args=(10, 20, 30, 40, 10000, 0, 0), stop_va=0x00014678, extra_mocks={0x0001531C: env._mock_rumble_4ch})
+    assert env.sim.r8(G_V2 + OFF_RUMBLE_MIRRORED) == 0
+    assert env.rumble_calls == [(10, 20, 30, 40, 10000, 0, 0)]
+
+    # 0xA2 zero-gain stop + 0xA3 LED recovery in BT mode and with USB active (RAM_BOOT_MODE=1, [0x20009B28]=3)
     env.stop_rumble_calls = 0
     cfg_zgain = env.pack_cfg(profile=1, flags=0x05, rumble_mode=0, led_mode=2, gain=(0, 0, 0, 0))
     assert env.send_usb(0xA2, cfg_zgain) == [(0xA2, b"\x00")]
@@ -846,6 +877,12 @@ def run_all():
     assert env.led_presets == [(1, 1)]
     assert env.send_usb(0xA2, cfg_0b13) == [(0xA2, b"\x00")]
     env.sim.w8(G_V2 + OFF_BLE_CONNECTED, 0)
+    env.led_presets.clear()
+    env.sim.w32(0x20009B28, 3)
+    assert env.send_usb(0xA3) == [(0xA3, b"\x00")]
+    assert env.led_presets == [(1, 1)]
+    env.sim.w32(0x20009B28, 0)
+    assert env.send_usb(0xA2, cfg_0b13) == [(0xA2, b"\x00")]
     print("[PASS] Rumble 5-mode matrix (0/1/2/3/4) + DInput 0x05/XInput 00 08 + live 3->0 + 0xA2/0xA3")
 
     # 7b. HOOK_RF14 (0x200047AC): deadzone + INV_LY/INV_RY on rf14 (2.4G & USB), skipped when *s3 != 0
@@ -975,6 +1012,14 @@ def run_all():
         env.call_input(0x0C01 | 0x1000, mock_rumble=True)
     assert env.sim.r8(G_V2 + OFF_HOTKEY_TICKS) == 0 and not env.rumble_calls and not env.tmos_tasks
     env.sim.w8(0x200097BF, 1)
+    # BT switch + active USB ([0x20009B1C]=3) must also block profile hotkey
+    env.sim.w32(0x20009B1C, 3)
+    env.rumble_calls.clear()
+    env.tmos_tasks.clear()
+    for _ in range(125):
+        env.call_input(0x0C01 | 0x1000, mock_rumble=True)
+    assert env.sim.r8(G_V2 + OFF_HOTKEY_TICKS) == 0 and not env.rumble_calls and not env.tmos_tasks
+    env.sim.w32(0x20009B1C, 0)
     print("[PASS] Hotkey LB+RB+Menu+B -> saves PersistV2, gain-scaled rumble, waits release, tmos_action=2")
 
     # 10. USB 0xAE bounds + 0xA3 factory reset + 0xA4 reboot (tmos_action=2)

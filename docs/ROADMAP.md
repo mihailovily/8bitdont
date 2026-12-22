@@ -134,7 +134,7 @@ The stages below are ordered so all host-verifiable work finishes cleanly before
 
 *Status: **In progress** (56-sector expansion, `HOOK_MFG`, `HOOK_GATT`/`HOOK_RPTM`, `0x0F:0x97` fix, A/B `PersistV2`, isolated SNV bond pairs, white LED blink, hotkey rumble, `HOOK_RF14` deadzone/`INV_LY`/`INV_RY` for 2.4G & USB, and the 5-mode unified 4-ch rumble engine are **Done** on host/simulator; BLE Feature 48, macros, and live DInput battery remain **Proposed**).*
 
-`APP_FLASH_END` is now `0x70000` (106 sectors / 424 KB) and MultiV2 uses `6220/19920 B` (**31.22%**) in its 56-sector `TAIL` (`13 700 B` free).
+`APP_FLASH_END` is now `0x70000` (106 sectors / 424 KB) and MultiV2 uses `6538/19920 B` (**32.82%**) in its 56-sector `TAIL` (`13 382 B` free).
 
 ### Planned / completed features
 

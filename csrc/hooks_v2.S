@@ -88,6 +88,11 @@ hook_usb_entry:
     jal   ra, usb_custom_cmd
     j     stock_usb_epilogue
 
+.section .hook_cmd58, "ax", @progbits
+.globl hook_cmd58_entry
+hook_cmd58_entry:
+    jal   ra, v2_cmd58_rumble_hook
+
 .section .hook_rf_rumble, "ax", @progbits
 .globl hook_rf_rumble_entry
 hook_rf_rumble_entry:

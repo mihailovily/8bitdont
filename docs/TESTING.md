@@ -80,7 +80,7 @@ The current MultiV2 and Adapter v2 builds are expected to report:
 
 ```text
 MultiV2 (56 sectors, 0x38000 / 229376 B):
-  tail:       6220/19920 B (0x0003922C..0x0003AA78)
+  tail:       6538/19920 B (0x0003922C..0x0003ABB6)
   ram_state:  80/484 B @ 0x20003880
   input_slot: 8/10 B @ 0x200037FE
   ram_helper: 88/120 B @ 0x20003808
@@ -88,7 +88,8 @@ MultiV2 (56 sectors, 0x38000 / 229376 B):
               HOOK_DISC 4/8, HOOK_BLE_CONN 4/4, HOOK_BOND 4/4, HOOK_NAME 4/4,
               HOOK_GATT 4/4, HOOK_RPTM 4/4, HOOK_BOOT 6/6, HOOK_WIPE 4/4,
               HOOK_BOND_ERASE 6/6, HOOK_TMOS 4/8, HOOK_USB 10/18,
-              HOOK_RF_RMB 4/10, HOOK_RCURVE 4/4, HOOK_PAD 4/4, HOOK_RF14 8/8
+              HOOK_CMD58 4/4, HOOK_RF_RMB 4/10, HOOK_RCURVE 4/4,
+              HOOK_PAD 4/4, HOOK_RF14 8/8
 
 v1 / dumper / ad_dumper:
   v1 0b13:    rmap=236 B, tail=444/464 B, input=398/614 B

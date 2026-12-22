@@ -364,6 +364,7 @@ def _apply_v2_blob(orig_bin: bytes, cfg: dict):
         ("Hook wipe (0x0D692)", buf[0x0D692:0x0D696] == bytes.fromhex("ef10c05a")),
         ("Hook name (0x0CA72)", buf[0x0CA72:0x0CA76] == bytes.fromhex("ef703016")),
         ("Hook USB  (0x0E590)", buf[0x0E590:0x0E5A2] == bytes.fromhex("13077007e397e7fc0146814513057007f9a8")),
+        ("Hook cmd58 (0x0E674)", buf[0x0E674:0x0E678] == bytes.fromhex("ef00904a")),
         ("Hook RF rumble (0x0ED6C)", buf[0x0ED6C:0x0ED76] == bytes.fromhex("ade31831a147631ef704")),
         ("Hook pad remap (0x03700)", buf[0x03700:0x03704] == bytes.fromhex("1c413705")),
         ("Hook LED gpio (0x0A334)",  buf[0x0A334:0x0A338] == bytes.fromhex("93771500")),

@@ -157,9 +157,10 @@ The linker script is the source of truth: [`csrc/link_v2.ld`](../csrc/link_v2.ld
 | `HOOK_BOND_ERASE` | `0x00013956`, 6 B | 6/6 B (`v2_erase_inactive_snv`, active profile pair only) |
 | `HOOK_TMOS` | `0x00013C14`, 8 B | 4/8 B (`v2_tmos_hook`, `evt 0x2000` → `v2_on_tmos_2000`: preset `4/16` or `0x000139D8`) |
 | `HOOK_USB` | `0x00014590`, 18 B | 10/18 B |
+| `HOOK_CMD58` | `0x00014674`, 4 B | 4/4 B (`v2_cmd58_rumble_hook`: clears `rumble_mirrored` before `0x0001531C`) |
 | `HOOK_RF_RMB` | `0x00014D6C`, 10 B | 4/10 B (RF ch `2` `[0x03, ...]` & `00 08` → unified `ble_rumble_handler`) |
 | `HOOK_RCURVE` | `0x0001514E`, 4 B | 4/4 B (`j v2_rumble_curve_hook` → `0x00014FEC` stock kick + curve) |
-| `TAIL` | `0x0003922C`, 19920 B | **6220/19920 B (31.22%)** (`0x0003922C..0x0003AA78`) |
+| `TAIL` | `0x0003922C`, 19920 B | **6538/19920 B (32.82%)** (`0x0003922C..0x0003ABB6`) |
 | `HOOK_PAD` | `0x200036FC`, 4 B | 4/4 B (jumps to `v2_paddle_remap`) |
 | `INPUT_SLOT` | `0x200037FE..0x20003808`, 10 B | 8/10 B far trampoline |
 | `RAM_HELPER` | `0x20003808..0x20003880`, 120 B | **88/120 B (73.33%)** (`v2_paddle_remap`, SRAM self-contained) |
@@ -168,7 +169,7 @@ The linker script is the source of truth: [`csrc/link_v2.ld`](../csrc/link_v2.ld
 
 Both `hid_report_map_0b22` (`233 B`) and `hid_report_map_0b13` (`202 B`) now live directly in Flash `.tail_rodata` (no RAM Report Map buffer needed).
 
-`TAIL` now has **13 700 B free** inside 56 sectors (`0x38000`), and the real bootloader allows Code Flash up to `0x00070000` (106 sectors / 424 KB).
+`TAIL` now has **13 382 B free** inside 56 sectors (`0x38000`), and the real bootloader allows Code Flash up to `0x00070000` (106 sectors / 424 KB).
 
 ### Current Adapter v2 memory layout
 
@@ -235,6 +236,7 @@ These addresses are revision-specific signatures, not a portable CH585 API:
 | `0x20009AF4` / `0x20009AF5` | Raw analog LT / RT values (`u8`, `0..255`) read by `v2_rumble_curve_hook` |
 | `0x20009AF8` / `0x20009AFC` | Raw 16-bit right/left stick pairs |
 | `0x20009B04` | Button/trigger-stopper bitmask (`0x4000` LT, `0x8000` RT) read by `v2_rumble_curve_hook` |
+| `0x20009B1C` / `0x20009B28` | Active USB connection state (`== 3` checked by `0x2000518A` / `is_usb_conn()`) |
 | `0x2000DC1C..0x2000DC28` | Four `u32` hardware paddle-remap slots |
 | `0x2000DC2C` | BLE input-report output buffer |
 

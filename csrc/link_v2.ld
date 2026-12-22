@@ -16,6 +16,7 @@ MEMORY {
   HOOK_BOND_ERASE (rx)  : ORIGIN = 0x00013956, LENGTH = 6
   HOOK_TMOS       (rx)  : ORIGIN = 0x00013C14, LENGTH = 8
   HOOK_USB        (rx)  : ORIGIN = 0x00014590, LENGTH = 18
+  HOOK_CMD58      (rx)  : ORIGIN = 0x00014674, LENGTH = 4
   HOOK_RF_RMB     (rx)  : ORIGIN = 0x00014D6C, LENGTH = 10
   HOOK_RCURVE     (rx)  : ORIGIN = 0x0001514E, LENGTH = 4
   TAIL            (rx)  : ORIGIN = 0x0003922C, LENGTH = 19920
@@ -60,6 +61,7 @@ PROVIDE(stock_rumble_curve       = 0x00014FEC);
 PROVIDE(stock_stop_rumble        = 0x0001517E);
 PROVIDE(stock_set_rumble_4ch     = 0x0001531C);
 PROVIDE(stock_tmos_start_task    = 0x00015BAC);
+PROVIDE(stock_pwm_set            = 0x200051A8);
 PROVIDE(stock_ggs_set_param      = 0x0001A3D4);
 PROVIDE(stock_gaprole_set_param  = 0x000322D4);
 
@@ -79,6 +81,7 @@ SECTIONS {
   .hook_bond_erase : { KEEP(*(.hook_bond_erase)) } > HOOK_BOND_ERASE
   .hook_tmos       : { KEEP(*(.hook_tmos))       } > HOOK_TMOS
   .hook_usb        : { KEEP(*(.hook_usb))        } > HOOK_USB
+  .hook_cmd58      : { KEEP(*(.hook_cmd58))      } > HOOK_CMD58
   .hook_rf_rumble  : { KEEP(*(.hook_rf_rumble))  } > HOOK_RF_RMB
   .hook_rcurve     : { KEEP(*(.hook_rcurve))     } > HOOK_RCURVE
 
