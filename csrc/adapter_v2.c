@@ -106,6 +106,7 @@ typedef struct {
     volatile uint8_t desc_seq;
     uint16_t         desc_off;
     uint32_t         last_in_ms;
+    uint8_t          settle_pending;
 } GipState;
 
 _Static_assert(__builtin_offsetof(GipState, last_btns) == 0, "last_btns offset");
@@ -185,7 +186,7 @@ const uint8_t usb_cfg_gip[32] = {
     0x09, 0x02, 0x20, 0x00, 0x01, 0x01, 0x00, 0xA0, 0xFA,
     0x09, 0x04, 0x00, 0x00, 0x02, 0xFF, 0x47, 0xD0, 0x00,
     0x07, 0x05, 0x02, 0x03, 0x40, 0x00, 0x04,
-    0x07, 0x05, 0x81, 0x03, 0x40, 0x00, 0x01,
+    0x07, 0x05, 0x81, 0x03, 0x40, 0x00, 0x02,
 };
 
 __attribute__((section(".tail_rodata"), used))
@@ -380,6 +381,11 @@ void ad_on_set_config(void) {
         *RAM_EP2_READY = 3u;
         GIP->configured = 1u;
     } else {
+        if (g_ad.active_mode == AD_MODE_HID0B22 && *RAM_EP0_LEN != 0u) {
+            *RAM_EP1_READY = 3u;
+            *RAM_EP2_READY = 3u;
+            *RAM_EP3_READY = 3u;
+        }
         GIP->configured = 0u;
     }
     GIP->cfg_epoch++;
@@ -462,7 +468,7 @@ uint32_t ad_ep1_validate(uint32_t ep, const uint8_t *buf, uint32_t len) {
     (void)ep;
     uint8_t mode = g_ad.active_mode;
     if (mode == AD_MODE_GIP) {
-        return (len >= 4u && len <= 64u) ? 1u : 0u;
+        return (len >= 4u && len <= 64u && buf[0] != 0u) ? 1u : 0u;
     }
     if (len != 20u) return 0u;
     if (mode == AD_MODE_HID0B22) {
@@ -535,9 +541,10 @@ void ad_ep2_out(const uint8_t *buf, uint32_t len, uint32_t ep_flag) {
             GIP->sent_seq = (uint8_t)(GIP->rf_seq - 1u);
         } else if (len >= 5u && (buf[4] == 0x01u || buf[4] == 0x04u)) {
             static const uint8_t stop_rumble[9] = { 0x03u, 0x0Fu, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
-            GIP->state      = GIP_ST_SLEEP;
-            GIP->sent_seq   = GIP->rf_seq;
-            GIP->guide_sent = GIP->prev_guide;
+            GIP->state          = GIP_ST_SLEEP;
+            GIP->sent_seq       = GIP->rf_seq;
+            GIP->guide_sent     = GIP->prev_guide;
+            GIP->settle_pending = 0u;
             stock_rf_enqueue(stop_rumble, 9u, 1u, 2u);
         }
     } else if (cmd == 0x09u && len >= 11u && plen >= 7u && buf[4] == 0x00u) {
@@ -718,13 +725,14 @@ void ad_gip_tick(void) {
 
     if (*RAM_USB_MODE != 3u) {
         if (GIP->state != GIP_ST_OFF || GIP->configured) {
-            GIP->state       = GIP_ST_OFF;
-            GIP->configured  = 0u;
-            GIP->ack_head    = 0u;
-            GIP->ack_tail    = 0u;
-            GIP->sent_seq    = GIP->rf_seq;
-            GIP->guide_sent  = GIP->prev_guide;
-            GIP->desc_active = 0u;
+            GIP->state          = GIP_ST_OFF;
+            GIP->configured     = 0u;
+            GIP->ack_head       = 0u;
+            GIP->ack_tail       = 0u;
+            GIP->sent_seq       = GIP->rf_seq;
+            GIP->guide_sent     = GIP->prev_guide;
+            GIP->desc_active    = 0u;
+            GIP->settle_pending = 0u;
         }
         return;
     }
@@ -732,16 +740,17 @@ void ad_gip_tick(void) {
     if (GIP->seen_epoch != GIP->cfg_epoch) {
         uint8_t ep  = GIP->cfg_epoch;
         uint8_t cfg = GIP->configured;
-        GIP->ack_head    = 0u;
-        GIP->ack_tail    = 0u;
-        GIP->seq         = 0u;
-        GIP->sent_seq    = GIP->rf_seq;
-        GIP->guide_sent  = GIP->prev_guide;
-        GIP->desc_active = 0u;
-        GIP->state       = cfg ? GIP_ST_WAIT_HOST : GIP_ST_OFF;
-        GIP->last_ann_ms = now - 470u;
-        GIP->last_in_ms  = now - 3u;
-        GIP->seen_epoch  = ep;
+        GIP->ack_head       = 0u;
+        GIP->ack_tail       = 0u;
+        GIP->seq            = 0u;
+        GIP->sent_seq       = GIP->rf_seq;
+        GIP->guide_sent     = GIP->prev_guide;
+        GIP->desc_active    = 0u;
+        GIP->settle_pending = 0u;
+        GIP->state          = cfg ? GIP_ST_WAIT_HOST : GIP_ST_OFF;
+        GIP->last_ann_ms    = now - 470u;
+        GIP->last_in_ms     = now - 2u;
+        GIP->seen_epoch     = ep;
     }
 
     if (GIP->state == GIP_ST_OFF) return;
@@ -820,18 +829,23 @@ void ad_gip_tick(void) {
                 GIP->seq        = pkt[2];
                 GIP->guide_sent = g;
             }
-        } else if (GIP->sent_seq != GIP->rf_seq && (uint32_t)(now - GIP->last_in_ms) >= 3u) {
-            uint8_t s;
-            uint8_t snap[14];
-            do {
-                s = GIP->rf_seq;
-                ad_copy(snap, GIP->rf14, 14u);
-            } while (s != GIP->rf_seq);
-            gip_build_input(pkt, snap);
-            if (stock_usb_ep_send(1u, pkt, 18u, 1u)) {
-                GIP->seq        = pkt[2];
-                GIP->sent_seq   = s;
-                GIP->last_in_ms = now;
+        } else {
+            uint8_t want_new = (GIP->sent_seq != GIP->rf_seq);
+            uint32_t dt = (uint32_t)(now - GIP->last_in_ms);
+            if (want_new || (GIP->settle_pending && dt >= 12u)) {
+                uint8_t s;
+                uint8_t snap[14];
+                do {
+                    s = GIP->rf_seq;
+                    ad_copy(snap, GIP->rf14, 14u);
+                } while (s != GIP->rf_seq);
+                gip_build_input(pkt, snap);
+                if (stock_usb_ep_send(1u, pkt, 18u, 1u)) {
+                    GIP->seq            = pkt[2];
+                    GIP->sent_seq       = s;
+                    GIP->last_in_ms     = now;
+                    GIP->settle_pending = want_new ? 1u : 0u;
+                }
             }
         }
     }

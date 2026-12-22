@@ -545,6 +545,11 @@ def run_v2_tests(orig_ad_bin: bytes):
 
     assert env.validate_ep1(bytes([1]) + bytes(19)) == 1
     assert env.validate_ep1(bytes([0, 20]) + bytes(18)) == 0
+    env.call_set_config(0)
+    assert env.sim.r32(0x20008524) == 0 and env.sim.r32(0x20008520) == 0 and env.sim.r32(0x2000851C) == 0
+    env.call_set_config(1)
+    assert env.sim.r32(0x20008524) == 3 and env.sim.r32(0x20008520) == 3 and env.sim.r32(0x2000851C) == 3
+    assert env.sim.r8(0x2000E005) == 0
 
     # Cross-firmware E2E: MultiV2 v2_paddle_remap -> 14B RF -> Adapter v2 20B 0B22 report (no A+P2 duplicate!)
     _, orig_gp = decrypt_dat(find_stock_dat(), load_seed_table())
@@ -616,13 +621,16 @@ def run_v2_tests(orig_ad_bin: bytes):
     env.boot()
     assert cli.get_info().active_profile == 2
     assert env.sim.read_bytes(0x2000E000 + 24, 14) == bytes([0, 0, 0, 0, 0, 0x80, 0, 0x80, 0, 0x80, 0, 0x80, 0, 0])
+    assert env.validate_ep1(bytes(20)) == 0
+    assert env.validate_ep1(bytes([0x20, 0x00, 1, 0x0E]) + bytes(14)) == 1
 
     # 1. GET_DESCRIPTOR for 045E:02D1, bDeviceClass=0xFF/0x47/0xD0, 32B cfg, 0xEE -> 0x2FD60, Microsoft / Controller
     hit, length, stall, ptr = env.ep0_get_desc(1)
     assert (hit, length, stall) == (0x20002B6E, 18, 0)
     assert env.sim.read_bytes(ptr + 4, 8) == bytes.fromhex("ff47d0405e04d102")
-    hit, length, stall, _ = env.ep0_get_desc(2)
+    hit, length, stall, ptr = env.ep0_get_desc(2)
     assert (hit, length, stall) == (0x20002B6E, 32, 0)
+    assert env.sim.read_bytes(ptr + 31, 1) == b"\x02"  # EP 0x81 bInterval = 2 ms (USB SOF 500 Hz)
     assert env.ep0_get_desc(0x21, 0, 0)[:3] == (0x20002B6E, 0, 255)      # GIP is not HID
     assert env.ep0_get_desc(0x22, 0, 0)[:3] == (0x20002B6E, 0, 255)      # GIP is not HID
     hit, length, stall, ptr = env.ep0_get_desc(3, 0xEE)
@@ -712,15 +720,24 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert (lt10, rt10) == (514, 1023)
     assert (lx, ly, rx, ry) == (0, 32767, -16384, -32767)
 
-    # 5b. 3 ms input pacing defers rapid follow-up until now >= last_in_ms + 3
+    # 5b. Hardware SOF pacing (bInterval=2 on EP 0x81): no SW dt gate on new RF, single settle repeat at dt >= 12 ms
     env.ep1_tx.clear()
     env.build_input(rf_gip)
-    env.uptime_ms = 247
-    env.loop_tick()
-    assert env.ep1_tx == []
-    env.uptime_ms = 248
+    env.uptime_ms = 245
     env.loop_tick()
     assert len(env.ep1_tx) == 1 and env.ep1_tx[0][0] == 0x20
+    # No new RF input: settle must wait until dt >= 12 ms, fire once, then stay silent
+    env.ep1_tx.clear()
+    env.uptime_ms = 256
+    env.loop_tick()
+    assert env.ep1_tx == []
+    env.uptime_ms = 257
+    env.loop_tick()
+    assert len(env.ep1_tx) == 1 and env.ep1_tx[0][0] == 0x20
+    env.ep1_tx.clear()
+    env.uptime_ms = 300
+    env.loop_tick()
+    assert env.ep1_tx == []
 
     # 6. Host sends 0x09 rumble (valid + invalid buf[4] != 0) -> E2E through MultiV2 HOOK_RF_RMB
     assert env.ep2_out(bytes([0x09, 0x00, 3, 0x09, 0x01, 0x0F, 50, 40, 64, 32, 32, 0, 0]))[0] == SENTINEL

@@ -621,8 +621,59 @@
     tr:hover td { background: rgba(255, 255, 255, 0.02); }
 
     .cli-list { display: flex; flex-direction: column; gap: 10px; }
-    .cli-item { background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; }
-    .cli-desc { font-size: 12px; color: var(--text-muted); margin-bottom: 6px; }
+    .cli-item { background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+    .cli-desc { font-size: 12px; color: var(--text-muted); margin-bottom: 0; }
+    .cli-step-cmds { display: flex; flex-direction: column; gap: 6px; }
+    .cli-step-cmds .cmd-box { background: var(--bg-surface); }
+
+    .runner-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-color: var(--border-strong);
+    }
+    .runner-info { display: flex; flex-direction: column; gap: 2px; }
+    .runner-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .runner-toggle {
+      display: inline-flex;
+      gap: 4px;
+      padding: 3px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+    }
+    .runner-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 6px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .runner-btn:hover { color: var(--text-main); }
+    .runner-btn.active {
+      background: var(--accent-emerald-bg);
+      color: var(--accent-emerald);
+      border-color: rgba(16, 185, 129, 0.35);
+    }
+    .kbd-inline {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #fff;
+    }
 
     .df-bar {
       display: flex;
@@ -717,7 +768,7 @@
       <nav class="tabs" role="tablist">
         <button class="tab-btn active" data-tab="builder">Конструктор ConfigV1</button>
         <button class="tab-btn" data-tab="hotkeys">Хоткеи и профили</button>
-        <button class="tab-btn" data-tab="cli">Шпаргалка CLI</button>
+        <button class="tab-btn" data-tab="cli">Прошивка и CLI</button>
         <button class="tab-btn" data-tab="memory">Карта памяти и битов</button>
       </nav>
     </div>
@@ -1154,9 +1205,57 @@
 
     <section id="tab-cli" class="tab-panel">
       <div class="stack">
+        <div class="card runner-bar">
+          <div class="runner-info">
+            <div class="card-title" style="font-size: 14px;">
+              Окружение запуска
+              <span class="badge badge-live" id="runner-badge">Poetry</span>
+            </div>
+            <div class="hint" style="margin: 0; font-size: 12px;">
+              Переключает префикс во всех командах ниже и в кнопке применения <span class="mono">ConfigV1</span>. Зависимости ставятся через <span class="mono">poetry install</span>.
+            </div>
+          </div>
+          <div class="runner-controls">
+            <div class="runner-toggle" role="group" aria-label="Префикс запуска Python">
+              <button type="button" class="runner-btn active" data-runner="poetry">poetry run python</button>
+              <button type="button" class="runner-btn" data-runner="python">python</button>
+            </div>
+            <button type="button" class="btn" id="btn-copy-poetry-shell" title="Скопировать команду активации окружения Poetry">Копировать poetry env</button>
+          </div>
+        </div>
+
         <div class="grid-2">
           <div class="card">
-            <div class="card-header"><h2 class="card-title">1. Сборка, патчинг и тесты</h2></div>
+            <div class="card-header">
+              <h2 class="card-title">Адаптер 2.4G <span class="code-tag">Adapter v2</span></h2>
+              <button type="button" class="btn btn-primary" data-copy-sheet="adapter" style="padding: 5px 10px;">Копировать блок</button>
+            </div>
+            <div class="callout" style="margin-bottom: 12px; font-size: 12px;">
+              Если адаптер сейчас в Mode 2 (<span class="mono">045E:02D1</span>), перед прошивкой <strong>выключи геймпад</strong> — адаптер упадёт в <span class="mono">2DC8:207D</span>, где доступен <span class="mono">0xFFA0</span> для <span class="mono">--auto-boot</span> (либо зажми <span class="kbd-inline">Menu + LB + RB + A</span> для возврата в XInput).
+            </div>
+            <div class="cli-list" id="cheat-adapter"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">Геймпад <span class="code-tag">MultiV2</span></h2>
+              <button type="button" class="btn btn-primary" data-copy-sheet="gamepad" style="padding: 5px 10px;">Копировать блок</button>
+            </div>
+            <div class="cli-list" id="cheat-gamepad"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Диагностика и тесты</h2>
+            <button type="button" class="btn btn-primary" data-copy-sheet="diag" style="padding: 5px 10px;">Копировать блок</button>
+          </div>
+          <div class="grid-3" id="cheat-diag"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header"><h2 class="card-title">1. Сборка, патчинг и тесты (расширенно)</h2></div>
             <div class="cli-list" id="cli-build"></div>
           </div>
           <div class="card">
@@ -2087,9 +2186,10 @@
       badge.className = "badge " + (needsReboot ? "badge-reboot" : "badge-live");
       badge.textContent = needsReboot ? "Нужен --reboot" : "Применится на лету";
 
-      document.getElementById("apply-cmd").textContent = needsReboot
+      const baseApplyCmd = needsReboot
         ? "python -m core.config_proto apply cfg.json --reboot"
         : "python -m core.config_proto apply cfg.json";
+      document.getElementById("apply-cmd").textContent = withPy(baseApplyCmd);
 
       const { buf, crc } = buildBinaryConfig(state);
       document.getElementById("crc-display").textContent = `CRC: ${toHex(crc, 4)}`;
@@ -2111,6 +2211,102 @@
         cell.dataset.label = meta.label;
       }
     }
+
+    const RUNNER_STORAGE_KEY = "8bitdont_use_poetry";
+    let usePoetry = true;
+    try {
+      const saved = globalThis.localStorage?.getItem(RUNNER_STORAGE_KEY);
+      if (saved === "0") usePoetry = false;
+      else if (saved === "1") usePoetry = true;
+    } catch {}
+
+    function withPy(cmd) {
+      if (usePoetry && cmd.startsWith("python ")) return `poetry run ${cmd}`;
+      return cmd;
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    const CHEAT_SHEETS = {
+      adapter: {
+        containerId: "cheat-adapter",
+        items: [
+          {
+            desc: "1. Собрать C/ASM-блоб и запатчить .dat",
+            cmds: [
+              "python csrc/build_ad_v2.py",
+              "python patch_adapter.py -p v2",
+            ],
+          },
+          {
+            desc: "2. Прошить адаптер (обязательно с --allow-any-pid, т.к. PID=0x2069)",
+            cmds: [
+              "python -m core.flasher flash firmware/Ultimate_3C_Plus_Adapter_r79_V1.02_Switchable0B22.dat --auto-boot --allow-any-pid",
+            ],
+          },
+          {
+            desc: "3. Проверить / переключить режим адаптера (xinput | 0b22 | gip)",
+            cmds: [
+              "python -m core.config_proto --adapter info",
+              "python -m core.config_proto --adapter ad-mode gip --reboot",
+            ],
+          },
+          {
+            desc: "Откат адаптера на сток",
+            cmds: [
+              "python -m core.flasher flash firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat --auto-boot --allow-any-pid",
+            ],
+          },
+        ],
+      },
+      gamepad: {
+        containerId: "cheat-gamepad",
+        items: [
+          {
+            desc: "1. Собрать и запатчить",
+            cmds: [
+              "python csrc/build_v2.py",
+              "python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p v2",
+            ],
+          },
+          {
+            desc: "2. Прошить (добавь --force если надо перезалить все сектора, --backup-dir backups --trace flash.log для лога)",
+            cmds: [
+              "python -m core.flasher flash firmware/Ultimate_3C_Plus_r79_V1.02_MultiV2.dat --auto-boot",
+            ],
+          },
+          {
+            desc: "Откат геймпада на сток",
+            cmds: [
+              "python -m core.flasher flash firmware/Ultimate_3C_Plus_r79_V1.02.dat --auto-boot",
+            ],
+          },
+        ],
+      },
+      diag: {
+        containerId: "cheat-diag",
+        items: [
+          {
+            desc: "Какие 8BitDo-устройства сейчас видит система (runtime / boot)",
+            cmds: ["python -m core.flasher list"],
+          },
+          {
+            desc: "Только симулятор адаптера (быстро)",
+            cmds: ["python tests/test_adapter_sim.py"],
+          },
+          {
+            desc: "Полный прогон всех сборок, сверки блобов и всех тестов",
+            cmds: ["python verify.py -q --check-blobs"],
+          },
+        ],
+      },
+    };
 
     const CLI_GROUPS = {
       "cli-build": [
@@ -2141,23 +2337,98 @@
       ],
     };
 
-    function initCliTab() {
-      Object.entries(CLI_GROUPS).forEach(([id, items]) => {
-        const box = document.getElementById(id);
-        items.forEach((item) => {
+    function createCmdBox(rawCmd) {
+      const fullCmd = withPy(rawCmd);
+      const wrap = document.createElement("div");
+      wrap.className = "cmd-box";
+      wrap.innerHTML = `
+        <code>${escapeHtml(fullCmd)}</code>
+        <button type="button" class="btn" style="padding: 4px 10px; flex-shrink: 0;">Копировать</button>
+      `;
+      wrap.querySelector("button").addEventListener("click", () => copyText(fullCmd, "Команда скопирована"));
+      return wrap;
+    }
+
+    function renderCliTab() {
+      const badge = document.getElementById("runner-badge");
+      if (badge) {
+        badge.className = "badge " + (usePoetry ? "badge-live" : "badge-dim");
+        badge.textContent = usePoetry ? "Poetry" : "System python";
+      }
+      document.querySelectorAll(".runner-btn").forEach((btn) => {
+        btn.classList.toggle("active", (btn.dataset.runner === "poetry") === usePoetry);
+      });
+
+      Object.values(CHEAT_SHEETS).forEach((sheet) => {
+        const box = document.getElementById(sheet.containerId);
+        if (!box) return;
+        box.innerHTML = "";
+        sheet.items.forEach((item) => {
           const el = document.createElement("div");
           el.className = "cli-item";
-          el.innerHTML = `
-            <div class="cli-desc">${item.desc}</div>
-            <div class="cmd-box">
-              <code>${item.cmd}</code>
-              <button type="button" class="btn" style="padding: 4px 10px;">Копировать</button>
-            </div>
-          `;
-          el.querySelector("button").addEventListener("click", () => copyText(item.cmd, "Команда скопирована"));
+          const descEl = document.createElement("div");
+          descEl.className = "cli-desc";
+          descEl.textContent = item.desc;
+          el.appendChild(descEl);
+
+          const cmdsWrap = document.createElement("div");
+          cmdsWrap.className = "cli-step-cmds";
+          item.cmds.forEach((cmd) => cmdsWrap.appendChild(createCmdBox(cmd)));
+          el.appendChild(cmdsWrap);
           box.appendChild(el);
         });
       });
+
+      Object.entries(CLI_GROUPS).forEach(([id, items]) => {
+        const box = document.getElementById(id);
+        if (!box) return;
+        box.innerHTML = "";
+        items.forEach((item) => {
+          const el = document.createElement("div");
+          el.className = "cli-item";
+          const descEl = document.createElement("div");
+          descEl.className = "cli-desc";
+          descEl.textContent = item.desc;
+          el.appendChild(descEl);
+          el.appendChild(createCmdBox(item.cmd));
+          box.appendChild(el);
+        });
+      });
+    }
+
+    function formatCheatSheetBlock(key) {
+      const sheet = CHEAT_SHEETS[key];
+      if (!sheet) return "";
+      return sheet.items
+        .map((item) => [`:: ${item.desc}`, ...item.cmds.map((c) => withPy(c))].join("\n"))
+        .join("\n\n");
+    }
+
+    function initCliTab() {
+      document.querySelectorAll(".runner-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          usePoetry = btn.dataset.runner === "poetry";
+          try {
+            globalThis.localStorage?.setItem(RUNNER_STORAGE_KEY, usePoetry ? "1" : "0");
+          } catch {}
+          renderCliTab();
+          syncUI({ skipPaddles: true });
+        });
+      });
+
+      document.querySelectorAll("[data-copy-sheet]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const text = formatCheatSheetBlock(btn.dataset.copySheet);
+          if (text) copyText(text, "Блок команд скопирован");
+        });
+      });
+
+      const poetryShellBtn = document.getElementById("btn-copy-poetry-shell");
+      if (poetryShellBtn) {
+        poetryShellBtn.addEventListener("click", () => copyText("poetry env activate", "Команда poetry env activate скопирована"));
+      }
+
+      renderCliTab();
     }
 
     function renderBitsTable(filter = "") {
