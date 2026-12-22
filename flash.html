@@ -751,7 +751,7 @@
 
       <div class="hid-service-row">
         <span class="hint" style="margin:0; font-size:12px;">
-          Сервис USB <span class="mono">if1</span> (<span class="mono">2DC8:2066</span> или <span class="mono">2DC8:2069/206A</span> по 2.4G-туннелю, Usage Page <span class="mono">0xFFA0</span>): дампы по <span class="mono">0xAE</span> (шаг 52 Б) и программный BOOT (<span class="mono">0x50</span>, только по USB).
+          Сервис USB <span class="mono">if1</span> (<span class="mono">2DC8:2066</span> или <span class="mono">2DC8:2069</span> по 2.4G-туннелю, Usage Page <span class="mono">0xFFA0</span>): дампы по <span class="mono">0xAE</span> (шаг 52 Б) и программный BOOT (<span class="mono">0x50</span>, только по USB).
         </span>
         <div class="hid-actions">
           <button type="button" class="btn" id="btn-hid-dump-df" disabled>Дамп DataFlash (4 КБ)</button>
@@ -766,7 +766,7 @@
           <select class="select-input" id="ad-usb-mode">
             <option value="0">0 — Stock XInput (2DC8:2069)</option>
             <option value="1">1 — USB HID Xbox Elite 2 (045E:0B22)</option>
-            <option value="2">2 — Composite USB Xbox GIP (2DC8:206A, XInput + WGI 4-кан. курки)</option>
+            <option value="2">2 — Native USB Xbox GIP (045E:02D1, XInput + WGI 4-кан. курки)</option>
           </select>
           <label class="combo-chip">
             <input type="checkbox" id="ad-share-star">
@@ -1474,7 +1474,7 @@
     const AD_MODE_NAMES = {
       0: "Stock XInput (2DC8:2069)",
       1: "USB HID Xbox Elite 2 (045E:0B22)",
-      2: "Composite USB Xbox GIP (2DC8:206A)",
+      2: "Native USB Xbox GIP (045E:02D1)",
     };
 
     function isAdapterV2Info(info) {
@@ -1834,14 +1834,12 @@
         const filters = isLocalAd
           ? [
               { vendorId: 0x2DC8, productId: 0x2069, usagePage: 0xFFA0 },
-              { vendorId: 0x2DC8, productId: 0x206A, usagePage: 0xFFA0 },
               { vendorId: 0x2DC8, productId: 0x207D, usagePage: 0xFFA0 },
               { vendorId: 0x045E, productId: 0x0B22, usagePage: 0xFFA0 },
             ]
           : [
               { vendorId: 0x2DC8, productId: 0x2066, usagePage: 0xFFA0 },
               { vendorId: 0x2DC8, productId: 0x2069, usagePage: 0xFFA0 },
-              { vendorId: 0x2DC8, productId: 0x206A, usagePage: 0xFFA0 },
               { vendorId: 0x045E, productId: 0x0B22, usagePage: 0xFFA0 },
             ];
         const devs = await navigator.hid.requestDevice({ filters });
@@ -1853,7 +1851,7 @@
         try {
           detectHidReports(dev);
           dev.addEventListener("inputreport", onInputReport);
-          const isAdVidPid = (dev.vendorId === 0x2DC8 && (dev.productId === 0x2069 || dev.productId === 0x206A || dev.productId === 0x207D))
+          const isAdVidPid = (dev.vendorId === 0x2DC8 && (dev.productId === 0x2069 || dev.productId === 0x207D))
             || (dev.vendorId === 0x045E && dev.productId === 0x0B22);
           hidState.isLocalAdapter = isLocalAd;
           hidState.is24g = !isLocalAd && isAdVidPid;
@@ -2121,7 +2119,7 @@
         { desc: "Интерактивный выбор файла и профиля (0b13, 0b22, v2, dumper)", cmd: "python patch_xbox_ble.py" },
         { desc: "Собрать стоковый 0xAE-дампер (209 920 Б) для безопасного дампа бутлоадера", cmd: "python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p dumper" },
         { desc: "Собрать MultiV2 .dat из стока", cmd: "python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p v2" },
-        { desc: "Собрать Adapter v2.1 (XInput / 045E:0B22 / Composite Xbox GIP 2DC8:206A) из стока", cmd: "python patch_adapter.py -i firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat -p v2" },
+        { desc: "Собрать Adapter v2.1 (XInput / 045E:0B22 / Native Xbox GIP 045E:02D1) из стока", cmd: "python patch_adapter.py -i firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat -p v2" },
       ],
       "cli-flasher": [
         { desc: "Список подключённых 8BitDo-устройств с id (для --device)", cmd: "python -m core.flasher list" },
@@ -2139,7 +2137,7 @@
         { desc: "Снять дамп DataFlash (4 КБ, MultiV2 или dumper; калибровки 0x200..0x5FF)", cmd: "python -m core.config_proto dump-df dataflash.bin" },
         { desc: "Снять дамп 24 КБ бутлоадера (0x0000..0x5FFF, MultiV2 или dumper)", cmd: "python -m core.config_proto dump-boot bootloader.bin" },
         { desc: "Статус Adapter v2 и переключение режима на USB HID 045E:0B22 с ребутом", cmd: "python -m core.config_proto --adapter info" },
-        { desc: "Переключить Adapter v2.1 в режим Composite Xbox GIP (2DC8:206A) и перезагрузить (0xA4)", cmd: "python -m core.config_proto --adapter ad-mode gip --reboot" },
+        { desc: "Переключить Adapter v2.1 в режим Native Xbox GIP (045E:02D1) и перезагрузить (0xA4)", cmd: "python -m core.config_proto --adapter ad-mode gip --reboot" },
       ],
     };
 

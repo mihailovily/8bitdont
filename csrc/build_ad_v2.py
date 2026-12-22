@@ -18,7 +18,7 @@ AD_V2_SECTIONS = {
     ".hook_setcfg": 8,
     ".hook_reset":  8,
     ".hook_usb":    18,
-    ".hook_val":    20,
+    ".hook_val":    8,
     ".hook_loop":   10,
     ".hook_ep2":    8,
     ".hook_in":     10,

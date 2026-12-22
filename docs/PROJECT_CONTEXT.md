@@ -183,7 +183,7 @@ The linker script is the source of truth: [`csrc/link_ad_v2.ld`](../csrc/link_ad
 | `HOOK_SETCFG` | `0x20002C8C`, 8 B | 8/8 B (`ad_on_set_config`, checks `*RAM_EP0_LEN != 0`) |
 | `HOOK_RESET` | `0x20002E2E`, 8 B | 8/8 B (`ad_on_usb_reset`) |
 | `HOOK_USB` | `0x2000348A`, 18 B | 16/18 B (`ad_usb_cmd`) |
-| `HOOK_VAL` | `0x20003894`, 20 B | 8/20 B (`ad_ep1_validate`, before stock `len == 20` check) |
+| `HOOK_VAL` | `0x20003894`, 8 B | 8/8 B (`ad_ep1_validate`, preserves `0x200038A4` `seqz a0, a0` for EP3) |
 | `HOOK_LOOP` | `0x20003B84`, 10 B | 8/10 B (`ad_loop_trampoline` → `ad_gip_tick` / `ad_hotkey_tick`) |
 | `HOOK_EP2` | `0x20003BA6`, 8 B | 8/8 B (`ad_ep2_out`, before stock `01 03` LED check) |
 | `HOOK_IN` | `0x20003CDA`, 10 B | 8/10 B (`ad_input_dispatch`, alignment-safe `4× lbu` → `0B22`/`GIP`) |

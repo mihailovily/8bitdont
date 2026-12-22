@@ -101,7 +101,7 @@ Adapter v2.1 (48 sectors, 0x30000 / 196608 B):
   tail:       5270/19964 B (0x00031200..0x00032696)
   ram_state:  16/16 B @ 0x20008140
   hooks:      HOOK_BOOT 8/8, HOOK_MSOS 8/20, HOOK_EP0 8/20, HOOK_SETCFG 8/8,
-              HOOK_RESET 8/8, HOOK_USB 16/18, HOOK_VAL 8/20, HOOK_LOOP 8/10,
+              HOOK_RESET 8/8, HOOK_USB 16/18, HOOK_VAL 8/8, HOOK_LOOP 8/10,
               HOOK_EP2 8/8, HOOK_IN 8/10
 ```
 

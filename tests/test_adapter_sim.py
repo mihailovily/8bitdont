@@ -483,6 +483,14 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert env.ep0_msos(5, 40)[0] == 0x2000287A
     assert env.validate_ep1(bytes([0, 20]) + bytes(18)) == 1
     assert env.validate_ep1(bytes([1, 0]) + bytes(18)) == 0
+    # EP3 (if1 Vendor HID, 64B, rid=0x02) must still validate as 1 via 0x200038A4
+    ep3_va = 0x20010640
+    env.sim.write_bytes(ep3_va, bytes([0x02]) + bytes(63))
+    env.sim.x = [0] * 32
+    env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, AD_GP
+    env.sim.x[10], env.sim.x[11], env.sim.x[12] = 3, ep3_va, 64
+    assert env.sim.run_until(0x2000388C, {SENTINEL}, max_steps=5000) == SENTINEL
+    assert env.sim.x[10] == 1
     assert env.build_input(bytes(14))[0] == 0x20003CE4
     assert env.ep2_out(bytes([0x01, 0x03]))[0] == SENTINEL and env.xinput_rdy_calls == 1
     assert env.ep2_out(bytes([0x00, 0x08, 0, 128, 64, 0, 0, 0]))[:2] == (0x20000D44, 2)
@@ -603,26 +611,20 @@ def run_v2_tests(orig_ad_bin: bytes):
     cli.reset_config()
     assert cli.read_adapter_config() == (0, 0)
 
-    # Mode 2: Composite USB Xbox GIP (2DC8:206A, MI_00=XGIP10 + MI_01=0xFFA0) + Hotkey + Edge Cases
+    # Mode 2: Native USB Xbox GIP (045E:02D1 + XGIP10) + Hotkey + Edge Cases
     cli.set_adapter_mode(2, flags=0)
     env.boot()
     assert cli.get_info().active_profile == 2
     assert env.sim.read_bytes(0x2000E000 + 24, 14) == bytes([0, 0, 0, 0, 0, 0x80, 0, 0x80, 0, 0x80, 0, 0x80, 0, 0])
 
-    # 1. GET_DESCRIPTOR for 2DC8:206A, bDeviceClass=0x00, 64B cfg, MI_01 HID/Report Map, 0xEE -> 0x2FD60, Microsoft / Controller
+    # 1. GET_DESCRIPTOR for 045E:02D1, bDeviceClass=0xFF/0x47/0xD0, 32B cfg, 0xEE -> 0x2FD60, Microsoft / Controller
     hit, length, stall, ptr = env.ep0_get_desc(1)
     assert (hit, length, stall) == (0x20002B6E, 18, 0)
-    assert env.sim.read_bytes(ptr + 4, 8) == bytes.fromhex("00000040c82d6a20")
-    hit, length, stall, cfg_ptr = env.ep0_get_desc(2)
-    assert (hit, length, stall) == (0x20002B6E, 64, 0)
-    hit, length, stall, ptr = env.ep0_get_desc(0x21, 0, 1)
-    assert (hit, length, stall, ptr) == (0x20002B6E, 9, 0, cfg_ptr + 41)
-    assert env.ep0_get_desc(0x21, 0, 0)[:3] == (0x20002B6E, 0, 255)      # MI_00 is GIP, not HID
-    assert env.ep0_get_desc(0x21, 0, 0x0101)[:3] == (0x20002B6E, 0, 255) # wIndex high byte != 0 -> STALL
-    assert env.ep0_get_desc(0x22, 0, 0)[:3] == (0x20002B6E, 0, 255)      # MI_00 is GIP, not HID
-    hit, length, stall, ptr = env.ep0_get_desc(0x22, 0, 1)
-    assert (hit, length, stall, ptr) == (0x20002B6E, 33, 0, 0x0002FC5C)
-    assert env.sim.r32(0x2000851C) == 3
+    assert env.sim.read_bytes(ptr + 4, 8) == bytes.fromhex("ff47d0405e04d102")
+    hit, length, stall, _ = env.ep0_get_desc(2)
+    assert (hit, length, stall) == (0x20002B6E, 32, 0)
+    assert env.ep0_get_desc(0x21, 0, 0)[:3] == (0x20002B6E, 0, 255)      # GIP is not HID
+    assert env.ep0_get_desc(0x22, 0, 0)[:3] == (0x20002B6E, 0, 255)      # GIP is not HID
     hit, length, stall, ptr = env.ep0_get_desc(3, 0xEE)
     assert (hit, length, stall, ptr) == (0x20002B6E, 18, 0, 0x0002FD60)
     hit, length, stall, ptr = env.ep0_get_desc(3, 1)
@@ -653,15 +655,31 @@ def run_v2_tests(orig_ad_bin: bytes):
     env.uptime_ms = 230
     env.loop_tick()
     assert len(env.ep1_tx) == 1 and len(env.ep1_tx[0]) == 32 and env.ep1_tx[0][:4] == bytes([0x02, 0x20, 1, 28])
+    assert env.sim.r32(0x20008514) == 0  # watchdog cleared right after Announce send
     env.uptime_ms = 235
     env.loop_tick()
     assert env.sim.r32(0x20008514) == 0  # watchdog cleared on subsequent tick
+
+    # 3b. Host requests 0x04 Metadata -> 4 data chunks + 0-len terminator (198 B)
+    env.ep1_tx.clear()
+    env.ep2_out(bytes([0x04, 0x20, 1, 0x00]))
+    for _ in range(5):
+        env.loop_tick()
+    assert [len(p) for p in env.ep1_tx] == [64, 63, 63, 30, 6]
+    assert [p[1] for p in env.ep1_tx] == [0xE0, 0xA0, 0xA0, 0xA0, 0xB0]
+    assert [p[3] for p in env.ep1_tx] == [58, 58, 58, 24, 0]
+    assert env.ep1_tx[1][4] == 58 and env.ep1_tx[2][4] == 116
+    assert env.ep1_tx[4][4:6] == bytes([0xC6, 0x01])
+    assert len({p[2] for p in env.ep1_tx}) == 1
+    meta_blob = env.ep1_tx[0][6:] + env.ep1_tx[1][5:] + env.ep1_tx[2][5:] + env.ep1_tx[3][6:]
+    assert len(meta_blob) == 198 and meta_blob[:4] == bytes([0x10, 0x00, 0x01, 0x00])
+    assert bytes.fromhex("77ce347ae27dc6458ca40042c08bd94a") in meta_blob
 
     # 4. Host sends 0x05 Power On & 0x0A LED -> two 13B 0x01 ACKs & GIP_ST_ACTIVE
     env.ep1_tx.clear()
     env.ep2_out(bytes([0x05, 0x30, 1, 1, 0x00]))
     env.ep2_out(bytes([0x0A, 0x30, 2, 3, 0x00, 0x01, 0x14]))
-    assert env.sim.read_bytes(0x2000E028, 2) == bytes([0x05, 0x0A])  # rx_log @ 0x2000E028
+    assert env.sim.read_bytes(0x2000E028, 3) == bytes([0x04, 0x05, 0x0A])  # rx_log @ 0x2000E028
     env.uptime_ms = 240
     env.loop_tick()
     env.loop_tick()
@@ -684,6 +702,7 @@ def run_v2_tests(orig_ad_bin: bytes):
     env.uptime_ms = 245
     env.loop_tick()
     env.loop_tick()
+    assert env.sim.r32(0x20008514) == 0  # watchdog cleared right after 0x20 Input send in GIP_ST_ACTIVE
     assert len(env.ep1_tx) == 2
     assert env.ep1_tx[0][:6] == bytes([0x07, 0x30, env.ep1_tx[0][2], 0x02, 1, 0x5B]) and len(env.ep1_tx[0]) == 6
     inp = env.ep1_tx[1]
@@ -692,6 +711,16 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert ob == ((1 << 2) | (1 << 4))  # Menu + A
     assert (lt10, rt10) == (514, 1023)
     assert (lx, ly, rx, ry) == (0, 32767, -16384, -32767)
+
+    # 5b. 3 ms input pacing defers rapid follow-up until now >= last_in_ms + 3
+    env.ep1_tx.clear()
+    env.build_input(rf_gip)
+    env.uptime_ms = 247
+    env.loop_tick()
+    assert env.ep1_tx == []
+    env.uptime_ms = 248
+    env.loop_tick()
+    assert len(env.ep1_tx) == 1 and env.ep1_tx[0][0] == 0x20
 
     # 6. Host sends 0x09 rumble (valid + invalid buf[4] != 0) -> E2E through MultiV2 HOOK_RF_RMB
     assert env.ep2_out(bytes([0x09, 0x00, 3, 0x09, 0x01, 0x0F, 50, 40, 64, 32, 32, 0, 0]))[0] == SENTINEL
@@ -813,7 +842,7 @@ def run_v2_tests(orig_ad_bin: bytes):
     stats = bl_cli.flash_sections([sec])
     assert stats["written_sectors"] == 48 and stats["total_bytes"] == 0x30000
     assert bl_tr.flash[0x6000 : 0x6000 + 0x30000] == enc_ad[28:] and bl_tr.finished
-    print("[PASS] Adapter v2.1 (XInput/0B22/GIP 206A + XGIP10 + Hotkey + A/B 0x400/0x500 + 48-sector flash + E2E GP<->AD)")
+    print("[PASS] Adapter v2.1 (XInput/0B22/GIP 02D1 + XGIP10 + Hotkey + A/B 0x400/0x500 + 48-sector flash + E2E GP<->AD)")
 
 
 if __name__ == "__main__":

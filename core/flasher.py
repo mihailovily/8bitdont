@@ -11,7 +11,7 @@ from typing import Callable
 BOOT_VID = 0x2DC8
 BOOT_PIDS = (0x2065, 0x2068)
 DAT_TO_BOOT_PID = {0x2066: 0x2065, 0x2069: 0x2068}
-RUNTIME_PIDS = (0x2066, 0x2069, 0x206A, 0x207D)
+RUNTIME_PIDS = (0x2066, 0x2069, 0x207D)
 VENDOR_USAGE_PAGE = 0xFFA0
 
 MAGIC = 0x05
@@ -655,7 +655,7 @@ def main():
     parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ cross-platform HID flasher")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list", help="List connected 8BitDo boot/runtime HID devices")
-    p_boot = sub.add_parser("boot", help="Reboot running device (2DC8:2066/2069/206A/207D or 045E:0B22) into BOOT mode via USB if1")
+    p_boot = sub.add_parser("boot", help="Reboot running device (2DC8:2066/2069/207D or 045E:0B22) into BOOT mode via USB if1")
     p_boot.add_argument("--device", help="Select device by serial number or HID path")
 
     p_flash = sub.add_parser("flash", help="Flash a .dat image in BOOT mode (2DC8:2065/2068)")
@@ -742,7 +742,7 @@ def main():
                     or (
                         0x2069 in target_pids
                         and (
-                            (d["vendor_id"] == BOOT_VID and d["product_id"] in (0x206A, 0x207D))
+                            (d["vendor_id"] == BOOT_VID and d["product_id"] == 0x207D)
                             or (d["vendor_id"] == 0x045E and d["product_id"] == 0x0B22)
                         )
                     )
@@ -750,7 +750,7 @@ def main():
             ]
             if rt:
                 rt_label = ", ".join(
-                    "2DC8:2069/206A/207D or 045E:0B22" if p == 0x2069 else f"2DC8:{p:04X}"
+                    "2DC8:2069/207D or 045E:0B22" if p == 0x2069 else f"2DC8:{p:04X}"
                     for p in target_pids
                 )
                 rt_dev = select_device(rt, args.device, f"running device ({rt_label})")

@@ -39,7 +39,7 @@ AD_MODE_GIP = 2
 AD_MODE_NAMES = {
     AD_MODE_XINPUT: "Stock XInput (2DC8:2069)",
     AD_MODE_HID0B22: "USB HID Xbox Elite 2 (045E:0B22)",
-    AD_MODE_GIP: "Composite USB Xbox GIP (2DC8:206A)",
+    AD_MODE_GIP: "Native USB Xbox GIP (045E:02D1)",
 }
 
 FLAG_INV_LY = 1 << 0
@@ -442,7 +442,7 @@ def open_24g_adapter(
     trace: Callable[[str, bytes], None] | None = None,
     allow_idle: bool = False,
 ) -> HidTransport:
-    pids = (0x2069, 0x206A, 0x207D) if allow_idle else (0x2069, 0x206A)
+    pids = (0x2069, 0x207D) if allow_idle else (0x2069,)
     devs = [
         d for d in enumerate_devices()
         if d["role"] == "runtime" and (
@@ -450,7 +450,7 @@ def open_24g_adapter(
             or (d["vendor_id"] == 0x045E and d["product_id"] == 0x0B22)
         )
     ]
-    label = "2.4G adapter (2DC8:2069/206A/207D or 045E:0B22)" if allow_idle else "2.4G adapter (2DC8:2069/206A or 045E:0B22)"
+    label = "2.4G adapter (2DC8:2069/207D or 045E:0B22)" if allow_idle else "2.4G adapter (2DC8:2069 or 045E:0B22)"
     chosen = select_device(devs, device, label)
     return open_transport(chosen, trace=trace)
 
@@ -460,8 +460,8 @@ def main():
     parser.add_argument("--device", help="Select device by serial number or HID path")
     parser.add_argument("--trace", nargs="?", const="-", help="Log raw HID packets to stderr or file")
     target = parser.add_mutually_exclusive_group()
-    target.add_argument("--via-24g", action="store_true", help="Tunnel commands to gamepad wirelessly via 2.4G adapter (2DC8:2069/206A or 045E:0B22)")
-    target.add_argument("--adapter", action="store_true", help="Talk directly to 2.4G adapter locally (2DC8:2069/206A/207D or 045E:0B22, route=0x00)")
+    target.add_argument("--via-24g", action="store_true", help="Tunnel commands to gamepad wirelessly via 2.4G adapter (2DC8:2069 or 045E:0B22)")
+    target.add_argument("--adapter", action="store_true", help="Talk directly to 2.4G adapter locally (2DC8:2069/207D or 045E:0B22, route=0x00)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info", help="Query MultiV2 / Adapter v2 / Dumper info and current config")
     p_export = sub.add_parser("export", help="Read ConfigV1 from gamepad and save to JSON")
