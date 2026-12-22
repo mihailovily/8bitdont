@@ -13,10 +13,14 @@ OUT_JSON = ROOT / "patches" / "ad_v2_blob.json"
 
 AD_V2_SECTIONS = {
     ".hook_boot":   8,
+    ".hook_msos":   20,
     ".hook_ep0":    20,
+    ".hook_setcfg": 8,
+    ".hook_reset":  8,
     ".hook_usb":    18,
-    ".hook_val":    8,
-    ".hook_ep2":    20,
+    ".hook_val":    20,
+    ".hook_loop":   10,
+    ".hook_ep2":    8,
     ".hook_in":     10,
     ".tail_rodata": None,
     ".tail_text":   None,
@@ -44,7 +48,7 @@ def parse_elf_ad_v2(elf_bytes: bytes):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Compile Adapter v2 (48-sector Switchable XInput / USB HID 0B22 + 0xAE)")
+    parser = argparse.ArgumentParser(description="Compile Adapter v2.1 (48-sector XInput / USB HID 0B22 / Composite Xbox GIP 206A + 0xAE)")
     parser.add_argument("--gcc", help="Path to riscv-none-elf-gcc")
     args = parser.parse_args()
 
@@ -73,13 +77,17 @@ def main():
         sections, symbols = parse_elf_ad_v2(elf_path.read_bytes())
 
     expected_syms = {
-        "hook_boot_entry": 0x2000265C,
-        "hook_ep0_entry":  0x20002AE2,
-        "hook_usb_entry":  0x2000348A,
-        "hook_val_entry":  0x2000389C,
-        "hook_ep2_entry":  0x20003BC2,
-        "hook_in_entry":   0x20003CDA,
-        "g_ad":            0x20008140,
+        "hook_boot_entry":   0x2000265C,
+        "hook_msos_entry":   0x20002864,
+        "hook_ep0_entry":    0x20002AE2,
+        "hook_setcfg_entry": 0x20002C8C,
+        "hook_reset_entry":  0x20002E2E,
+        "hook_usb_entry":    0x2000348A,
+        "hook_val_entry":    0x20003894,
+        "hook_loop_entry":   0x20003B84,
+        "hook_ep2_entry":    0x20003BA6,
+        "hook_in_entry":     0x20003CDA,
+        "g_ad":              0x20008140,
     }
     for sym_name, sym_addr in expected_syms.items():
         if symbols.get(sym_name) != sym_addr:
@@ -121,7 +129,20 @@ def main():
         "toolchain": ver_line,
         "symbols": {
             k: f"0x{symbols[k]:08X}"
-            for k in ("g_ad", "ad_boot_init", "ad_ep0_get_desc", "ad_build_0b22_report", "ad_usb_cmd")
+            for k in (
+                "g_ad",
+                "ad_boot_init",
+                "ad_ep0_msos",
+                "ad_ep0_get_desc",
+                "ad_on_set_config",
+                "ad_on_usb_reset",
+                "ad_ep1_validate",
+                "ad_ep2_out",
+                "ad_build_0b22_report",
+                "ad_gip_on_rf14",
+                "ad_gip_tick",
+                "ad_usb_cmd",
+            )
         },
         "chunks": chunks,
     }

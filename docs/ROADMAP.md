@@ -27,9 +27,12 @@ Hardware-verified on gamepad (**Done** on physical hardware):
 - **Gates A–C (complete on gamepad):** repeatable stock recovery, `dumper` (`0xAE`), `bootloader_stock.bin` (`24 576 B`) and `dataflash_stock.bin` (`4 096 B`) dumps, real bootloader acceptance of 52- and 56-sector `MultiV2` (`0x38000` / `229 376 B`, `APP_FLASH_END = 0x70000`, `r79` parity through at least 63 sectors), and `OP_FINISH` ACK;
 - Windows `HID\...&IG_00` (`Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`), iOS `0B13` without warnings, isolated `Windows 0B22 ↔ iPhone 0B13 ↔ DInput` switching, `0xA2` DataFlash preservation, `0xA4` soft reset on both USB and the 2.4G RF tunnel (`2.4G reboot OK`), unaligned `0xAE` tail read at `0x7FFD` (`ffffff`), `BD_ADDR` reconnect, `HOOK_DISC`, `HOOK_RCURVE` (`0x0001514E -> 0x00014FEC`), and hotkey hold rate (`120` ticks).
 
+- **MultiV2 extras (hardware-verified):** 5-mode rumble engine (`0..4`, `max(L, R)` mirroring in modes `1/3/4` when `(lt | rt) == 0`, softened proportional kick `45..80%`), `HOOK_RF14` (2.4G/USB deadzone & Y-invert), Web Gamepad API `effects: ['dual-rumble', 'trigger-rumble']` on BLE `0B22`, direct `hidapi` `LT`/`RT`/`OFF`, and `is_usb_conn()` USB LED fix (BT switch + USB cable).
+- **Stage 5 (2.4G adapter — Gates A–B & Mode 1 done on hardware):** repeatable stock recovery (`gate_a_ad_stock.log`), `ad_dumper` + `bootloader_ad_stock.bin` (`0x0000..0x2DA8`, Flash ceiling `0x6000..0x70000`, no hardware BOOT button) + `dataflash_ad_stock.bin` (`0x400..0xF00` empty), 48-sector (`0x30000`) flash acceptance, A/B `AdPersistV2` (`0x400`, `seq=1`), live `0xA4` reboot, and Mode 1 `045E:0B22` USB enumeration (`HidUsb`, 20 B input, 4-ch RF rumble L/LT).
+
 Still open on hardware (**In progress**):
 
-- **Stage 5 (2.4G adapter):** repeatable stock recovery (BOOT PID `2DC8:2068` and `cmd 0x50` from `2DC8:207D` confirmed), `ad_dumper` dumps & real Flash ceiling, atomic A/B `ad_cfg_save`, and live `Adapter v2` (`045E:0B22`) bring-up.
+- **Stage 5 (Adapter v2.1 Mode 2):** live `2DC8:206A` composite GIP (`MI_00=XGIP10` `dc1-controller` + `xboxgip.sys`, `MI_01=0xFFA0` `HidUsb`), WGI `trigger-rumble` at 1000 Hz, `Menu + LB + RB + A/B/X` (800 ms) mode-switch hotkey, and follow-up upgrade to `045E:0B00` (fragmented `0x04` descriptor + `P1–P4`).
 - *(Linux/macOS interoperability is hypothetical/expected, not yet tested on hardware.)*
 
 The stages below are ordered so all host-verifiable work finishes cleanly before hardware bring-up, and all risky firmware expansions wait for real bootloader proof.
@@ -148,7 +151,7 @@ The stages below are ordered so all host-verifiable work finishes cleanly before
    - define interaction with hardware paddle remaps, independent `P1–P4` reporting, and all transport modes;
    - add host editor (CLI + UI) and tests for stuck outputs, mid-macro reboot, and invalid sequences.
 6. **Live DInput battery level:** replace the constant `0xE3` in `build_input_report_v2` with the stock helper (`0x20002FD4`) after confirming its ABI and comparing charging/discharging reports on hardware.
-7. **Persistence & ConfigV2 evolution:** ~~atomic A/B `PersistV2` (`0x400`/`0x500`) + isolated SNV pairs~~ *Done on MultiV2* (Adapter v2 `ad_cfg_save` still uses page 0). Keep `ConfigV1` readers compatible; introduce versioned `ConfigV2` only when new fields justify it, and never silently reinterpret `reserved`.
+7. **Persistence & ConfigV2 evolution:** ~~atomic A/B `PersistV2` (`0x400`/`0x500`) + isolated SNV pairs~~ *Done on MultiV2* and ~~atomic A/B `AdPersistV2` (`0x400`/`0x500`)~~ *Done on Adapter v2.1*. Keep `ConfigV1` readers compatible; introduce versioned `ConfigV2` only when new fields justify it, and never silently reinterpret `reserved`.
 8. ~~**5-mode rumble engine (`rumble_mode = 0..4`) & `HOOK_RF14` (`0x200047AC`):**~~ *Done on host/simulator (pending hardware feel/regression check).* Reworked beyond the original `0..2` proposal: all rumble paths (`0x03`, `0x05`, XInput 2.4G/USB `00 08`) route through `ble_rumble_handler()` and `stock_set_rumble_4ch()` (bypassing stock `NV ID 31` / `0x200097D8`), with `v2_rumble_curve_hook()` (`HOOK_RCURVE @ 0x0001514E`) driving modes `0` (`NATIVE_4CH`), `1` (`MIRROR_TRIG`, `max(L,R)` when `LT=RT=0`), `2` (`OFF`), `3` (`TRIG_ON_PRESS`, `max(L,R)` DZ-gated), and `4` (`TRIG_PROPORTIONAL`, `max(L,R) × depth`) using `V2State.rumble_mirrored` at offset `71` (0 B extra SRAM). `HOOK_RF14 @ 0x200047AC` applies `deadzone[0..3]` and `INV_LY`/`INV_RY` to 2.4G/USB `rf14` packets before `memcmp` dedup while bypassing factory test mode (`*s3 != 0`). Flash delta: `+448 B` in `TAIL` (`6220/19920 B`), `0 B` new SRAM, `0 B` new DataFlash.
 
 ### Memory budget record (required per feature)
@@ -168,16 +171,17 @@ Reclaiming stock factory commands (`0x36`, `0x51..0x59`) is not the default spac
 
 ## Stage 5 — 2.4G Adapter Research & Patches
 
-*Status: **In progress** (static RE, stock-size `0xAE` dumper `ad_dumper_blob.json`, and switchable Adapter v2 `ad_v2_blob.json` with `XInput` / `045E:0B22`, `AdConfigV1`, `0xAE`, and E2E GP↔AD 4-ch RF rumble & paddle suppression are implemented and simulator-checked; adapter recovery path, hardware dumps, `045E:0B22` USB enumeration, `stock_rf_enqueue` payload limits, and `0xA4` timing remain gated on Stage 3).*
+*Status: **In progress** (Gates A–B, `bootloader_ad_stock.bin`/`dataflash_ad_stock.bin`, 48-sector flash acceptance, atomic A/B `AdPersistV2`, live `0xA4` reboot, and Mode 1 `045E:0B22` USB enumeration + 4-ch RF rumble are **Done on hardware**; remaining is live **Mode 2 `2DC8:206A` composite GIP** + hotkey bring-up, followed by `045E:0B00` + `0x04` descriptor + `P1–P4`).*
 
 Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [PROTOCOL.md section 5](PROTOCOL.md#5-24g-adapter-ultimate_3c_plus_adapter_r79_v102dat-wch-ch585)).
 
 ### Research order
 
 1. ~~Recover the adapter memory map, USB modes (`2DC8:2069` / `2DC8:207D`), and RF↔USB bridge (`route = 0x80` tunnel).~~ *(Done statically; documented in `PROTOCOL.md`.)*
-2. Validate container/checksum handling and establish a separate stock recovery path for the adapter (`2DC8:2068` BOOT mode; `cmd 0x50` from `2DC8:207D` verified).
-3. Verify wireless `--via-24g` config/dump reliability and timing on physical hardware.
-4. ~~Design and simulator-verify switchable Adapter v2 (`XInput` / `045E:0B22`, 4-ch RF rumble, independent `P1–P4`).~~ *(Done in simulator; `DEAD_BLE1 1816/2590 B`, `DEAD_BLE2 530/566 B`.)* Hardware-verify `045E:0B22` enumeration, MS OS string STALL, real RF delivery/timing (`stock_rf_enqueue` payload limit is statically confirmed as `64 B`), `0xA4` TMOS delay (`80`), and optional per-axis deadzone/inversion parity with MultiV2. Note that native Windows XInput outside Steam/SDL requires Mode 0 (`2DC8:2069`) since `xinputhid.sys` matches BLE `0x1812` rather than USB HID `0B22` — making an on-gamepad `XInput <-> 0B22` switch hotkey in `ad_input_dispatch` a strong future addition.
+2. ~~Validate container/checksum handling, establish stock recovery (`2DC8:2068`, `cmd 0x50` from `2DC8:207D`, `gate_a_ad_stock.log`), and dump `bootloader_ad_stock.bin` / `dataflash_ad_stock.bin` (`ad_dumper`, `gate_b_ad_dumper.log`).~~ *(Done on hardware; Flash ceiling `0x6000..0x70000`, no HW BOOT button.)*
+3. ~~Expand Adapter v2 to 48 sectors (`0x30000`), migrate to A/B `AdPersistV2` (`0x400`/`0x500`), and hardware-verify Mode 1 `045E:0B22` (20 B input, 4-ch RF rumble L/LT, `0xA4` reboot).~~ *(Done on hardware; confirmed Windows binds `HidUsb`, not `xinputhid.sys`.)*
+4. Implement & hardware-verify **Mode 2 Composite USB Xbox GIP (`2DC8:206A`, `MI_00 = XGIP10` + `MI_01 = 0xFFA0`)** (`usbccgp` split: `dc1-controller` + `xboxgip.sys` WGI 4-ch Impulse Triggers at 1000 Hz + live `HidUsb` config interface) + `Menu + LB + RB + A/B/X` (800 ms) mode-switch hotkey *(code & simulator tests complete; pending live hardware test)*.
+5. Follow-up: upgrade Mode 2 GIP wire identity from `045E:02D1` to **`045E:0B00`** (fragmented `0x04` GIP descriptor + independent `P1–P4`).
 
 ### Constraints
 
@@ -201,6 +205,7 @@ Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [P
 
 ## Next actions (in order)
 
-1. **Stage 5 (2.4G adapter):** verify repeatable adapter stock recovery (`2DC8:2068` BOOT PID confirmed), flash `ad_dumper` to dump `bootloader_ad_stock.bin` / `dataflash_ad_stock.bin` (check real Flash ceiling and `0x000107A4` alignment), migrate `ad_cfg_save` to atomic A/B slots, and validate `Adapter v2` (`045E:0B22`) on hardware.
-2. **Stage 4 / Stage 2 optional features:** hardware-verify the 5-mode rumble engine and `HOOK_RF14` (2.4G/USB deadzone & Y-invert); BLE Feature 48, macros (using free `0x600..0xC00` / `0xE00..0xF00`), live DInput battery, and WebHID flasher in `flash.html` vs PySide6 desktop GUI.
-3. **Optional host checks:** Linux and macOS (currently hypothetical/expected compatibility; Windows and iOS `0B13` are verified).
+1. **Stage 5 (Adapter v2.1 Mode 2):** flash 48-sector Adapter v2.1, switch to `ad-mode gip --reboot`, and hardware-verify `2DC8:206A` composite (`usbccgp`: `MI_00` `dc1-controller` + `xboxgip.sys`, WGI `trigger-rumble` at 1000 Hz, `MI_01` `HidUsb` `0xFFA0`, `GIP->rx_log[8]` @ `0x2000E028`, and `Menu + LB + RB + A/B/X` 800 ms hotkey) on Windows.
+2. **Stage 5 follow-up:** upgrade Mode 2 GIP wire identity from `045E:02D1` to `045E:0B00` (fragmented `0x04` GIP descriptor + independent `P1–P4`).
+3. **Stage 4 / Stage 2 optional features:** BLE Feature 48, macros (using free `0x600..0xC00` / `0xE00..0xF00`), live DInput battery, and WebHID flasher in `flash.html` vs PySide6 desktop GUI.
+4. **Optional host checks:** Linux and macOS (currently hypothetical/expected compatibility; Windows and iOS `0B13` are verified).

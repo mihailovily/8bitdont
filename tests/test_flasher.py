@@ -397,6 +397,9 @@ def run_tests():
         {"vendor_id": 0x2DC8, "product_id": 0x2066, "usage_page": 0, "interface_number": 1, "path": b"gp/if1"},
         {"vendor_id": 0x2DC8, "product_id": 0x2069, "usage_page": 0, "interface_number": 0, "path": b"ad/if0"},
         {"vendor_id": 0x2DC8, "product_id": 0x2069, "usage_page": 0, "interface_number": 1, "path": b"ad/if1"},
+        {"vendor_id": 0x2DC8, "product_id": 0x206A, "usage_page": 0, "interface_number": 0, "path": b"gip/if0"},
+        {"vendor_id": 0x2DC8, "product_id": 0x206A, "usage_page": 0, "interface_number": 1, "path": b"gip/if1"},
+        {"vendor_id": 0x2DC8, "product_id": 0x206A, "usage_page": 0xFFA0, "interface_number": 1, "path": b"gip/ffa0"},
         {"vendor_id": 0x2DC8, "product_id": 0x207D, "usage_page": 0, "interface_number": 0, "path": b"idle/if0"},
         {"vendor_id": 0x2DC8, "product_id": 0x2066, "usage_page": 0xFFA0, "interface_number": 1, "path": b"gp/ffa0"},
         {"vendor_id": 0x045E, "product_id": 0x0B22, "usage_page": 0, "interface_number": 0, "path": b"xb/if0"},
@@ -410,7 +413,7 @@ def run_tests():
     try:
         found = enumerate_devices()
         paths = [d["path"] for d in found]
-        assert paths == [b"gp/ffa0", b"xb/ffa0", b"gp/if1", b"ad/if1", b"idle/if0", b"xb/if1"], (
+        assert paths == [b"gip/ffa0", b"gp/ffa0", b"xb/ffa0", b"gp/if1", b"ad/if1", b"gip/if1", b"idle/if0", b"xb/if1"], (
             f"Unexpected enumerate_devices: {paths}"
         )
     finally:

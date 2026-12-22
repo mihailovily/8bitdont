@@ -2,6 +2,7 @@ __pycache__/
 _ref/
 *.pyc
 .pytest_cache/
+logs/
 firmware/
 backups/
 *.dat

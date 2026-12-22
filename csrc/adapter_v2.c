@@ -1,11 +1,17 @@
 #include <stdint.h>
 
-extern void stock_usb_init(void);
-extern uint8_t stock_df_read(uint32_t off, void *buf, uint32_t len, uint32_t flag);
-extern uint8_t stock_df_erase(uint32_t off, uint32_t len, uint32_t flag);
-extern uint8_t stock_df_write(uint32_t off, const void *buf, uint32_t len, uint32_t flag);
-extern void stock_send_vendor_rsp(uint32_t cmd, const void *data, uint32_t len);
-extern void stock_tmos_start_task(uint32_t task_id, uint32_t event, uint32_t delay);
+extern void     stock_usb_init(void);
+extern void     stock_usb_clear_state(void);
+extern uint8_t  stock_df_read(uint32_t off, void *buf, uint32_t len, uint32_t flag);
+extern uint8_t  stock_df_erase(uint32_t off, uint32_t len, uint32_t flag);
+extern uint8_t  stock_df_write(uint32_t off, const void *buf, uint32_t len, uint32_t flag);
+extern void     stock_send_vendor_rsp(uint32_t cmd, const void *data, uint32_t len);
+extern void     stock_set_xinput_rdy(void);
+extern void     stock_tmos_start_task(uint32_t task_id, uint32_t event, uint32_t delay);
+extern void     stock_rf_enqueue(const void *buf, uint32_t len, uint32_t meta, uint32_t ch);
+extern uint32_t stock_uptime_ms(void);
+extern uint32_t stock_rf_connected(void);
+extern uint32_t stock_usb_ep_send(uint32_t ep, const void *buf, uint32_t len, uint32_t flag);
 
 typedef uint16_t (*crc16_fn_t)(const void *, uint32_t);
 #define CALL_AD_CRC16(buf, len) (((crc16_fn_t)0x20000F7Cu)((buf), (len)))
@@ -16,14 +22,24 @@ typedef uint16_t (*crc16_fn_t)(const void *, uint32_t);
 #define AD_PERSIST_MAGIC   0x32504441u
 #define AD_PERSIST_SLOT_A  0x0400u
 #define AD_PERSIST_SLOT_B  0x0500u
+
 #define AD_MODE_XINPUT     0u
 #define AD_MODE_HID0B22    1u
+#define AD_MODE_GIP        2u
 
-#define RAM_USB_TASK    ((volatile uint8_t *)0x200083CCu)
-#define RAM_EP0_DESC    ((volatile uint32_t *)0x200084C8u)
-#define RAM_EP1_READY   ((volatile uint32_t *)0x20008524u)
-#define RAM_EP2_READY   ((volatile uint32_t *)0x20008520u)
-#define RAM_EP3_READY   ((volatile uint32_t *)0x2000851Cu)
+#define GIP_ST_OFF         0u
+#define GIP_ST_WAIT_HOST   1u
+#define GIP_ST_ACTIVE      2u
+#define GIP_ST_SLEEP       3u
+
+#define RAM_USB_TASK       ((volatile uint8_t  *)0x200083CCu)
+#define RAM_USB_MODE       ((volatile uint32_t *)0x20008294u)
+#define RAM_EP0_DESC       ((volatile uint32_t *)0x200084C8u)
+#define RAM_EP0_LEN        ((volatile uint16_t *)0x200084CCu)
+#define RAM_EP1_WD         ((volatile uint32_t *)0x20008514u)
+#define RAM_EP3_READY      ((volatile uint32_t *)0x2000851Cu)
+#define RAM_EP2_READY      ((volatile uint32_t *)0x20008520u)
+#define RAM_EP1_READY      ((volatile uint32_t *)0x20008524u)
 
 typedef struct {
     uint16_t magic;
@@ -58,6 +74,44 @@ typedef struct {
 _Static_assert(sizeof(AdState) == 16, "AdState must be 16 bytes");
 _Static_assert(__builtin_offsetof(AdState, active_mode) == 8, "active_mode offset");
 
+typedef struct {
+    uint8_t cmd;
+    uint8_t flags;
+    uint8_t seq;
+    uint8_t len;
+} GipAckItem;
+
+typedef struct {
+    uint32_t         last_btns;
+    volatile uint8_t cfg_epoch;
+    volatile uint8_t configured;
+    uint8_t          seen_epoch;
+    uint8_t          state;
+    uint8_t          seq;
+    uint8_t          input_dirty;
+    uint8_t          guide_dirty;
+    uint8_t          prev_guide;
+    uint8_t          ack_head;
+    uint8_t          ack_tail;
+    uint8_t          hotkey_state;
+    uint8_t          hotkey_target;
+    uint32_t         last_ann_ms;
+    uint32_t         hotkey_ms;
+    uint8_t          rf14[14];
+    uint8_t          rx_log_idx;
+    uint8_t          pad0;
+    uint8_t          rx_log[8];
+    GipAckItem       acks[4];
+} GipState;
+
+_Static_assert(__builtin_offsetof(GipState, last_btns) == 0, "last_btns offset");
+_Static_assert(__builtin_offsetof(GipState, rx_log) == 0x28u, "rx_log offset");
+_Static_assert(sizeof(GipState) <= 128u, "GipState size");
+
+/* 0x2000D9D8 is the unused _sbrk heap base (ptr @ 0x20008238; malloc/_sbrk_r
+ * at 0x2EE50..0x2F7E0 have no callers in stock firmware); sp starts at 0x20020000. */
+#define GIP ((GipState *)0x2000E000u)
+
 __attribute__((section(".ram_state"), used))
 AdState g_ad = {
     .cfg          = { AD_CFG_MAGIC, AD_CFG_VER, sizeof(AdConfigV1), AD_MODE_XINPUT, 0u, 0u },
@@ -68,6 +122,7 @@ AdState g_ad = {
     .persist_seq  = 0u,
 };
 
+/* Mode 1: USB HID Xbox Elite Series 2 (045E:0B22) */
 __attribute__((section(".tail_rodata"), used))
 const uint8_t usb_dev_desc_0b22[18] = {
     0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40,
@@ -113,6 +168,45 @@ const uint8_t hid_report_map_0b22[233] = {
     0xC0, 0xC0,
 };
 
+/* Mode 2: Composite USB Xbox GIP (2DC8:206A, MI_00=XGIP10 + MI_01=0xFFA0) */
+__attribute__((section(".tail_rodata"), used))
+const uint8_t usb_dev_desc_gip[18] = {
+    0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40,
+    0xC8, 0x2D, 0x6A, 0x20, 0x14, 0x01, 0x01, 0x02,
+    0x03, 0x01,
+};
+
+__attribute__((section(".tail_rodata"), used))
+const uint8_t usb_cfg_gip[64] = {
+    0x09, 0x02, 0x40, 0x00, 0x02, 0x01, 0x00, 0xA0, 0xFA,
+    /* MI_00: GIP (FF/47/D0) */
+    0x09, 0x04, 0x00, 0x00, 0x02, 0xFF, 0x47, 0xD0, 0x00,
+    0x07, 0x05, 0x02, 0x03, 0x40, 0x00, 0x04,
+    0x07, 0x05, 0x81, 0x03, 0x40, 0x00, 0x01,
+    /* MI_01: Vendor HID (0xFFA0) */
+    0x09, 0x04, 0x01, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00,
+    0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x21, 0x00,
+    0x07, 0x05, 0x83, 0x03, 0x40, 0x00, 0x01,
+    0x07, 0x05, 0x03, 0x03, 0x40, 0x00, 0x01,
+};
+
+__attribute__((section(".tail_rodata"), used))
+const uint8_t msos_compat_xgip10[40] = {
+    0x28, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04, 0x00,
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x01, 'X',  'G',  'I',  'P',  '1',  '0',
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t gip_announce_payload[28] = {
+    0x7E, 0xED, 0x5A, 0x3C, 0x8B, 0x01, 0x00, 0x00,
+    0x5E, 0x04, 0xD1, 0x02,
+    0x01, 0x00, 0x02, 0x00, 0xBC, 0x08, 0x00, 0x00,
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
 __attribute__((section(".tail_rodata")))
 static const uint8_t str_mfg_ms[20] = {
     20, 3, 'M',0,'i',0,'c',0,'r',0,'o',0,'s',0,'o',0,'f',0,'t',0,
@@ -123,6 +217,11 @@ static const uint8_t str_prod_xbox[50] = {
     50, 3,
     'X',0,'b',0,'o',0,'x',0,' ',0,'W',0,'i',0,'r',0,'e',0,'l',0,'e',0,'s',0,'s',0,
     ' ',0,'C',0,'o',0,'n',0,'t',0,'r',0,'o',0,'l',0,'l',0,'e',0,'r',0,
+};
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t str_prod_gip[22] = {
+    22, 3, 'C',0,'o',0,'n',0,'t',0,'r',0,'o',0,'l',0,'l',0,'e',0,'r',0,
 };
 
 __attribute__((section(".tail_rodata")))
@@ -141,11 +240,26 @@ static const uint8_t btn_dst[11] = {
 };
 
 __attribute__((section(".tail_rodata")))
+static const uint8_t gip_btn_src[14] = {
+    0, 3, 13, 12, 4, 5, 9, 8, 7, 6, 10, 11, 1, 2,
+};
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t gip_btn_dst[14] = {
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+};
+
+__attribute__((section(".tail_rodata")))
 static const uint8_t pad_src[4] = { 30, 25, 21, 26 };
 
 __attribute__((section(".tail_text"), noinline))
 static void ad_copy(volatile uint8_t *dst, const uint8_t *src, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) dst[i] = src[i];
+}
+
+__attribute__((section(".tail_text"), noinline))
+static void ad_zero(volatile uint8_t *dst, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) dst[i] = 0u;
 }
 
 __attribute__((section(".tail_text"), noinline))
@@ -161,7 +275,7 @@ static void ad_cfg_defaults(AdConfigV1 *c) {
 __attribute__((section(".tail_text"), noinline))
 static int ad_cfg_validate(const AdConfigV1 *c) {
     if (c->magic != AD_CFG_MAGIC || c->version != AD_CFG_VER || c->size != sizeof(AdConfigV1)) return 0;
-    if (c->usb_mode > AD_MODE_HID0B22 || c->flags > 1u) return 0;
+    if (c->usb_mode > AD_MODE_GIP || c->flags > 1u) return 0;
     return c->crc16 == CALL_AD_CRC16(c, sizeof(AdConfigV1) - 2u);
 }
 
@@ -230,10 +344,50 @@ static void ad_persist_load(void) {
 
 __attribute__((section(".tail_text"), used))
 void ad_boot_init(void) {
+    ad_zero((volatile uint8_t *)GIP, sizeof(GipState));
+    GIP->rf14[5]  = 0x80u;
+    GIP->rf14[7]  = 0x80u;
+    GIP->rf14[9]  = 0x80u;
+    GIP->rf14[11] = 0x80u;
     ad_persist_load();
     g_ad.active_mode  = g_ad.cfg.usb_mode;
     g_ad.hotkey_ticks = 0u;
     stock_usb_init();
+}
+
+__attribute__((section(".tail_text"), used))
+void ad_on_set_config(void) {
+    stock_usb_clear_state();
+    if (g_ad.active_mode == AD_MODE_GIP && *RAM_EP0_LEN != 0u) {
+        *RAM_EP1_READY = 3u;
+        *RAM_EP2_READY = 3u;
+        GIP->configured = 1u;
+    } else {
+        GIP->configured = 0u;
+    }
+    GIP->cfg_epoch++;
+}
+
+__attribute__((section(".tail_text"), used))
+void ad_on_usb_reset(void) {
+    GIP->configured = 0u;
+    GIP->cfg_epoch++;
+    stock_usb_clear_state();
+}
+
+__attribute__((section(".tail_text"), used))
+uint32_t ad_ep0_msos(uint32_t wIndex, uint32_t wLength) {
+    if (g_ad.active_mode == AD_MODE_XINPUT) {
+        if (wIndex != 4u) return 1u;
+        if (wLength == 16u) return 0x0002FD50u;
+        if (wLength == 40u) return 0x0002FD28u;
+        return 1u;
+    }
+    if (g_ad.active_mode == AD_MODE_GIP && wIndex == 4u) {
+        if (wLength > 40u) *RAM_EP0_LEN = 40u;
+        return (uint32_t)msos_compat_xgip10;
+    }
+    return 0u;
 }
 
 __attribute__((section(".tail_text"), used))
@@ -242,6 +396,28 @@ int32_t ad_ep0_get_desc(const uint8_t *setup) {
     uint8_t idx   = setup[2];
     uint8_t widx  = setup[4];
     uint8_t widxh = setup[5];
+
+    if (g_ad.active_mode == AD_MODE_GIP) {
+        if (dtype == 1u) { *RAM_EP0_DESC = (uint32_t)usb_dev_desc_gip; return 18; }
+        if (dtype == 2u) { *RAM_EP0_DESC = (uint32_t)usb_cfg_gip; return 64; }
+        if (dtype == 3u) {
+            if (idx == 0xEEu) { *RAM_EP0_DESC = 0x0002FD60u; return 18; }
+            if (idx == 1u) { *RAM_EP0_DESC = (uint32_t)str_mfg_ms; return 20; }
+            if (idx == 2u) { *RAM_EP0_DESC = (uint32_t)str_prod_gip; return 22; }
+            return -2;
+        }
+        if (widxh != 0u) return -1;
+        if (dtype == 0x21u && widx == 1u) {
+            *RAM_EP0_DESC = (uint32_t)(usb_cfg_gip + 41u);
+            return 9;
+        }
+        if (dtype == 0x22u && widx == 1u) {
+            *RAM_EP0_DESC = 0x0002FC5Cu;
+            *RAM_EP3_READY = 3u;
+            return 33;
+        }
+        return -1;
+    }
 
     if (dtype == 1u) { *RAM_EP0_DESC = (uint32_t)usb_dev_desc_0b22; return 18; }
     if (dtype == 2u) { *RAM_EP0_DESC = (uint32_t)usb_cfg_0b22; return 73; }
@@ -272,6 +448,96 @@ int32_t ad_ep0_get_desc(const uint8_t *setup) {
         return -1;
     }
     return -1;
+}
+
+__attribute__((section(".tail_text"), used))
+uint32_t ad_ep1_validate(uint32_t ep, const uint8_t *buf, uint32_t len) {
+    (void)ep;
+    uint8_t mode = g_ad.active_mode;
+    if (mode == AD_MODE_GIP) {
+        return (len >= 4u && len <= 64u) ? 1u : 0u;
+    }
+    if (len != 20u) return 0u;
+    if (mode == AD_MODE_HID0B22) {
+        return (buf[0] == 1u) ? 1u : 0u;
+    }
+    return (buf[0] == 0u && buf[1] == 20u) ? 1u : 0u;
+}
+
+__attribute__((section(".tail_text"), noinline))
+static uint8_t gip_next_seq(void) {
+    uint8_t s = (uint8_t)(GIP->seq + 1u);
+    if (s == 0u) s = 1u;
+    GIP->seq = s;
+    return s;
+}
+
+__attribute__((section(".tail_text"), noinline))
+static void gip_push_ack(uint8_t cmd, uint8_t flags, uint8_t seq, uint8_t plen) {
+    uint8_t next = (uint8_t)((GIP->ack_head + 1u) & 3u);
+    if (next == GIP->ack_tail) return;
+    GipAckItem *it = &GIP->acks[GIP->ack_head];
+    it->cmd   = cmd;
+    it->flags = flags;
+    it->seq   = seq;
+    it->len   = plen;
+    GIP->ack_head = next;
+}
+
+__attribute__((section(".tail_text"), used))
+void ad_ep2_out(const uint8_t *buf, uint32_t len, uint32_t ep_flag) {
+    if (ep_flag != 1u || len == 0u) return;
+    uint8_t mode = g_ad.active_mode;
+
+    if (mode == AD_MODE_XINPUT) {
+        if (len >= 2u && buf[0] == 1u && buf[1] == 3u) {
+            stock_set_xinput_rdy();
+        } else if (len >= 2u && buf[0] == 0u && buf[1] == 8u) {
+            stock_rf_enqueue(buf, len & 0xFFu, 1u, 2u);
+        }
+        return;
+    }
+    if (mode == AD_MODE_HID0B22) {
+        if (buf[0] == 3u && len >= 7u) {
+            uint32_t rlen = (len > 9u) ? 9u : len;
+            stock_rf_enqueue(buf, rlen, 1u, 2u);
+        }
+        return;
+    }
+
+    /* Mode 2: Native USB Xbox GIP OUT */
+    if (len < 4u) return;
+    uint8_t cmd   = buf[0];
+    uint8_t flags = buf[1];
+    uint8_t seq   = buf[2];
+    uint8_t plen  = buf[3];
+
+    GIP->rx_log[GIP->rx_log_idx & 7u] = cmd;
+    GIP->rx_log_idx++;
+
+    if (flags & 0x10u) {
+        gip_push_ack(cmd, flags, seq, plen);
+    }
+
+    if (cmd == 0x05u) {
+        if (len >= 5u && buf[4] == 0x00u) {
+            GIP->state = GIP_ST_ACTIVE;
+            GIP->input_dirty = 1u;
+        } else if (len >= 5u && (buf[4] == 0x01u || buf[4] == 0x04u)) {
+            static const uint8_t stop_rumble[9] = { 0x03u, 0x0Fu, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+            GIP->state = GIP_ST_SLEEP;
+            GIP->input_dirty = 0u;
+            GIP->guide_dirty = 0u;
+            stock_rf_enqueue(stop_rumble, 9u, 1u, 2u);
+        }
+    } else if (cmd == 0x09u && len >= 11u && plen >= 7u && buf[4] == 0x00u) {
+        uint8_t rf[9];
+        rf[0] = 0x03u;
+        for (uint32_t i = 0; i < 8u; i++) {
+            rf[1u + i] = (5u + i < len) ? buf[5u + i] : 0u;
+        }
+        stock_rf_enqueue(rf, 9u, 1u, 2u);
+    }
 }
 
 __attribute__((section(".tail_text"), used))
@@ -318,6 +584,218 @@ uint32_t ad_build_0b22_report(const uint8_t *rf14, uint8_t *out) {
     }
     out[19] = pads;
     return 20u;
+}
+
+__attribute__((section(".tail_text"), used))
+uint32_t ad_gip_on_rf14(const uint8_t *rf14, uint8_t *out) {
+    ad_copy(GIP->rf14, rf14, 14u);
+    uint8_t guide = (rf14[2] >> 1) & 1u;
+    if (guide != GIP->prev_guide) {
+        GIP->prev_guide  = guide;
+        GIP->guide_dirty = 1u;
+    }
+    GIP->input_dirty = 1u;
+    ad_zero(out, 20u);
+    return 20u;
+}
+
+__attribute__((section(".tail_text"), noinline))
+static void ad_hotkey_tick(uint32_t now) {
+    if (!stock_rf_connected()) {
+        GIP->last_btns    = 0u;
+        GIP->hotkey_state = 0u;
+        return;
+    }
+    uint32_t btns = GIP->last_btns;
+    if (GIP->hotkey_state == 4u) {
+        return;
+    }
+    if (GIP->hotkey_state == 2u) {
+        if ((btns & 0x3C11u) == 0u || (uint32_t)(now - GIP->hotkey_ms) >= 1200u) {
+            GIP->hotkey_state = 4u;
+            stock_tmos_start_task(*RAM_USB_TASK, 4u, 80u);
+        }
+        return;
+    }
+    if (GIP->hotkey_state == 3u) {
+        if ((btns & 0x3C11u) == 0u) {
+            GIP->hotkey_state = 0u;
+        }
+        return;
+    }
+
+    uint32_t hb = btns & 0x4623FFFFu;
+    uint8_t tgt = 0xFFu;
+    if (hb == 0x2C01u) tgt = AD_MODE_XINPUT;
+    else if (hb == 0x1C01u) tgt = AD_MODE_HID0B22;
+    else if (hb == 0x0C11u) tgt = AD_MODE_GIP;
+
+    if (tgt <= AD_MODE_GIP && tgt != g_ad.cfg.usb_mode) {
+        if (GIP->hotkey_state == 0u || GIP->hotkey_target != tgt) {
+            GIP->hotkey_state  = 1u;
+            GIP->hotkey_target = tgt;
+            GIP->hotkey_ms     = now;
+        } else if ((uint32_t)(now - GIP->hotkey_ms) >= 800u) {
+            AdConfigV1 tmp __attribute__((aligned(4)));
+            ad_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_ad.cfg, sizeof(AdConfigV1));
+            tmp.usb_mode = tgt;
+            GIP->hotkey_ms = now;
+            if (ad_cfg_save(&tmp) == 0u) {
+                ad_copy((volatile uint8_t *)&g_ad.cfg, (const uint8_t *)&tmp, sizeof(AdConfigV1));
+                static const uint8_t pulse[9] = { 0x03u, 0x03u, 0u, 0u, 60u, 60u, 8u, 0u, 0u };
+                stock_rf_enqueue(pulse, 9u, 1u, 2u);
+                GIP->hotkey_state = 2u;
+            } else {
+                GIP->hotkey_state = 3u;
+            }
+        }
+        return;
+    }
+    GIP->hotkey_state = 0u;
+}
+
+__attribute__((section(".tail_text"), noinline))
+static void gip_build_input(uint8_t *pkt) {
+    const uint8_t *rf14 = GIP->rf14;
+    uint32_t btns = (uint32_t)rf14[0]
+                  | ((uint32_t)rf14[1] << 8)
+                  | ((uint32_t)rf14[2] << 16)
+                  | ((uint32_t)rf14[3] << 24);
+    uint32_t ob = 0u;
+    for (uint32_t i = 0; i < 14u; i++) {
+        if ((btns >> gip_btn_src[i]) & 1u) ob |= (1u << gip_btn_dst[i]);
+    }
+    uint32_t lt = rf14[12];
+    uint32_t rt = rf14[13];
+    if ((btns & 0x4000u) && lt == 0u) lt = 255u;
+    if ((btns & 0x8000u) && rt == 0u) rt = 255u;
+    uint32_t lt10 = (lt << 2) | (lt >> 6);
+    uint32_t rt10 = (rt << 2) | (rt >> 6);
+
+    uint32_t lx_u = (uint32_t)rf14[4]  | ((uint32_t)rf14[5]  << 8);
+    uint32_t ly_u = (uint32_t)rf14[6]  | ((uint32_t)rf14[7]  << 8);
+    uint32_t rx_u = (uint32_t)rf14[8]  | ((uint32_t)rf14[9]  << 8);
+    uint32_t ry_u = (uint32_t)rf14[10] | ((uint32_t)rf14[11] << 8);
+
+    int32_t lx = (int16_t)(lx_u ^ 0x8000u);
+    int32_t ly = 0x8000 - (int32_t)ly_u;
+    if (ly > 32767) ly = 32767;
+    int32_t rx = (int16_t)(rx_u ^ 0x8000u);
+    int32_t ry = 0x8000 - (int32_t)ry_u;
+    if (ry > 32767) ry = 32767;
+
+    pkt[0]  = 0x20u;
+    pkt[1]  = 0x00u;
+    pkt[2]  = gip_next_seq();
+    pkt[3]  = 0x0Eu;
+    pkt[4]  = (uint8_t)ob;
+    pkt[5]  = (uint8_t)(ob >> 8);
+    pkt[6]  = (uint8_t)lt10;
+    pkt[7]  = (uint8_t)(lt10 >> 8);
+    pkt[8]  = (uint8_t)rt10;
+    pkt[9]  = (uint8_t)(rt10 >> 8);
+    pkt[10] = (uint8_t)lx;
+    pkt[11] = (uint8_t)((uint32_t)lx >> 8);
+    pkt[12] = (uint8_t)ly;
+    pkt[13] = (uint8_t)((uint32_t)ly >> 8);
+    pkt[14] = (uint8_t)rx;
+    pkt[15] = (uint8_t)((uint32_t)rx >> 8);
+    pkt[16] = (uint8_t)ry;
+    pkt[17] = (uint8_t)((uint32_t)ry >> 8);
+}
+
+__attribute__((section(".tail_text"), used))
+void ad_gip_tick(void) {
+    uint32_t now = stock_uptime_ms();
+    ad_hotkey_tick(now);
+
+    if (g_ad.active_mode != AD_MODE_GIP) return;
+
+    if (*RAM_USB_MODE != 3u) {
+        if (GIP->state != GIP_ST_OFF || GIP->configured) {
+            GIP->state       = GIP_ST_OFF;
+            GIP->configured  = 0u;
+            GIP->ack_head    = 0u;
+            GIP->ack_tail    = 0u;
+            GIP->input_dirty = 0u;
+            GIP->guide_dirty = 0u;
+            GIP->prev_guide  = 0u;
+        }
+        return;
+    }
+
+    if (GIP->seen_epoch != GIP->cfg_epoch) {
+        uint8_t ep  = GIP->cfg_epoch;
+        uint8_t cfg = GIP->configured;
+        GIP->ack_head    = 0u;
+        GIP->ack_tail    = 0u;
+        GIP->seq         = 0u;
+        GIP->input_dirty = 0u;
+        GIP->guide_dirty = 0u;
+        GIP->prev_guide  = 0u;
+        GIP->state       = cfg ? GIP_ST_WAIT_HOST : GIP_ST_OFF;
+        GIP->last_ann_ms = now - 470u;
+        GIP->seen_epoch  = ep;
+    }
+
+    if (GIP->state == GIP_ST_OFF) return;
+    if (GIP->state != GIP_ST_ACTIVE) {
+        *RAM_EP1_WD = 0u;
+    }
+
+    uint8_t pkt[32];
+
+    if (GIP->ack_tail != GIP->ack_head) {
+        const GipAckItem *it = &GIP->acks[GIP->ack_tail];
+        ad_zero(pkt, 13u);
+        pkt[0] = 0x01u;
+        pkt[1] = 0x20u;
+        pkt[2] = it->seq;
+        pkt[3] = 0x09u;
+        pkt[5] = it->cmd;
+        pkt[6] = it->flags & 0x20u;
+        pkt[7] = it->len;
+        if (stock_usb_ep_send(1u, pkt, 13u, 1u)) {
+            GIP->ack_tail = (uint8_t)((GIP->ack_tail + 1u) & 3u);
+        }
+        return;
+    }
+
+    if (GIP->state == GIP_ST_WAIT_HOST) {
+        if ((uint32_t)(now - GIP->last_ann_ms) >= 500u) {
+            pkt[0] = 0x02u;
+            pkt[1] = 0x20u;
+            pkt[2] = gip_next_seq();
+            pkt[3] = 28u;
+            ad_copy(pkt + 4u, gip_announce_payload, 28u);
+            if (stock_usb_ep_send(1u, pkt, 32u, 1u)) {
+                GIP->last_ann_ms = now;
+            }
+        }
+        return;
+    }
+
+    if (GIP->state != GIP_ST_ACTIVE) return;
+
+    if (GIP->guide_dirty) {
+        pkt[0] = 0x07u;
+        pkt[1] = 0x30u;
+        pkt[2] = gip_next_seq();
+        pkt[3] = 0x02u;
+        pkt[4] = GIP->prev_guide;
+        pkt[5] = 0x5Bu;
+        if (stock_usb_ep_send(1u, pkt, 6u, 1u)) {
+            GIP->guide_dirty = 0u;
+        }
+        return;
+    }
+
+    if (GIP->input_dirty) {
+        gip_build_input(pkt);
+        if (stock_usb_ep_send(1u, pkt, 18u, 1u)) {
+            GIP->input_dirty = 0u;
+        }
+    }
 }
 
 __attribute__((section(".tail_text"), noinline))

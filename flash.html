@@ -751,7 +751,7 @@
 
       <div class="hid-service-row">
         <span class="hint" style="margin:0; font-size:12px;">
-          Сервис USB <span class="mono">if1</span> (<span class="mono">2DC8:2066</span> или <span class="mono">2DC8:2069</span> по 2.4G-туннелю, Usage Page <span class="mono">0xFFA0</span>): дампы по <span class="mono">0xAE</span> (шаг 52 Б) и программный BOOT (<span class="mono">0x50</span>, только по USB).
+          Сервис USB <span class="mono">if1</span> (<span class="mono">2DC8:2066</span> или <span class="mono">2DC8:2069/206A</span> по 2.4G-туннелю, Usage Page <span class="mono">0xFFA0</span>): дампы по <span class="mono">0xAE</span> (шаг 52 Б) и программный BOOT (<span class="mono">0x50</span>, только по USB).
         </span>
         <div class="hid-actions">
           <button type="button" class="btn" id="btn-hid-dump-df" disabled>Дамп DataFlash (4 КБ)</button>
@@ -766,6 +766,7 @@
           <select class="select-input" id="ad-usb-mode">
             <option value="0">0 — Stock XInput (2DC8:2069)</option>
             <option value="1">1 — USB HID Xbox Elite 2 (045E:0B22)</option>
+            <option value="2">2 — Composite USB Xbox GIP (2DC8:206A, XInput + WGI 4-кан. курки)</option>
           </select>
           <label class="combo-chip">
             <input type="checkbox" id="ad-share-star">
@@ -1202,7 +1203,7 @@
             <h2 class="card-title">Карта DataFlash (WCH CH585)</h2>
             <span class="badge badge-info">MultiV2: A/B 0x400 / 0x500</span>
           </div>
-          <p class="hint"><strong>MultiV2</strong> (56 секторов) хранит <span class="mono">PersistV2</span> (<span class="mono">ConfigV1</span> + 3 per-profile MAC) атомарно в чередующихся A/B слотах <span class="mono">0x400</span> и <span class="mono">0x500</span> — страница <span class="mono">0</span> не стирается, а бонды лежат в 3 изолированных SNV-парах (<span class="mono">0x7E00/7D00</span>, <span class="mono">0x7C00/7B00</span>, <span class="mono">0x7A00/7900</span>). Адаптер v2 по-прежнему пишет <span class="mono">AdConfigV1</span> в байты <span class="mono">32..39</span> страницы <span class="mono">0</span> с пересчётом <span class="mono">CRC-16/MODBUS</span> на <span class="mono">254..255</span>.</p>
+          <p class="hint"><strong>MultiV2</strong> (56 секторов) хранит <span class="mono">PersistV2</span> (<span class="mono">ConfigV1</span> + 3 per-profile MAC) атомарно в чередующихся A/B слотах <span class="mono">0x400</span> и <span class="mono">0x500</span> — страница <span class="mono">0</span> не стирается, а бонды лежат в 3 изолированных SNV-парах (<span class="mono">0x7E00/7D00</span>, <span class="mono">0x7C00/7B00</span>, <span class="mono">0x7A00/7900</span>). <strong>Adapter v2.1</strong> (48 секторов) также хранит <span class="mono">AdPersistV2</span> (<span class="mono">AdConfigV1</span>) атомарно в A/B слотах <span class="mono">0x400</span> и <span class="mono">0x500</span> (с односторонней миграцией со смещения <span class="mono">32..39</span>); переключение режимов с геймпада — <span class="mono">Menu + LB + RB + A/B/X</span> (800 мс: <span class="mono">A</span>=XInput, <span class="mono">B</span>=0B22, <span class="mono">X</span>=GIP).</p>
           <div class="df-bar">
             <div class="df-seg" style="width: 14%; background: rgba(148,163,184,0.22); color: #e2e8f0;" title="0..31 (32 Б): сток NV (BD_ADDR, ID 26..33)">0..31 Сток</div>
             <div class="df-seg" style="width: 18%; background: rgba(34,211,238,0.25); color: #67e8f9;" title="32..67 (36 Б): наш ConfigV1">32..67 ConfigV1</div>
@@ -1473,6 +1474,7 @@
     const AD_MODE_NAMES = {
       0: "Stock XInput (2DC8:2069)",
       1: "USB HID Xbox Elite 2 (045E:0B22)",
+      2: "Composite USB Xbox GIP (2DC8:206A)",
     };
 
     function isAdapterV2Info(info) {
@@ -1480,7 +1482,7 @@
     }
 
     function buildAdConfig(usbMode, flags = 0) {
-      if (!isInt(usbMode, 0, 1)) throw new Error("usb_mode адаптера должен быть 0 или 1");
+      if (!isInt(usbMode, 0, 2)) throw new Error("usb_mode адаптера должен быть 0, 1 или 2");
       if (!isInt(flags, 0, 1)) throw new Error("flags адаптера должен быть 0 или 1");
       const buf = new Uint8Array(8);
       const dv = new DataView(buf.buffer);
@@ -1503,7 +1505,7 @@
       const usb_mode = raw[4];
       const flags = raw[5];
       const crc = dv.getUint16(6, true);
-      if (magic !== 0x4441 || ver !== 1 || size !== 8 || usb_mode > 1 || flags > 1) {
+      if (magic !== 0x4441 || ver !== 1 || size !== 8 || usb_mode > 2 || flags > 1) {
         throw new Error(`Невалидный заголовок AdConfigV1 (magic=${toHex(magic, 4)}, mode=${usb_mode}, flags=${flags})`);
       }
       const wantCrc = crc16Modbus(raw.subarray(0, 6));
@@ -1832,12 +1834,14 @@
         const filters = isLocalAd
           ? [
               { vendorId: 0x2DC8, productId: 0x2069, usagePage: 0xFFA0 },
+              { vendorId: 0x2DC8, productId: 0x206A, usagePage: 0xFFA0 },
               { vendorId: 0x2DC8, productId: 0x207D, usagePage: 0xFFA0 },
               { vendorId: 0x045E, productId: 0x0B22, usagePage: 0xFFA0 },
             ]
           : [
               { vendorId: 0x2DC8, productId: 0x2066, usagePage: 0xFFA0 },
               { vendorId: 0x2DC8, productId: 0x2069, usagePage: 0xFFA0 },
+              { vendorId: 0x2DC8, productId: 0x206A, usagePage: 0xFFA0 },
               { vendorId: 0x045E, productId: 0x0B22, usagePage: 0xFFA0 },
             ];
         const devs = await navigator.hid.requestDevice({ filters });
@@ -1849,7 +1853,7 @@
         try {
           detectHidReports(dev);
           dev.addEventListener("inputreport", onInputReport);
-          const isAdVidPid = (dev.vendorId === 0x2DC8 && (dev.productId === 0x2069 || dev.productId === 0x207D))
+          const isAdVidPid = (dev.vendorId === 0x2DC8 && (dev.productId === 0x2069 || dev.productId === 0x206A || dev.productId === 0x207D))
             || (dev.vendorId === 0x045E && dev.productId === 0x0B22);
           hidState.isLocalAdapter = isLocalAd;
           hidState.is24g = !isLocalAd && isAdVidPid;
@@ -2117,7 +2121,7 @@
         { desc: "Интерактивный выбор файла и профиля (0b13, 0b22, v2, dumper)", cmd: "python patch_xbox_ble.py" },
         { desc: "Собрать стоковый 0xAE-дампер (209 920 Б) для безопасного дампа бутлоадера", cmd: "python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p dumper" },
         { desc: "Собрать MultiV2 .dat из стока", cmd: "python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p v2" },
-        { desc: "Собрать Adapter v2 (Switchable XInput / 045E:0B22) из стока", cmd: "python patch_adapter.py -i firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat -p v2" },
+        { desc: "Собрать Adapter v2.1 (XInput / 045E:0B22 / Composite Xbox GIP 2DC8:206A) из стока", cmd: "python patch_adapter.py -i firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat -p v2" },
       ],
       "cli-flasher": [
         { desc: "Список подключённых 8BitDo-устройств с id (для --device)", cmd: "python -m core.flasher list" },
@@ -2135,7 +2139,7 @@
         { desc: "Снять дамп DataFlash (4 КБ, MultiV2 или dumper; калибровки 0x200..0x5FF)", cmd: "python -m core.config_proto dump-df dataflash.bin" },
         { desc: "Снять дамп 24 КБ бутлоадера (0x0000..0x5FFF, MultiV2 или dumper)", cmd: "python -m core.config_proto dump-boot bootloader.bin" },
         { desc: "Статус Adapter v2 и переключение режима на USB HID 045E:0B22 с ребутом", cmd: "python -m core.config_proto --adapter info" },
-        { desc: "Переключить Adapter v2 в режим 045E:0B22 и перезагрузить (0xA4)", cmd: "python -m core.config_proto --adapter ad-mode 0b22 --reboot" },
+        { desc: "Переключить Adapter v2.1 в режим Composite Xbox GIP (2DC8:206A) и перезагрузить (0xA4)", cmd: "python -m core.config_proto --adapter ad-mode gip --reboot" },
       ],
     };
 
@@ -2333,7 +2337,8 @@
 
     document.getElementById("btn-hid-enter-boot").addEventListener("click", () => {
       const devLabel = hidState.isLocalAdapter ? "2.4G адаптер" : "геймпад";
-      if (!confirm(`Перевести ${devLabel} в режим загрузчика BOOT (2DC8:2065, cmd 0x50)?`)) return;
+      const bootPid = hidState.isLocalAdapter ? "2DC8:2068" : "2DC8:2065";
+      if (!confirm(`Перевести ${devLabel} в режим загрузчика BOOT (${bootPid}, cmd 0x50)?`)) return;
       runHidAction(async () => {
         await hidSend(0x50);
         await new Promise((r) => setTimeout(r, 150));

@@ -33,6 +33,15 @@ PROFILE_NAMES = {
     PROFILE_0B22: "Xbox Elite 2 (045E:0B22)",
 }
 
+AD_MODE_XINPUT = 0
+AD_MODE_HID0B22 = 1
+AD_MODE_GIP = 2
+AD_MODE_NAMES = {
+    AD_MODE_XINPUT: "Stock XInput (2DC8:2069)",
+    AD_MODE_HID0B22: "USB HID Xbox Elite 2 (045E:0B22)",
+    AD_MODE_GIP: "Composite USB Xbox GIP (2DC8:206A)",
+}
+
 FLAG_INV_LY = 1 << 0
 FLAG_INV_RY = 1 << 1
 FLAG_SHARE_STAR = 1 << 2
@@ -109,9 +118,7 @@ class DeviceInfo:
         if self.is_dumper:
             return "Stock + 0xAE Dumper"
         if self.is_adapter_v2:
-            return {0: "Stock XInput (2DC8:2069)", 1: "USB HID Xbox Elite 2 (045E:0B22)"}.get(
-                self.active_profile, f"Unknown ({self.active_profile})"
-            )
+            return AD_MODE_NAMES.get(self.active_profile, f"Unknown ({self.active_profile})")
         return PROFILE_NAMES.get(self.active_profile, f"Unknown ({self.active_profile})")
 
 
@@ -306,14 +313,14 @@ class VendorHidClient:
         if len(rsp) < 8:
             raise OSError(f"Short AdConfigV1 response: {len(rsp)}B")
         magic, ver, size, mode, flags, crc = struct.unpack_from("<H4BH", rsp, 0)
-        if magic != 0x4441 or ver != 1 or size != 8 or mode not in (0, 1) or flags > 1:
+        if magic != 0x4441 or ver != 1 or size != 8 or mode not in AD_MODE_NAMES or flags > 1:
             raise ValueError(f"Invalid AdConfigV1 header: magic=0x{magic:04X}, mode={mode}, flags=0x{flags:02X}")
         if crc != crc16_modbus(rsp[:6]):
             raise ValueError("AdConfigV1 CRC mismatch")
         return mode, flags
 
     def set_adapter_mode(self, usb_mode: int, flags: int = 0) -> None:
-        if not isinstance(usb_mode, int) or isinstance(usb_mode, bool) or usb_mode not in (0, 1):
+        if not isinstance(usb_mode, int) or isinstance(usb_mode, bool) or usb_mode not in AD_MODE_NAMES:
             raise ValueError(f"Invalid adapter usb_mode: {usb_mode!r}")
         if not isinstance(flags, int) or isinstance(flags, bool) or not (0 <= flags <= 1):
             raise ValueError(f"Invalid adapter flags: {flags!r}")
@@ -435,7 +442,7 @@ def open_24g_adapter(
     trace: Callable[[str, bytes], None] | None = None,
     allow_idle: bool = False,
 ) -> HidTransport:
-    pids = (0x2069, 0x207D) if allow_idle else (0x2069,)
+    pids = (0x2069, 0x206A, 0x207D) if allow_idle else (0x2069, 0x206A)
     devs = [
         d for d in enumerate_devices()
         if d["role"] == "runtime" and (
@@ -443,7 +450,7 @@ def open_24g_adapter(
             or (d["vendor_id"] == 0x045E and d["product_id"] == 0x0B22)
         )
     ]
-    label = "2.4G adapter (2DC8:2069/207D or 045E:0B22)" if allow_idle else "2.4G adapter (2DC8:2069 or 045E:0B22)"
+    label = "2.4G adapter (2DC8:2069/206A/207D or 045E:0B22)" if allow_idle else "2.4G adapter (2DC8:2069/206A or 045E:0B22)"
     chosen = select_device(devs, device, label)
     return open_transport(chosen, trace=trace)
 
@@ -453,8 +460,8 @@ def main():
     parser.add_argument("--device", help="Select device by serial number or HID path")
     parser.add_argument("--trace", nargs="?", const="-", help="Log raw HID packets to stderr or file")
     target = parser.add_mutually_exclusive_group()
-    target.add_argument("--via-24g", action="store_true", help="Tunnel commands to gamepad wirelessly via 2.4G adapter (2DC8:2069 or 045E:0B22)")
-    target.add_argument("--adapter", action="store_true", help="Talk directly to 2.4G adapter locally (2DC8:2069/207D or 045E:0B22, route=0x00)")
+    target.add_argument("--via-24g", action="store_true", help="Tunnel commands to gamepad wirelessly via 2.4G adapter (2DC8:2069/206A or 045E:0B22)")
+    target.add_argument("--adapter", action="store_true", help="Talk directly to 2.4G adapter locally (2DC8:2069/206A/207D or 045E:0B22, route=0x00)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info", help="Query MultiV2 / Adapter v2 / Dumper info and current config")
     p_export = sub.add_parser("export", help="Read ConfigV1 from gamepad and save to JSON")
@@ -465,7 +472,7 @@ def main():
     sub.add_parser("reset", help="Reset ConfigV1 or Adapter v2 config to defaults")
     sub.add_parser("reboot", help="Soft-reboot gamepad or Adapter v2 via 0xA4")
     p_ad = sub.add_parser("ad-mode", help="Set Adapter v2 USB mode (requires --adapter)")
-    p_ad.add_argument("mode", choices=("xinput", "0b22"))
+    p_ad.add_argument("mode", choices=("xinput", "0b22", "gip", "0", "1", "2"))
     share_grp = p_ad.add_mutually_exclusive_group()
     share_grp.add_argument("--share-star", action="store_true", help="Map Star button to Share in 0B22 mode (preserves existing if omitted)")
     share_grp.add_argument("--no-share-star", action="store_true", help="Disable Star -> Share mapping (flags=0)")
@@ -500,10 +507,9 @@ def main():
                 print(f"Service Dumper (0xAE): ver={info.version}, feat=0x{info.features:02X} (Stock BLE, ConfigV1 unavailable)")
             elif info.is_adapter_v2:
                 saved_mode, flags = cli.read_adapter_config()
-                modes = {0: "Stock XInput (2DC8:2069)", 1: "USB HID Xbox Elite 2 (045E:0B22)"}
                 print(
                     f"Adapter v2: active={info.profile_name}, "
-                    f"saved={modes.get(saved_mode, saved_mode)}, flags=0x{flags:02X}"
+                    f"saved={AD_MODE_NAMES.get(saved_mode, saved_mode)}, flags=0x{flags:02X}"
                 )
             else:
                 cfg = cli.read_config()
@@ -513,8 +519,16 @@ def main():
             info = cli.get_info()
             if not info.is_adapter_v2:
                 raise RuntimeError("Connected adapter is not running Adapter v2 firmware")
-            mode_val = 1 if args.mode == "0b22" else 0
-            if mode_val == 0 and args.share_star:
+            mode_map = {
+                "xinput": AD_MODE_XINPUT,
+                "0": AD_MODE_XINPUT,
+                "0b22": AD_MODE_HID0B22,
+                "1": AD_MODE_HID0B22,
+                "gip": AD_MODE_GIP,
+                "2": AD_MODE_GIP,
+            }
+            mode_val = mode_map[args.mode]
+            if args.share_star and mode_val != AD_MODE_HID0B22:
                 raise ValueError("--share-star only applies to 0b22 mode")
             if args.share_star:
                 flags_val = 1
