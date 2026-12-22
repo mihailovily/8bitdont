@@ -42,6 +42,7 @@ OFF_HOTKEY_TARGET = 67
 OFF_DISC_STREAK = 68
 OFF_BLE_CONNECTED = 69
 OFF_TMOS_ACTION = 70
+OFF_RUMBLE_MIRRORED = 71
 
 PERSIST_MAGIC = 0x32503842
 PERSIST_SLOT_A = 0x0400
@@ -460,7 +461,7 @@ def run_all():
     cfg_0b13 = env.pack_cfg(
         profile=1,
         flags=0x01 | 0x04 | 0x08,  # INV_LY | SHARE_STAR | SAME_BDADDR
-        rumble_mode=1,             # MERGE_GRIP
+        rumble_mode=1,             # MIRROR_TRIG
         led_mode=2,                # OFF
         gain=(50, 100, 100, 100),
         dz=(10, 0, 20, 0),
@@ -679,63 +680,161 @@ def run_all():
     assert env_p.df_writes, "First bond must persist bd_addr[prof] to PersistV2"
     print("[PASS] Isolated SNV pairs + HOOK_BOND + HOOK_BOND_ERASE + HOOK_WIPE + first-pair BD_ADDR")
 
-    # 7. Rumble merge + gain test (LT=80 -> merged into L=80 -> 50% gain = 40; LT=0)
-    env.sim.w8(0x20009B2D, 1)
-    env.sim.write_bytes(0x200097D0, b"\x00" * 8)
-    pdata, plen = 0x2000E000, 0x2000E040
-    env.sim.write_bytes(pdata, bytes([0x0C, 80, 60, 0, 0, 10, 0, 0]))
-    env.sim.w16(plen, 8)
-    env.sim.w32(SP_INIT + 44, SENTINEL)
-    env.sim.x = [0] * 32
-    saved_regs = (8, 9, *range(18, 28))
-    saved_values = {reg: (0xA5A50000 | reg) for reg in saved_regs}
-    for reg, value in saved_values.items():
-        env.sim.x[reg] = value
-    for reg, off in ((8, 40), (9, 36), (18, 32), (19, 28), (20, 24)):
-        env.sim.w32(SP_INIT + off, saved_values[reg])
-    env.sim.x[2], env.sim.x[3] = SP_INIT, GP_INIT
-    env.sim.x[8], env.sim.x[10], env.sim.x[14] = pdata, 3, plen
-    assert env.sim.run_until(0x000126FC, {SENTINEL}) == SENTINEL
-    assert env.sim.x[2] == SP_INIT + 48 and env.sim.x[10] == 0
-    assert {reg: env.sim.x[reg] for reg in saved_regs} == saved_values
+    # 7. Rumble 5-mode matrix (0=NATIVE_4CH, 1=MIRROR_TRIG, 2=OFF, 3=TRIG_ON_PRESS, 4=TRIG_PROPORTIONAL)
+    def run_ble_rumble_cb(payload: bytes, report_id: int = 3):
+        pdata, plen = 0x2000E000, 0x2000E040
+        env.sim.write_bytes(pdata, payload)
+        env.sim.w16(plen, len(payload))
+        env.sim.w32(SP_INIT + 44, SENTINEL)
+        env.sim.x = [0] * 32
+        saved_regs = (8, 9, *range(18, 28))
+        saved_values = {reg: (0xA5A50000 | reg) for reg in saved_regs}
+        for reg, value in saved_values.items():
+            env.sim.x[reg] = value
+        for reg, off in ((8, 40), (9, 36), (18, 32), (19, 28), (20, 24)):
+            env.sim.w32(SP_INIT + off, saved_values[reg])
+        env.sim.x[2], env.sim.x[3] = SP_INIT, GP_INIT
+        env.sim.x[8], env.sim.x[10], env.sim.x[14] = pdata, report_id, plen
+        assert env.sim.run_until(0x000126FC, {SENTINEL}) == SENTINEL
+        assert env.sim.x[2] == SP_INIT + 48 and env.sim.x[10] == 0
+        assert {reg: env.sim.x[reg] for reg in saved_regs} == saved_values
 
-    pwm = [0, 0, 0, 0]
-    ticks = []
-    for _ in range(7):
+    def run_rf_rumble_cb(payload: bytes):
+        rf_buf = 0x20010900
+        env.sim.write_bytes(rf_buf, payload)
         env.sim.x = [0] * 32
         env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
+        env.sim.x[8], env.sim.x[10], env.sim.x[11] = rf_buf, rf_buf, len(payload)
+        env.sim.w32(SP_INIT + 12, SENTINEL)
+        assert env.sim.run_until(0x00014D6C, {SENTINEL}) == SENTINEL
+        assert env.sim.x[2] == SP_INIT + 16
+
+    def step_rumble_tick(intercept_curve: bool = False):
+        pwm = [0, 0, 0, 0]
+        curve_args = [None, None, None, None]
+        env.sim.x = [0] * 32
+        env.sim.x[1], env.sim.x[2], env.sim.x[3] = SENTINEL, SP_INIT, GP_INIT
+        stops = {SENTINEL, 0x200051A8}
+        if intercept_curve:
+            stops.add(0x00014FEC)
         pc = 0x000151A4
-        for _ in range(16):
-            hit = env.sim.run_until(pc, {SENTINEL, 0x200051A8})
+        for _ in range(24):
+            hit = env.sim.run_until(pc, stops)
             if hit == SENTINEL:
                 break
-            pwm[env.sim.x[10]] = env.sim.x[11]
-            pc = env.sim.x[1]
-        ticks.append(tuple(pwm))
-    assert ticks[0] == (100, 100, 0, 0), f"Unexpected kick PWM: {ticks[0]}"
-    assert ticks[6] == (64, 76, 0, 0), f"Unexpected curved PWM: {ticks[6]}"
+            if hit == 0x00014FEC:
+                curve_args[env.sim.x[11]] = env.sim.x[10]
+                pc = env.sim.x[1]
+            else:
+                pwm[env.sim.x[10]] = env.sim.x[11]
+                pc = env.sim.x[1]
+        return tuple(pwm), tuple(curve_args)
 
-    # #4: v2_rf_rumble_hook applies rumble_gain and RUMBLE_OFF to XInput 2.4G (00 08 ...)
-    rf_buf = 0x20010900
-    env.sim.write_bytes(rf_buf, bytes([0x00, 0x08, 0x00, 100, 80]))
-    env.sim.x = [0] * 32
-    env.sim.x[2], env.sim.x[3], env.sim.x[8], env.sim.x[10], env.sim.x[11] = SP_INIT, GP_INIT, rf_buf, rf_buf, 5
-    hit = env.sim.run_until(0x00014D6C, {0x00014D76, 0x00014DCE})
-    assert hit == 0x00014D76 and env.sim.read_bytes(rf_buf + 3, 2) == bytes([50, 80])
-    # Set RUMBLE_OFF via 0xA2 -> must stop active rumble immediately (#5) and mute XInput 2.4G
+    def reset_rumble_hw():
+        env.sim.w8(0x20009B2D, 1)
+        env.sim.w8(0x20009B2C, 0)
+        env.sim.w8(0x20009B3C, 0)
+        env.sim.write_bytes(0x20009B30, b"\x00" * 16)
+        env.sim.write_bytes(0x200097D0, b"\x00" * 8)
+        env.sim.w8(0x20009AF4, 0)
+        env.sim.w8(0x20009AF5, 0)
+        env.sim.w32(0x20009B04, 0)
+        env.sim.w8(0x200097D8, 0)  # stock NV ID 31 must never affect unified 4-ch engine
+
+    # mode 1 (MIRROR_TRIG): grip-only mirrors to triggers; gain=(50,100,100,50)
+    reset_rumble_hw()
+    cfg_m1 = env.pack_cfg(profile=1, flags=0x05, rumble_mode=1, led_mode=2, gain=(50, 100, 100, 50), dz=(10, 0, 20, 0))
+    assert env.send_usb(0xA2, cfg_m1) == [(0xA2, b"\x00")]
+    run_ble_rumble_cb(bytes([0x03, 0, 0, 80, 40, 10, 0, 0]), report_id=3)
+    assert env.sim.r8(0x20009B2C) == 1 and env.sim.r8(G_V2 + OFF_RUMBLE_MIRRORED) == 1
+    assert (env.sim.r8(0x20009B47), env.sim.r8(0x20009B46), env.sim.r8(0x20009B45), env.sim.r8(0x20009B44)) == (40, 40, 80, 40)
+    ticks = [step_rumble_tick()[0] for _ in range(7)]
+    assert ticks[0] == (100, 100, 80, 80), f"Unexpected mirror kick PWM: {ticks[0]}"
+    assert ticks[6] == (64, 64, 52, 36), f"Unexpected mirror curved PWM: {ticks[6]}"
+
+    # mode 1 asymmetric combined (L=80, R=40, LT=0, RT=30) -> must NOT mirror LT or overwrite RT
+    run_ble_rumble_cb(bytes([0x07, 0, 30, 80, 40, 10, 0, 0]), report_id=3)
+    assert env.sim.r8(G_V2 + OFF_RUMBLE_MIRRORED) == 0
+    assert (env.sim.r8(0x20009B47), env.sim.r8(0x20009B46), env.sim.r8(0x20009B45), env.sim.r8(0x20009B44)) == (40, 40, 0, 15)
+
+    # mode 1 trigger-only (LT=50) -> must NOT wake grips
+    run_ble_rumble_cb(bytes([0x08, 50, 0, 0, 0, 10, 0, 0]), report_id=3)
+    assert env.sim.r8(G_V2 + OFF_RUMBLE_MIRRORED) == 0
+    assert (env.sim.r8(0x20009B47), env.sim.r8(0x20009B46), env.sim.r8(0x20009B45), env.sim.r8(0x20009B44)) == (0, 0, 50, 0)
+
+    # mode 1 DInput 0x05 and XInput 2.4G/USB 00 08 mirror to triggers and scale by gain[0..3]
+    run_ble_rumble_cb(bytes([204, 102]), report_id=5)  # ~80, 40
+    assert env.sim.r8(G_V2 + OFF_RUMBLE_MIRRORED) == 1
+    assert env.sim.r16(0x20009B42) == 1000
+    assert (env.sim.r8(0x20009B47), env.sim.r8(0x20009B46), env.sim.r8(0x20009B45), env.sim.r8(0x20009B44)) == (40, 40, 80, 40)
+    run_rf_rumble_cb(bytes([0x00, 0x08, 0x00, 204, 102]))
+    assert env.sim.r8(G_V2 + OFF_RUMBLE_MIRRORED) == 1
+    assert env.sim.r16(0x20009B42) == 1000
+    assert (env.sim.r8(0x20009B47), env.sim.r8(0x20009B46), env.sim.r8(0x20009B45), env.sim.r8(0x20009B44)) == (40, 40, 80, 40)
+
+    # mode 2 (OFF) via 0xA2 -> stops active rumble immediately and mutes 00 08, 0x03, 0x05
     env.stop_rumble_calls = 0
-    cfg_off = env.pack_cfg(profile=1, flags=0x05, rumble_mode=2, led_mode=2, gain=(50, 100, 100, 100))
+    cfg_off = env.pack_cfg(profile=1, flags=0x05, rumble_mode=2, led_mode=2, gain=(50, 100, 100, 50))
     assert env.send_usb(0xA2, cfg_off) == [(0xA2, b"\x00")]
-    assert env.stop_rumble_calls == 1
-    env.stop_rumble_calls = 0
-    env.sim.write_bytes(rf_buf, bytes([0x00, 0x08, 0x00, 100, 80]))
-    env.sim.x = [0] * 32
-    env.sim.x[2], env.sim.x[3], env.sim.x[8], env.sim.x[10], env.sim.x[11] = SP_INIT, GP_INIT, rf_buf, rf_buf, 5
-    env.sim.run_until(0x00014D6C, {0x0001517E})
-    env._mock_stop_rumble()
-    hit = env.sim.run_until(env.sim.x[1], {0x00014D76, 0x00014DCE})
-    assert hit == 0x00014DCE and env.stop_rumble_calls == 1
-    # Test 0xA2 zero-gain stop + 0xA3 LED recovery in BT mode
+    assert env.stop_rumble_calls == 1 and env.sim.r8(G_V2 + OFF_RUMBLE_MIRRORED) == 0
+    for fn in (
+        lambda: run_rf_rumble_cb(bytes([0x00, 0x08, 0x00, 255, 255])),
+        lambda: run_ble_rumble_cb(bytes([0x0F, 80, 80, 80, 80, 10, 0, 0]), report_id=3),
+        lambda: run_ble_rumble_cb(bytes([255, 255]), report_id=5),
+    ):
+        reset_rumble_hw()
+        fn()
+        assert (env.sim.r8(0x20009B47), env.sim.r8(0x20009B46), env.sim.r8(0x20009B45), env.sim.r8(0x20009B44)) == (0, 0, 0, 0)
+
+    # mode 3 (TRIG_ON_PRESS): max(L,R) on pressed trigger with gain & deadzone; native 4-ch bypasses gating
+    reset_rumble_hw()
+    cfg_m3 = env.pack_cfg(profile=1, flags=0x05, rumble_mode=3, led_mode=2, gain=(100, 100, 100, 50), dz=(0, 0, 0, 20))
+    assert env.send_usb(0xA2, cfg_m3) == [(0xA2, b"\x00")]
+    run_ble_rumble_cb(bytes([0x03, 0, 0, 80, 30, 10, 0, 0]), report_id=3)
+    assert env.sim.r8(G_V2 + OFF_RUMBLE_MIRRORED) == 1
+    assert (env.sim.r8(0x20009B47), env.sim.r8(0x20009B46), env.sim.r8(0x20009B45), env.sim.r8(0x20009B44)) == (80, 30, 80, 40)
+    assert step_rumble_tick(intercept_curve=True)[1] == (80, 30, 0, 0)
+    env.sim.w8(0x20009AF5, 50)  # <= 20% DZ (51)
+    assert step_rumble_tick(intercept_curve=True)[1] == (80, 30, 0, 0)
+    env.sim.w8(0x20009AF5, 120)
+    assert step_rumble_tick(intercept_curve=True)[1] == (80, 30, 0, 40)
+    env.sim.w8(0x20009AF5, 0)
+    env.sim.w32(0x20009B04, 0x8000)  # RT stopper
+    assert step_rumble_tick(intercept_curve=True)[1] == (80, 30, 0, 40)
+
+    # Live switch mode 3 -> mode 0 immediately zeroes mirrored triggers on next tick
+    cfg_m0 = env.pack_cfg(profile=1, flags=0x05, rumble_mode=0, led_mode=2, gain=(100, 100, 100, 100), dz=(0, 0, 0, 20))
+    assert env.send_usb(0xA2, cfg_m0) == [(0xA2, b"\x00")]
+    assert step_rumble_tick(intercept_curve=True)[1] == (80, 30, 0, 0)
+
+    # Native 4-ch LT=50 in mode 3 vibrates even when triggers are released
+    assert env.send_usb(0xA2, cfg_m3) == [(0xA2, b"\x00")]
+    env.sim.w8(0x20009AF4, 0)
+    env.sim.w8(0x20009AF5, 0)
+    env.sim.w32(0x20009B04, 0)
+    run_ble_rumble_cb(bytes([0x08, 50, 0, 0, 0, 10, 0, 0]), report_id=3)
+    assert env.sim.r8(G_V2 + OFF_RUMBLE_MIRRORED) == 0
+    assert step_rumble_tick(intercept_curve=True)[1] == (0, 0, 50, 0)
+
+    # mode 4 (TRIG_PROPORTIONAL): L=100, R=0 -> ~50% at RT=128 (with DZ=0), 100% at RT=255 or stopper, 0% at RT<=DZ
+    reset_rumble_hw()
+    cfg_m4 = env.pack_cfg(profile=1, flags=0x05, rumble_mode=4, led_mode=2, gain=(100, 100, 100, 100), dz=(0, 0, 0, 0))
+    assert env.send_usb(0xA2, cfg_m4) == [(0xA2, b"\x00")]
+    run_ble_rumble_cb(bytes([0x02, 0, 0, 100, 0, 10, 0, 0]), report_id=3)
+    env.sim.w8(0x20009AF5, 128)
+    assert step_rumble_tick(intercept_curve=True)[1] == (100, 0, 0, 50)
+    env.sim.w8(0x20009AF5, 255)
+    assert step_rumble_tick(intercept_curve=True)[1] == (100, 0, 0, 100)
+    env.sim.w8(0x20009AF5, 0)
+    env.sim.w32(0x20009B04, 0x8000)
+    assert step_rumble_tick(intercept_curve=True)[1] == (100, 0, 0, 100)
+    cfg_m4_dz = env.pack_cfg(profile=1, flags=0x05, rumble_mode=4, led_mode=2, gain=(100, 100, 100, 100), dz=(0, 0, 0, 20))
+    assert env.send_usb(0xA2, cfg_m4_dz) == [(0xA2, b"\x00")]
+    env.sim.w32(0x20009B04, 0)
+    env.sim.w8(0x20009AF5, 51)
+    assert step_rumble_tick(intercept_curve=True)[1] == (100, 0, 0, 0)
+
+    # 0xA2 zero-gain stop + 0xA3 LED recovery in BT mode
     env.stop_rumble_calls = 0
     cfg_zgain = env.pack_cfg(profile=1, flags=0x05, rumble_mode=0, led_mode=2, gain=(0, 0, 0, 0))
     assert env.send_usb(0xA2, cfg_zgain) == [(0xA2, b"\x00")]
@@ -747,7 +846,34 @@ def run_all():
     assert env.led_presets == [(1, 1)]
     assert env.send_usb(0xA2, cfg_0b13) == [(0xA2, b"\x00")]
     env.sim.w8(G_V2 + OFF_BLE_CONNECTED, 0)
-    print("[PASS] Rumble MERGE_GRIP + 50% L-gain + XInput 2.4G gain/off + 0xA2 stop / 0xA3 LED restore")
+    print("[PASS] Rumble 5-mode matrix (0/1/2/3/4) + DInput 0x05/XInput 00 08 + live 3->0 + 0xA2/0xA3")
+
+    # 7b. HOOK_RF14 (0x200047AC): deadzone + INV_LY/INV_RY on rf14 (2.4G & USB), skipped when *s3 != 0
+    def run_rf14_hook(rf14_in: bytes, test_mode: int):
+        assert len(rf14_in) == 14
+        s3_va = 0x20009A6C
+        env.sim.w8(s3_va, test_mode)
+        env.sim.w32(0x20009938, 0)
+        env.sim.w32(0x2000993C, 0)
+        env.sim.write_bytes(SP_INIT + 44, rf14_in)
+        env.sim.x = [0] * 32
+        env.sim.x[1], env.sim.x[2], env.sim.x[3], env.sim.x[19] = SENTINEL, SP_INIT, GP_INIT, s3_va
+        assert env.sim.run_until(0x200047AC, {0x200047B4}, max_steps=10000) == 0x200047B4
+        assert env.sim.x[2] == SP_INIT
+        assert env.sim.x[19] == s3_va
+        return env.sim.x[10], env.sim.read_bytes(SP_INIT + 44, 14)
+
+    # cfg_0b13 is active: flags=INV_LY|SHARE_STAR|SAME_BDADDR, dz=(10, 0, 20, 0)
+    rf_src = struct.pack("<IHHHHBB", 0x00002001, 0x8800, 0x0000, 0x8000, 0x8000, 0x20, 0x77)
+    a0_ret, rf_out = run_rf14_hook(rf_src, test_mode=0)
+    assert a0_ret == 0
+    assert struct.unpack("<IHHHHBB", rf_out) == (0x00002001, 0x8000, 0xFFFF, 0x8000, 0x8000, 0x00, 0x77)
+    rf_center = struct.pack("<IHHHHBB", 0x00000000, 0x8000, 0x8000, 0x8000, 0x8000, 0x00, 0x00)
+    a0_ret, rf_out = run_rf14_hook(rf_center, test_mode=0)
+    assert a0_ret == 0 and rf_out == rf_center
+    a0_ret, rf_out = run_rf14_hook(rf_src, test_mode=1)
+    assert a0_ret == 0 and rf_out == rf_src
+    print("[PASS] HOOK_RF14 (0x200047AC): DZ + INV_LY exact center on rf14, real 0x10BE8, *s3 test-mode bypass")
 
     # 8. Profile 0 (DInput) 1:1 parity + stock GAP name + BLE rumble
     cfg_di = env.pack_cfg(profile=0, led_mode=1, paddles=(0x2000, 0, 0, 0))

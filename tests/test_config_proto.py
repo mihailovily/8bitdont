@@ -15,7 +15,9 @@ from core.config_proto import (
     PROFILE_0B13,
     PROFILE_0B22,
     ROUTE_24G_TUNNEL,
-    RUMBLE_MERGE_GRIP,
+    RUMBLE_MIRROR_TRIG,
+    RUMBLE_TRIG_ON_PRESS,
+    RUMBLE_TRIG_PROPORTIONAL,
     VendorHidClient,
 )
 from core.flasher import HidTransport, crc16_modbus
@@ -92,7 +94,7 @@ def run_all():
     custom = ConfigV1(
         ble_profile=PROFILE_0B13,
         flags=FLAG_INV_LY | FLAG_SHARE_STAR | FLAG_SAME_BDADDR,
-        rumble_mode=RUMBLE_MERGE_GRIP,
+        rumble_mode=RUMBLE_MIRROR_TRIG,
         led_mode=LED_OFF,
         rumble_gain=(80, 90, 60, 70),
         deadzone=(8, 12, 5, 10),
@@ -294,12 +296,17 @@ def run_all():
     print("[PASS] 2.4G wireless tunnel (route=0x80 -> 0x00) ping/info/read/dump")
 
     assert info.is_dumper is False and info_dumper.is_dumper is True
+    for rm in (RUMBLE_TRIG_ON_PRESS, RUMBLE_TRIG_PROPORTIONAL):
+        cfg_rm = ConfigV1(rumble_mode=rm)
+        assert ConfigV1.from_bytes(cfg_rm.to_bytes()) == cfg_rm
+        assert ConfigV1.from_dict(cfg_rm.to_dict()) == cfg_rm
     for bad_dict in (
         [],
         {"ble_profile": True},
         {"ble_prof": 1},
         {"flags": 0x10},
         {"flags": 1.5},
+        {"rumble_mode": 5},
         {"rumble_gain": "1234"},
         {"deadzone": [0, False, 0, 0]},
     ):

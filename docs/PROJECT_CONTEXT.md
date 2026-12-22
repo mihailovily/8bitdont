@@ -94,7 +94,8 @@ HidEmu name hook
 ### Runtime paths
 
 - BLE input reports pass through the replacement input builder.
-- Xbox Output Report `0x03` and stock DInput vibration Report `0x05` pass through the MultiV2 rumble handler and return through the **stock epilogue**; 2.4G RF channel `2` packets pass through `HOOK_RF_RMB` (`0x00014D6C`), routing `[0x03, ...]` 4-channel rumble to `ble_rumble_handler` and `00 08` (`len >= 5`) to the stock XInput path (`0x00014D76`) after applying `RUMBLE_OFF` (`stock_stop_rumble()` + exit `0x00014DCE`) and `rumble_gain[0..1]` scaling. `HOOK_RCURVE` (`0x0001514E`) redirects the 4-channel rumble output stage to stock's curved `0x00014FEC` (60 ms kick + floor).
+- Xbox Output Report `0x03` and stock DInput vibration Report `0x05` pass through `ble_rumble_handler()` and return through the **stock epilogue**; 2.4G RF channel `2` packets pass through `HOOK_RF_RMB` (`0x00014D6C`), routing both `[0x03, ...]` (`report_id = 3`) and `00 08` (`len >= 5`, `report_id = 5`, `dur_ms = 10000`) through `ble_rumble_handler()` and `stock_set_rumble_4ch()` (unified 4-ch engine, bypassing stock `NV ID 31` / `0x200097D8`), then exiting via `0x00014DCE`. `HOOK_RCURVE` (`0x0001514E`) routes through `v2_rumble_curve_hook()` (handling `rumble_mode` `0..4`, live trigger gating/proportional scaling via `0x20009AF4`/`0x20009AF5`/`0x20009B04` and `g_v2.rumble_mirrored` at offset `71`, plus immediate mute on live switch to mode `0/2`) to stock's curved `0x00014FEC` (60 ms kick + floor).
+- 2.4G and USB input frames (`rf14` packed at `sp + 44`) pass through `HOOK_RF14` (`0x200047AC` → `v2_rf14_transform` → `stock_tx_queue_full @ 0x00010BE8`) before `memcmp` deduplication, applying `deadzone[0..3]` and `INV_LY`/`INV_RY` identically to BLE while skipping factory test mode (`*s3 != 0`, `0x20009A6C`) and leaving raw `0x20009AFC`/`0x20009AF8` and `s1` untouched so BLE never double-transforms.
 - BLE disconnects pass through `HOOK_DISC` (`0x00012884`): clears `ble_connected = 0`; `HCI 0x15` (`POWER_OFF`) triggers instant power-off (`shdn_rsn = 6` @ `0x0001288C`), `HCI 0x13` increments `disc_streak` and resumes advertising (`0x000128A6`) ×4 before powering off on the 5th consecutive `0x13`, and all other reasons (including `0x08` Connection Timeout) reset `disc_streak = 0` and resume advertising. `HOOK_BLE_CONN` (`0x00012982`) clears `disc_streak = 0`, sets `ble_connected = 1`, and cancels pending `tmos_action = 1`.
 - Pairing completion passes through `HOOK_BOND` (`0x000129CC` → `v2_bond_post_pair`) and `HOOK_BOND_ERASE` (`0x00013956` → `v2_erase_inactive_snv`): saves updated `bd_addr[prof]` into `PersistV2` only when it changed (never touching page 0 when `CFG_FLAG_SAME_BDADDR == 0`), skips `v2_erase_inactive_snv()` if `persist_save()` fails, and erases only the inactive SNV page of the active profile. Normal reconnects perform zero DataFlash writes/erases. Stock factory wipe (`0x13692` when `*(uint32_t *)0x20017F84 == 0x9ABCDEF0`) is intercepted by `HOOK_WIPE` (`v2_factory_wipe_hook`), calling `stock_factory_wipe()` (`0x00014C3E`) and also erasing `0x7900..0x7C00` (`0B13`/`0B22`).
 - Hardware paddle remaps pass through `HOOK_PAD` (`0x200036FC` → `v2_paddle_remap` in `RAM_HELPER`), reading `pad_src[4]`/`pad_slot[4]` from SRAM `.input_rodata` and clearing the raw paddle bit whenever its remap slot is non-zero so 2.4G `rf14` packets do not emit duplicate `remapped button + P1–P4` inputs. `build_input_report_v2` iterates `orig_btns` to prevent paddle remap chaining.
@@ -156,17 +157,18 @@ The linker script is the source of truth: [`csrc/link_v2.ld`](../csrc/link_v2.ld
 | `HOOK_BOND_ERASE` | `0x00013956`, 6 B | 6/6 B (`v2_erase_inactive_snv`, active profile pair only) |
 | `HOOK_TMOS` | `0x00013C14`, 8 B | 4/8 B (`v2_tmos_hook`, `evt 0x2000` → `v2_on_tmos_2000`: preset `4/16` or `0x000139D8`) |
 | `HOOK_USB` | `0x00014590`, 18 B | 10/18 B |
-| `HOOK_RF_RMB` | `0x00014D6C`, 10 B | 4/10 B (RF ch `2` 4-ch rumble + XInput gain/`RUMBLE_OFF` trampoline) |
-| `HOOK_RCURVE` | `0x0001514E`, 4 B | 4/4 B (`j 0x00014FEC` stock kick + curve) |
-| `TAIL` | `0x0003922C`, 19920 B | **5772/19920 B (28.98%)** (`0x0003922C..0x0003A8B8`; `.tail_rodata` 570 B + `.tail_text` 5202 B) |
+| `HOOK_RF_RMB` | `0x00014D6C`, 10 B | 4/10 B (RF ch `2` `[0x03, ...]` & `00 08` → unified `ble_rumble_handler`) |
+| `HOOK_RCURVE` | `0x0001514E`, 4 B | 4/4 B (`j v2_rumble_curve_hook` → `0x00014FEC` stock kick + curve) |
+| `TAIL` | `0x0003922C`, 19920 B | **6220/19920 B (31.22%)** (`0x0003922C..0x0003AA78`) |
 | `HOOK_PAD` | `0x200036FC`, 4 B | 4/4 B (jumps to `v2_paddle_remap`) |
 | `INPUT_SLOT` | `0x200037FE..0x20003808`, 10 B | 8/10 B far trampoline |
 | `RAM_HELPER` | `0x20003808..0x20003880`, 120 B | **88/120 B (73.33%)** (`v2_paddle_remap`, SRAM self-contained) |
-| `RAM_STATE` | `0x20003880..0x20003A64`, 484 B | **80/484 B (16.53%)**, `g_v2` (72 B) + `.input_rodata` (`pad_src`/`pad_slot`, 8 B) |
+| `RAM_STATE` | `0x20003880..0x20003A64`, 484 B | **80/484 B (16.53%)**, `g_v2` (72 B, incl. `rumble_mirrored` @ 71) + `.input_rodata` (`pad_src`/`pad_slot`, 8 B) |
+| `HOOK_RF14` | `0x200047AC`, 8 B | 8/8 B (`v2_rf14_trampoline` → `v2_rf14_transform` → `0x00010BE8`) |
 
 Both `hid_report_map_0b22` (`233 B`) and `hid_report_map_0b13` (`202 B`) now live directly in Flash `.tail_rodata` (no RAM Report Map buffer needed).
 
-`TAIL` now has **14 148 B free** inside 56 sectors (`0x38000`), and the real bootloader allows Code Flash up to `0x00070000` (106 sectors / 424 KB).
+`TAIL` now has **13 700 B free** inside 56 sectors (`0x38000`), and the real bootloader allows Code Flash up to `0x00070000` (106 sectors / 424 KB).
 
 ### Current Adapter v2 memory layout
 
@@ -210,12 +212,14 @@ These addresses are revision-specific signatures, not a portable CH585 API:
 | `0x20000876` | `SYS_ResetExecute` (real ROM/highcode reset) |
 | `0x2000098C` | Stock hardware `memcpy` wrapper |
 | `0x20000D1A` | Stock page/config CRC-16 helper |
+| `0x00010BE8` | `stock_tx_queue_full` (no-arg TX queue check called right after `rf14` packing) |
 | `0x000139D8` | Stock soft-reset wrapper (writes `[0x20017F88] = 1`, disables IRQ/USB, delays 10 ms, jumps to `0x20000876`) |
 | `0x00013A34` | Stock BOOT-entry routine (writes `[0x20017F84] = 0x5A5AA5A5`, jumps to `0x00000000`) |
 | `0x00014C3E` | Stock factory wipe (erases `0x0D00`, `0x7E00`, `0x7D00` when `[0x20017F84] == 0x9ABCDEF0`; wrapped by `HOOK_WIPE`) |
 | `0x00014FEC` | Stock 4-channel rumble curve (60 ms kick + floor) |
 | `0x200036F0..0x20003744` | Stock hardware paddle-remap reader |
 | `0x200037FE` | Original BLE input-builder entry, replaced by MultiV2 trampoline |
+| `0x200047AC` | `HOOK_RF14`: right after `rf14` packing at `sp + 44`, before `0x00010BE8` and 2.4G/USB `memcmp` dedup |
 | `0x20009470` | DIS `0x2A26` Firmware Revision String (`strlen()`, 12 B max) |
 | `0x20009584` | GATT Report Map pointer |
 | `0x20009774` | Seven-byte BLE PnP ID (`0x2A50`) |
@@ -227,7 +231,10 @@ These addresses are revision-specific signatures, not a portable CH585 API:
 | `0x2000985C` | DIS `0x2A24` Model Number (fixed 4 B) |
 | `0x20009928` | `RAM_ACTIVE_SNV` (`u32`, active BLE bonding SNV page) |
 | `0x20009A2C` | `RAM_PAIR_MAGIC` (`0x87654321` re-pair, `0x12345678` pairing) |
+| `0x20009A6C` | Factory test/calibration mode flag (`*s3` at `0x200047AC`; bypasses `HOOK_RF14`) |
+| `0x20009AF4` / `0x20009AF5` | Raw analog LT / RT values (`u8`, `0..255`) read by `v2_rumble_curve_hook` |
 | `0x20009AF8` / `0x20009AFC` | Raw 16-bit right/left stick pairs |
+| `0x20009B04` | Button/trigger-stopper bitmask (`0x4000` LT, `0x8000` RT) read by `v2_rumble_curve_hook` |
 | `0x2000DC1C..0x2000DC28` | Four `u32` hardware paddle-remap slots |
 | `0x2000DC2C` | BLE input-report output buffer |
 

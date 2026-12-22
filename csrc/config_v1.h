@@ -21,9 +21,11 @@ enum {
 };
 
 enum {
-    RUMBLE_NATIVE_4CH = 0,
-    RUMBLE_MERGE_GRIP = 1,
-    RUMBLE_OFF        = 2,
+    RUMBLE_NATIVE_4CH        = 0,
+    RUMBLE_MIRROR_TRIG       = 1,
+    RUMBLE_OFF               = 2,
+    RUMBLE_TRIG_ON_PRESS     = 3,
+    RUMBLE_TRIG_PROPORTIONAL = 4,
 };
 
 enum {

@@ -214,6 +214,7 @@ for (const badObj of [
   { flags: 256 },
   { unknown_key: 1 },
   { rumble_mode: 1.5 },
+  { rumble_mode: 5 },
   { led_mode: 3 },
   { rumble_gain: [100, 100, 100] },
   { rumble_gain: [0, 101, 0, 0] },
@@ -223,6 +224,9 @@ for (const badObj of [
 ]) {
   assert.throws(() => validateConfigObject(badObj));
 }
+
+assert.equal(validateConfigObject({ rumble_mode: 3 }).rumble_mode, 3);
+assert.equal(validateConfigObject({ rumble_mode: 4 }).rumble_mode, 4);
 
 // 5. detectHidReports on vendor usagePage 0xFFA0 (prefers 0x02 IN / 0x81 OUT)
 detectHidReports({

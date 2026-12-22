@@ -841,7 +841,7 @@
                     <span class="flag-val">бит 0 • +1 (0x01)</span>
                     <span class="badge badge-live">На лету</span>
                   </div>
-                  <div class="flag-desc">Инверсия оси Y левого стика.</div>
+                  <div class="flag-desc">Инверсия оси Y левого стика (работает в <strong>BLE, 2.4G и USB</strong>).</div>
                 </div>
               </label>
               <label class="flag-item" data-bit="2">
@@ -852,7 +852,7 @@
                     <span class="flag-val">бит 1 • +2 (0x02)</span>
                     <span class="badge badge-live">На лету</span>
                   </div>
-                  <div class="flag-desc">Инверсия оси Y правого стика.</div>
+                  <div class="flag-desc">Инверсия оси Y правого стика (работает в <strong>BLE, 2.4G и USB</strong>).</div>
                 </div>
               </label>
               <label class="flag-item" data-bit="4">
@@ -890,18 +890,26 @@
               <span class="badge badge-live">На лету</span>
             </div>
             <p class="hint">Управление 4-канальной виброотдачей (рукояти L/R и импульсные курки LT/RT). Усиление задаётся в процентах от 0 до 100.</p>
-            <div class="seg-group" id="rumble-mode-group">
+            <div class="seg-group" id="rumble-mode-group" style="grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));">
               <button type="button" class="seg-btn active" data-rmode="0">
                 0 — Нативная 4-кан.
                 <small>Раздельные L, R, LT, RT</small>
               </button>
               <button type="button" class="seg-btn" data-rmode="1">
-                1 — Свести в рукояти
-                <small>L=max(L,LT), R=max(R,RT), курки 0</small>
+                1 — Дубль на курки
+                <small>При LT=RT=0: max(L,R) на оба курка; нативные как есть</small>
+              </button>
+              <button type="button" class="seg-btn" data-rmode="3">
+                3 — Курки при нажатии
+                <small>max(L,R) на нажатый курок (с учётом DZ)</small>
+              </button>
+              <button type="button" class="seg-btn" data-rmode="4">
+                4 — Адаптивные курки
+                <small>max(L,R) × глубина нажатия курка</small>
               </button>
               <button type="button" class="seg-btn" data-rmode="2">
                 2 — Выкл
-                <small>Глушит Xbox 0x03 и DInput 0x05</small>
+                <small>Глушит все 4 мотора на всех каналах</small>
               </button>
             </div>
             <div class="presets-row">
@@ -957,7 +965,7 @@
               <h2 class="card-title">Мёртвые зоны <span class="code-tag">deadzone</span></h2>
               <span class="badge badge-live">На лету</span>
             </div>
-            <p class="hint">Диапазон <span class="mono">0..50%</span> в порядке <span class="mono">[LS, RS, LT, RT]</span>. Всё внутри порога обнуляется (центр 32768 для стиков, 0 для курков), а оставшийся ход <strong>линейно растягивается</strong> до полного максимума без рывка.</p>
+            <p class="hint">Диапазон <span class="mono">0..50%</span> в порядке <span class="mono">[LS, RS, LT, RT]</span> (работает в <strong>BLE, 2.4G и USB</strong>). Всё внутри порога обнуляется (центр 32768 для стиков, 0 для курков), а оставшийся ход <strong>линейно растягивается</strong> до полного максимума без рывка.</p>
             <div class="sliders-grid">
               <div class="slider-box">
                 <div class="slider-top"><span class="slider-label">LS (Левый стик)</span><span class="slider-val" id="val-dz-0">0%</span></div>
@@ -1337,7 +1345,7 @@
 
       if (!isInt(prof, 0, 2)) throw new Error("ble_profile должен быть целым 0, 1 или 2");
       if (!isInt(flags, 0, 15)) throw new Error("flags должен быть целым 0..15");
-      if (!isInt(rmode, 0, 2)) throw new Error("rumble_mode должен быть целым 0, 1 или 2");
+      if (!isInt(rmode, 0, 4)) throw new Error("rumble_mode должен быть целым 0..4");
       if (!isInt(lmode, 0, 2)) throw new Error("led_mode должен быть целым 0, 1 или 2");
       if (!Array.isArray(gain) || gain.length !== 4 || !gain.every((x) => isInt(x, 0, 100))) {
         throw new Error("rumble_gain: массив из 4 целых 0..100");

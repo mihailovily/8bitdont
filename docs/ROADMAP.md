@@ -132,9 +132,9 @@ The stages below are ordered so all host-verifiable work finishes cleanly before
 
 ## Stage 4 — Flash Expansion & Extended Firmware Features
 
-*Status: **In progress** (56-sector expansion, `HOOK_MFG`, `HOOK_GATT`/`HOOK_RPTM`, `0x0F:0x97` fix, A/B `PersistV2`, isolated SNV bond pairs, white LED blink, and hotkey rumble are **Done** on host/simulator and ready for Gate C re-flash. BLE Feature 48, macros, live DInput battery, and grip-to-trigger rumble mirroring remain **Proposed**).*
+*Status: **In progress** (56-sector expansion, `HOOK_MFG`, `HOOK_GATT`/`HOOK_RPTM`, `0x0F:0x97` fix, A/B `PersistV2`, isolated SNV bond pairs, white LED blink, hotkey rumble, `HOOK_RF14` deadzone/`INV_LY`/`INV_RY` for 2.4G & USB, and the 5-mode unified 4-ch rumble engine are **Done** on host/simulator; BLE Feature 48, macros, and live DInput battery remain **Proposed**).*
 
-`APP_FLASH_END` is now `0x70000` (106 sectors / 424 KB) and MultiV2 uses `5772/19920 B` (**28.98%**) in its 56-sector `TAIL` (`14 148 B` free).
+`APP_FLASH_END` is now `0x70000` (106 sectors / 424 KB) and MultiV2 uses `6220/19920 B` (**31.22%**) in its 56-sector `TAIL` (`13 700 B` free).
 
 ### Planned / completed features
 
@@ -149,36 +149,7 @@ The stages below are ordered so all host-verifiable work finishes cleanly before
    - add host editor (CLI + UI) and tests for stuck outputs, mid-macro reboot, and invalid sequences.
 6. **Live DInput battery level:** replace the constant `0xE3` in `build_input_report_v2` with the stock helper (`0x20002FD4`) after confirming its ABI and comparing charging/discharging reports on hardware.
 7. **Persistence & ConfigV2 evolution:** ~~atomic A/B `PersistV2` (`0x400`/`0x500`) + isolated SNV pairs~~ *Done on MultiV2* (Adapter v2 `ad_cfg_save` still uses page 0). Keep `ConfigV1` readers compatible; introduce versioned `ConfigV2` only when new fields justify it, and never silently reinterpret `reserved`.
-8. **Grip-to-trigger rumble mirroring (`rumble_mode = 1`, replaces `RUMBLE_MERGE_GRIP`):**
-   - **Goal & target semantics** (keeps `ConfigV1` binary layout at `36 B`, offset `6`, valid range `0..2`, no DataFlash migration needed):
-     - trigger-only (`L=0, LT>0` / `R=0, RT>0`) → only the corresponding trigger vibrates;
-     - grip-only (`L>0, LT=0` / `R>0, RT=0`) → both grip and matching trigger vibrate pairwise (`LT = L`, `RT = R`);
-     - combined (`L>0, LT>0` / `R>0, RT>0`) → grips stay at `L`/`R`, triggers take `LT = max(LT, L)` and `RT = max(RT, R)`;
-     - apply `rumble_gain[0..3]` **after** mirroring so `rumble_gain[2..3]` control/soften/mute mirrored triggers as well as native trigger rumble.
-   - **Scope & cross-path parity audit** (fix inconsistencies across all rumble paths, not only Xbox `0x03`):
-     - **Xbox Report ID `0x03`** (`ble_rumble_handler`, BLE `0B13`/`0B22` and 2.4G `Adapter v2` `[0x03, ...]`): replace `lt > l -> l = lt; lt = 0` with `if (l > lt) lt = l; if (r > rt) rt = r;` before gain scaling.
-     - **DInput Report ID `0x05`** (`ble_rumble_handler`, BLE `DInput`): currently ignores `rumble_mode == 1` and keeps `lt = rt = 0`; when `rumble_mode == RUMBLE_MIRROR_TRIG`, mirror `lt = l; rt = r;` before `rumble_gain[0..3]` scaling.
-     - **XInput 2.4G (`00 08 ...`, `v2_rf_rumble_hook`)**: currently checks only `RUMBLE_OFF` and scales `buf[3..4]` by `rumble_gain[0..1]` before jumping to stock `0x00014D76` (bypassing `rumble_mode == 1` and `rumble_gain[2..3]`); update so mode `0` (`NATIVE_4CH`), mode `1` (`MIRROR_TRIG`), mode `2` (`OFF`), and all relevant `rumble_gain[0..3]` behave consistently — either via `stock_set_rumble_4ch` (verifying `buf[3..4]` scale `0..255` vs `0..100`, zero-stop handling, and duration) or by controlling the stock mirror mechanism once Phase A confirms how it works.
-     - Check remaining paths for parity (`v2_hotkey_tick` tactile pulse `(60, 60, 0, 0, 80, 0, 0)` — keep grip-only unless decided otherwise; `0xA2` immediate `stock_stop_rumble()` on `RUMBLE_OFF` or all-zero gain).
-   - **Phase A — Reverse-engineer stock rumble mirror (`NV ID 31` / `[0x200097D8]`):**
-     - disassemble `firmware/3c_plus_gp.elf` with `riscv-none-elf-objdump` to inspect `stock_xinput_rumble` (`0x0001516C`), `set_rumble_4ch` (`0x0001531C`), `rumble_tick` (`0x000151A4`), curve `0x00014FEC`, and all references to `0x200097D8` / `NV ID 31` (boot init, `0x0001450A`, `cmd 0x58` / `0x59` / `0x36`);
-     - inspect `NV ID 31` value in `dataflash_stock.bin` to confirm the factory default on real hardware;
-     - answer: (a) does stock mirror `L/R -> LT/RT` pairwise, (b) does it run only for XInput `00 08` or inside `set_rumble_4ch`, (c) does it apply any scaling/curve, and (d) can it cause unintended or double mirroring when `v2_rf_rumble_hook()` falls through to `0x00014D76` in `rumble_mode == 0`;
-     - record findings in [PROTOCOL.md](PROTOCOL.md) (sections 3 & 4).
-   - **Phase B — Planned implementation files (after Phase A):**
-     - `csrc/config_v1.h`: rename `RUMBLE_MERGE_GRIP = 1` → `RUMBLE_MIRROR_TRIG = 1`;
-     - `csrc/xbox_ble_v2.c`: implement mirroring & cross-path parity in `ble_rumble_handler()` (IDs `0x03` and `0x05`) and `v2_rf_rumble_hook()` (`00 08 ...`), applying `rumble_gain[0..3]` after mirroring;
-     - `core/config_proto.py`: rename `RUMBLE_MERGE_GRIP` → `RUMBLE_MIRROR_TRIG` (at implementation time);
-     - `flash.html`: update mode `1` button label/hint (e.g. `1 — Дублировать на курки` / `L→L+LT, R→R+RT; курки отдельно`) and keep `ConfigV1` serialization intact;
-     - `docs/PROTOCOL.md`: update `ConfigV1` `rumble_mode = 1` row and section 4 runtime notes;
-     - `tests/test_v2_sim.py`: replace test #7 (`MERGE_GRIP`) with matrix covering Xbox `0x03` (trigger-only, grip-only, `L>LT`, `LT>L`, L/R independence, post-mirror `rumble_gain[2..3]` scaling/mute), DInput `0x05` (mode `0` vs `1` + gain), XInput 2.4G `00 08` (mode `0`, `1`, `2`, gain `[0..3]`, and `[0x200097D8]` interaction), plus mode `0`/`2` non-regression;
-     - `tests/test_config_proto.py` & `tests/test_flash_html.mjs`: update constant reference and verify mode `1` parity;
-     - rebuild `patches/ble_v2_blob.json` with `csrc/build_v2.py` and run `python verify.py --check-blobs -q`.
-   - **Phase C — Hardware verification checklist:**
-     - test BLE `0B22`/`0B13`, BLE `DInput`, `Adapter v2` `0B22`, and XInput 2.4G across `rumble_mode = 0 / 1 / 2`;
-     - verify isolated left-grip, right-grip, left-trigger, and right-trigger pulses (confirming trigger-only never wakes grips and grip-only wakes matching trigger);
-     - tune/check feel with `HOOK_RCURVE` (`0x00014FEC`) and `rumble_gain[2..3]` presets (`100/100/40/40`, `100/100/0/0`).
-   - **Expected memory budget:** Flash delta near zero in `ble_rumble_handler` (small addition if `v2_rf_rumble_hook` routes `00 08` via `stock_set_rumble_4ch`), `0 B` new RAM, `0 B` new DataFlash, no new hooks expected (reuses `HOOK_RUMBLE` and `HOOK_RF_RMB`).
+8. ~~**5-mode rumble engine (`rumble_mode = 0..4`) & `HOOK_RF14` (`0x200047AC`):**~~ *Done on host/simulator (pending hardware feel/regression check).* Reworked beyond the original `0..2` proposal: all rumble paths (`0x03`, `0x05`, XInput 2.4G/USB `00 08`) route through `ble_rumble_handler()` and `stock_set_rumble_4ch()` (bypassing stock `NV ID 31` / `0x200097D8`), with `v2_rumble_curve_hook()` (`HOOK_RCURVE @ 0x0001514E`) driving modes `0` (`NATIVE_4CH`), `1` (`MIRROR_TRIG`, `max(L,R)` when `LT=RT=0`), `2` (`OFF`), `3` (`TRIG_ON_PRESS`, `max(L,R)` DZ-gated), and `4` (`TRIG_PROPORTIONAL`, `max(L,R) × depth`) using `V2State.rumble_mirrored` at offset `71` (0 B extra SRAM). `HOOK_RF14 @ 0x200047AC` applies `deadzone[0..3]` and `INV_LY`/`INV_RY` to 2.4G/USB `rf14` packets before `memcmp` dedup while bypassing factory test mode (`*s3 != 0`). Flash delta: `+448 B` in `TAIL` (`6220/19920 B`), `0 B` new SRAM, `0 B` new DataFlash.
 
 ### Memory budget record (required per feature)
 
@@ -231,5 +202,5 @@ Target image: `Ultimate_3C_Plus_Adapter_r79_V1.02.dat` (`3c_plus_ad.bin`, see [P
 ## Next actions (in order)
 
 1. **Stage 5 (2.4G adapter):** verify repeatable adapter stock recovery (`2DC8:2068` BOOT PID confirmed), flash `ad_dumper` to dump `bootloader_ad_stock.bin` / `dataflash_ad_stock.bin` (check real Flash ceiling and `0x000107A4` alignment), migrate `ad_cfg_save` to atomic A/B slots, and validate `Adapter v2` (`045E:0B22`) on hardware.
-2. **Stage 4 / Stage 2 optional features:** grip-to-trigger rumble mirroring (RE stock `NV ID 31` / `[0x200097D8]`, replace `rumble_mode = 1`, align all rumble paths), BLE Feature 48, macros (using free `0x600..0xC00` / `0xE00..0xF00`), live DInput battery, and WebHID flasher in `flash.html` vs PySide6 desktop GUI.
+2. **Stage 4 / Stage 2 optional features:** hardware-verify the 5-mode rumble engine and `HOOK_RF14` (2.4G/USB deadzone & Y-invert); BLE Feature 48, macros (using free `0x600..0xC00` / `0xE00..0xF00`), live DInput battery, and WebHID flasher in `flash.html` vs PySide6 desktop GUI.
 3. **Optional host checks:** Linux and macOS (currently hypothetical/expected compatibility; Windows and iOS `0B13` are verified).

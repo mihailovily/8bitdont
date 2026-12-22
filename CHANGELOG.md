@@ -2,6 +2,13 @@
 
 All resolved bugs, firmware fixes, host/patcher hardening, UI updates, and test additions moved out of [docs/AUDIT_NOTES.md](docs/AUDIT_NOTES.md) are recorded here. Pending items, hardware checks, and intentional boundaries remain in [docs/AUDIT_NOTES.md](docs/AUDIT_NOTES.md).
 
+## Unified `HOOK_RF14` & 5-Mode Rumble Engine (MultiV2)
+
+- **Unified `deadzone` + `INV_LY`/`INV_RY` for 2.4G and USB (`HOOK_RF14 @ 0x200047AC`):** intercepts the packed 14-byte `rf14` frame at `sp + 44` right before `stock_tx_queue_full` (`0x00010BE8`) and before 2.4G/USB `memcmp` deduplication. Skips transformation when factory test mode `*s3` (`0x20009A6C`) is nonzero and leaves `0x20009AFC`/`0x20009AF8` and `s1` untouched so BLE never double-transforms.
+- **5-mode rumble (`rumble_mode` `0..4`) via unified 4-channel engine (`csrc/config_v1.h`, `csrc/hooks_v2.S`, `csrc/xbox_ble_v2.c`, `core/config_proto.py`, `flash.html`):** replaced `RUMBLE_MERGE_GRIP` with `RUMBLE_MIRROR_TRIG = 1` (mirrors `max(L,R)` to both triggers when `LT=RT=0`, shared with modes `3/4`), added `RUMBLE_TRIG_ON_PRESS = 3` and `RUMBLE_TRIG_PROPORTIONAL = 4`, routed `00 08` XInput frames through `ble_rumble_handler()` / `stock_set_rumble_4ch()` (bypassing stock `NV ID 31` / `0x200097D8`, `dur_ms = 10000`), and redirected `HOOK_RCURVE @ 0x0001514E` to `v2_rumble_curve_hook()` using `V2State.rumble_mirrored` at offset `71` (0 B extra SRAM).
+- **Footprint:** `TAIL 6220/19920 B (31.22%)` (`0x0003922C..0x0003AA78`, `13 700 B` free), `RAM_STATE 80/484 B (16.53%)`, `HOOK_RF14 8/8 B (100%)`.
+- **Tests:** expanded `tests/test_v2_sim.py` (5-mode matrix across `0x03`/`0x05`/`00 08`, live `3->0` mute, and `HOOK_RF14`), `tests/test_config_proto.py`, and `tests/test_flash_html.mjs`.
+
 ## Stage 5 Adapter Findings & Flasher Guard
 
 - **Adapter BOOT PID confirmed on hardware (`2DC8:2068`, `8BitDo 81HLR Boot`):** distinct from the gamepad bootloader (`2DC8:2065`), preventing cross-flashing. `cmd 0x50` enters BOOT directly from `2DC8:207D`.

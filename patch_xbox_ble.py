@@ -377,6 +377,7 @@ def _apply_v2_blob(orig_bin: bytes, cfg: dict):
         ("Hook GATT cnt (0x0CB34)",   buf[0x0CB34:0x0CB38] == bytes.fromhex("4146e945")),
         ("Hook RPT mode (0x0CB98)",   buf[0x0CB98:0x0CB9C] == bytes.fromhex("2303f402")),
         ("Hook bond erase (0x0D956)", buf[0x0D956:0x0D95C] == bytes.fromhex("a16703a7019d")),
+        ("Hook RF14 (0x047B0)",       buf[0x047B0:0x047B8] == bytes.fromhex("97c000e0e780c043")),
     ]
     failed = [name for name, ok in v2_checks if not ok]
     if failed:
@@ -516,7 +517,8 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
         UI.log("STEP", "Boot/Wipe hooks -> PersistV2 A/B (0x400/0x500) + BD_ADDR/PnP/RMAP", "@ 0x0D666/0x0D692")
         UI.log("STEP", "Isolated SNV pairs + HOOK_MFG/HOOK_GATT/HOOK_RPTM/HOOK_DISC/HOOK_BLE_CONN", "@ 0x0A954..0x0D956")
         UI.log("STEP", "HidEmu_Init hook -> Xbox Wireless Controller name + LED blink", "@ 0x0CA72 (4B)")
-        UI.log("STEP", "BLE/RF Rumble hooks -> 4-ch native/merge/gain/off + HOOK_RCURVE", "@ 0x0C6FC/0x0ED6C/0x0F14E")
+        UI.log("STEP", "BLE/RF Rumble hooks -> 5-mode 4-ch/mirror/trig/gain/off + HOOK_RCURVE", "@ 0x0C6FC/0x0ED6C/0x0F14E")
+        UI.log("STEP", "RF14 hook -> deadzone + INV_LY/INV_RY for 2.4G & USB (skips test mode)", "@ 0x047B0 (8B)")
         UI.log("STEP", "USB if1 hook -> ConfigV1 (0xA0..0xA4) + memory dump (0xAE)", "@ 0x0E590 (18B)")
         UI.log("STEP", "Input trampoline + 3-profile builder (DInput / 0B13 / 0B22)", "@ 0x003802 -> tail")
         UI.log("STEP", f"Extended flash tail to 56 full sectors ({len(patched_bin)} B)", f"({meta['tail_used']}/{meta['tail_limit']}B used)")

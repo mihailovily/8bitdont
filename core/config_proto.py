@@ -39,8 +39,10 @@ FLAG_SHARE_STAR = 1 << 2
 FLAG_SAME_BDADDR = 1 << 3
 
 RUMBLE_NATIVE_4CH = 0
-RUMBLE_MERGE_GRIP = 1
+RUMBLE_MIRROR_TRIG = 1
 RUMBLE_OFF = 2
+RUMBLE_TRIG_ON_PRESS = 3
+RUMBLE_TRIG_PROPORTIONAL = 4
 
 LED_PROFILE_BLINK = 0
 LED_STOCK = 1
@@ -130,7 +132,7 @@ class ConfigV1:
 
         chk_int(self.ble_profile, PROFILE_DINPUT, PROFILE_0B22, "ble_profile")
         chk_int(self.flags, 0, 0x0F, "flags")
-        chk_int(self.rumble_mode, RUMBLE_NATIVE_4CH, RUMBLE_OFF, "rumble_mode")
+        chk_int(self.rumble_mode, RUMBLE_NATIVE_4CH, RUMBLE_TRIG_PROPORTIONAL, "rumble_mode")
         chk_int(self.led_mode, LED_PROFILE_BLINK, LED_OFF, "led_mode")
         if not isinstance(self.rumble_gain, (list, tuple)) or len(self.rumble_gain) != 4:
             raise ValueError(f"rumble_gain must have 4 elements: {self.rumble_gain!r}")

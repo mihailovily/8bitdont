@@ -14,6 +14,7 @@ extern uint8_t stock_df_read(uint32_t off, void *buf, uint32_t len, uint32_t fla
 extern uint8_t stock_df_erase(uint32_t off, uint32_t len, uint32_t flag);
 extern uint8_t stock_df_write(uint32_t off, const void *buf, uint32_t len, uint32_t flag);
 extern void stock_send_vendor_rsp(uint32_t cmd, const void *data, uint32_t len);
+extern void stock_rumble_curve(uint32_t strength, uint32_t ch);
 extern void stock_stop_rumble(void);
 extern void stock_set_rumble_4ch(
     uint32_t left, uint32_t right, uint32_t lt, uint32_t rt,
@@ -67,7 +68,7 @@ typedef struct {
     uint8_t   disc_streak;
     uint8_t   ble_connected;
     uint8_t   tmos_action;
-    uint8_t   pad;
+    uint8_t   rumble_mirrored;
 } V2State;
 
 _Static_assert(sizeof(V2State) == 72, "V2State must be 72 bytes");
@@ -107,7 +108,7 @@ V2State g_v2 = {
     .disc_streak    = 0u,
     .ble_connected  = 0u,
     .tmos_action    = 0u,
-    .pad            = 0u,
+    .rumble_mirrored = 0u,
 };
 
 __attribute__((section(".rmap_0b22"), used))
@@ -217,7 +218,8 @@ static int cfg_validate(const ConfigV1 *c) {
     if (c->magic != CFG_MAGIC || c->version != CFG_VERSION || c->size != sizeof(ConfigV1) || c->reserved != 0u) {
         return 0;
     }
-    if (c->ble_profile > PROFILE_0B22 || c->flags > 0x0Fu || c->rumble_mode > RUMBLE_OFF || c->led_mode > LED_OFF) {
+    if (c->ble_profile > PROFILE_0B22 || c->flags > 0x0Fu ||
+        c->rumble_mode > RUMBLE_TRIG_PROPORTIONAL || c->led_mode > LED_OFF) {
         return 0;
     }
     for (uint32_t i = 0; i < 4u; i++) {
@@ -320,6 +322,7 @@ void v2_boot_init(void) {
     g_v2.disc_streak    = 0u;
     g_v2.ble_connected  = 0u;
     g_v2.tmos_action    = 0u;
+    g_v2.rumble_mirrored = 0u;
 
     if (!(g_v2.persist.cfg.flags & CFG_FLAG_SAME_BDADDR)) {
         if (bd_addr_is_valid(g_v2.persist.bd_addr[prof])) {
@@ -514,6 +517,7 @@ static void v2_hotkey_tick(uint32_t btns) {
             uint32_t gl = (60u * st->persist.cfg.rumble_gain[0]) / 100u;
             uint32_t gr = (60u * st->persist.cfg.rumble_gain[1]) / 100u;
             if ((gl | gr) != 0u) {
+                st->rumble_mirrored = 0u;
                 *(volatile uint8_t *)0x20009B3Cu = 0u;
                 stock_set_rumble_4ch(gl, gr, 0u, 0u, 80u, 0u, 0u);
             }
@@ -522,24 +526,30 @@ static void v2_hotkey_tick(uint32_t btns) {
     }
 }
 
+static uint32_t apply_stick_dz(uint32_t v, uint8_t dz_pct, uint8_t invert);
+static uint32_t apply_trig_dz(uint32_t v, uint8_t dz_pct);
+
 __attribute__((section(".tail_text"), used))
 void ble_rumble_handler(const uint8_t *data, uint16_t len, uint32_t report_id) {
     uint32_t l = 0u, r = 0u, lt = 0u, rt = 0u;
     uint32_t dur_ms, delay_ms = 0u, loop_cnt = 0u;
+    uint8_t rmode = g_v2.persist.cfg.rumble_mode;
 
     if (report_id == 5u) {
         if (len < 2u) return;
-        if (g_v2.persist.cfg.rumble_mode == RUMBLE_OFF) {
+        if (rmode == RUMBLE_OFF) {
+            g_v2.rumble_mirrored = 0u;
             stock_stop_rumble();
             return;
         }
         l = ((uint32_t)data[0] * 100u + 127u) / 255u;
         r = ((uint32_t)data[1] * 100u + 127u) / 255u;
-        dur_ms = 1000u;
+        dur_ms = 10000u;
     } else {
         if (len < 6u) return;
         uint32_t dur = data[5];
-        if (dur == 0u || g_v2.persist.cfg.rumble_mode == RUMBLE_OFF) {
+        if (dur == 0u || rmode == RUMBLE_OFF) {
+            g_v2.rumble_mirrored = 0u;
             stock_stop_rumble();
             return;
         }
@@ -554,13 +564,6 @@ void ble_rumble_handler(const uint8_t *data, uint16_t len, uint32_t report_id) {
         l  = ch[1];
         rt = ch[2];
         lt = ch[3];
-
-        if (g_v2.persist.cfg.rumble_mode == RUMBLE_MERGE_GRIP) {
-            if (lt > l) l = lt;
-            if (rt > r) r = rt;
-            lt = 0u;
-            rt = 0u;
-        }
 
         delay_ms = (len >= 7u) ? (uint32_t)data[6] * 10u : 0u;
         loop_cnt = (len >= 8u) ? (uint32_t)data[7] : 0u;
@@ -580,41 +583,63 @@ void ble_rumble_handler(const uint8_t *data, uint16_t len, uint32_t report_id) {
         }
     }
 
+    uint8_t mirrored = 0u;
+    if ((lt | rt) == 0u && (l | r) != 0u &&
+        (rmode == RUMBLE_MIRROR_TRIG || rmode == RUMBLE_TRIG_ON_PRESS || rmode == RUMBLE_TRIG_PROPORTIONAL)) {
+        uint32_t m = (l > r) ? l : r;
+        lt = m;
+        rt = m;
+        mirrored = 1u;
+    }
+
     l  = (l  * g_v2.persist.cfg.rumble_gain[0]) / 100u;
     r  = (r  * g_v2.persist.cfg.rumble_gain[1]) / 100u;
     lt = (lt * g_v2.persist.cfg.rumble_gain[2]) / 100u;
     rt = (rt * g_v2.persist.cfg.rumble_gain[3]) / 100u;
 
     if ((l | r | lt | rt) == 0u) {
+        g_v2.rumble_mirrored = 0u;
         stock_stop_rumble();
         return;
     }
 
+    g_v2.rumble_mirrored = mirrored;
     *(volatile uint8_t *)0x20009B3Cu = 0u;
     stock_set_rumble_4ch(l, r, lt, rt, dur_ms, delay_ms, loop_cnt);
 }
 
 __attribute__((section(".tail_text"), used))
-uint32_t v2_rf_rumble_hook(uint8_t *buf, uint32_t len) {
+void v2_rumble_curve_hook(uint32_t strength, uint32_t ch) {
+    if (ch >= 2u && strength > 0u && g_v2.rumble_mirrored) {
+        uint8_t rm = g_v2.persist.cfg.rumble_mode;
+        if (rm == RUMBLE_NATIVE_4CH || rm == RUMBLE_OFF) {
+            strength = 0u;
+        } else if (rm == RUMBLE_TRIG_ON_PRESS || rm == RUMBLE_TRIG_PROPORTIONAL) {
+            uint32_t btns = *(const volatile uint32_t *)0x20009B04u;
+            uint32_t trig = (ch == 2u)
+                ? ((btns & 0x4000u) ? 255u : *(const volatile uint8_t *)0x20009AF4u)
+                : ((btns & 0x8000u) ? 255u : *(const volatile uint8_t *)0x20009AF5u);
+            trig = apply_trig_dz(trig, g_v2.persist.cfg.deadzone[ch]);
+            if (trig == 0u) {
+                strength = 0u;
+            } else if (rm == RUMBLE_TRIG_PROPORTIONAL) {
+                strength = (strength * trig + 127u) / 255u;
+            }
+        }
+    }
+    stock_rumble_curve(strength, ch);
+}
+
+__attribute__((section(".tail_text"), used))
+void v2_rf_rumble_hook(const uint8_t *buf, uint32_t len) {
     if (len == 0u) {
-        return 1u;
+        return;
     }
     if (buf[0] == 0x03u) {
         ble_rumble_handler(buf + 1u, (uint16_t)(len - 1u), 3u);
-        return 1u;
+    } else if (len >= 5u && buf[0] == 0x00u && buf[1] == 0x08u) {
+        ble_rumble_handler(buf + 3u, 2u, 5u);
     }
-    if (len >= 5u && buf[0] == 0x00u && buf[1] == 0x08u) {
-        if (g_v2.persist.cfg.rumble_mode == RUMBLE_OFF) {
-            stock_stop_rumble();
-            return 1u;
-        }
-        uint32_t gl = g_v2.persist.cfg.rumble_gain[0];
-        uint32_t gr = g_v2.persist.cfg.rumble_gain[1];
-        if (gl < 100u) buf[3] = (uint8_t)(((uint32_t)buf[3] * gl) / 100u);
-        if (gr < 100u) buf[4] = (uint8_t)(((uint32_t)buf[4] * gr) / 100u);
-        return 0u;
-    }
-    return 1u;
 }
 
 __attribute__((section(".tail_text"), noinline))
@@ -682,6 +707,7 @@ void usb_custom_cmd(const uint8_t *buf) {
             if (g_v2.persist.cfg.rumble_mode == RUMBLE_OFF ||
                 (g_v2.persist.cfg.rumble_gain[0] | g_v2.persist.cfg.rumble_gain[1] |
                  g_v2.persist.cfg.rumble_gain[2] | g_v2.persist.cfg.rumble_gain[3]) == 0u) {
+                g_v2.rumble_mirrored = 0u;
                 stock_stop_rumble();
             }
             rsp[0] = 0u;
@@ -925,4 +951,38 @@ void build_input_report_v2(uint32_t btns, uint32_t sticks_8b, uint32_t trig_8b) 
         buf[18] = 0u;
         buf[19] = paddles;
     }
+}
+
+__attribute__((section(".tail_text"), used))
+void v2_rf14_transform(uint8_t *rf14, uint32_t test_mode) {
+    if (test_mode != 0u) {
+        return;
+    }
+    const ConfigV1 *c = &g_v2.persist.cfg;
+    uint8_t flags = c->flags;
+    uint8_t dz0 = c->deadzone[0];
+    uint8_t dz1 = c->deadzone[1];
+    uint8_t dz2 = c->deadzone[2];
+    uint8_t dz3 = c->deadzone[3];
+    if (((flags & (CFG_FLAG_INV_LY | CFG_FLAG_INV_RY)) | dz0 | dz1 | dz2 | dz3) == 0u) {
+        return;
+    }
+    uint32_t lx = (uint32_t)rf14[4]  | ((uint32_t)rf14[5]  << 8);
+    uint32_t ly = (uint32_t)rf14[6]  | ((uint32_t)rf14[7]  << 8);
+    uint32_t rx = (uint32_t)rf14[8]  | ((uint32_t)rf14[9]  << 8);
+    uint32_t ry = (uint32_t)rf14[10] | ((uint32_t)rf14[11] << 8);
+    lx = apply_stick_dz(lx, dz0, 0u);
+    ly = apply_stick_dz(ly, dz0, flags & CFG_FLAG_INV_LY);
+    rx = apply_stick_dz(rx, dz1, 0u);
+    ry = apply_stick_dz(ry, dz1, flags & CFG_FLAG_INV_RY);
+    rf14[4]  = (uint8_t)lx;
+    rf14[5]  = (uint8_t)(lx >> 8);
+    rf14[6]  = (uint8_t)ly;
+    rf14[7]  = (uint8_t)(ly >> 8);
+    rf14[8]  = (uint8_t)rx;
+    rf14[9]  = (uint8_t)(rx >> 8);
+    rf14[10] = (uint8_t)ry;
+    rf14[11] = (uint8_t)(ry >> 8);
+    rf14[12] = (uint8_t)apply_trig_dz(rf14[12], dz2);
+    rf14[13] = (uint8_t)apply_trig_dz(rf14[13], dz3);
 }

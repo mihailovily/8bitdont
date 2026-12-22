@@ -96,7 +96,13 @@ hook_rf_rumble_entry:
 .section .hook_rcurve, "ax", @progbits
 .globl hook_rcurve_entry
 hook_rcurve_entry:
-    j     stock_rumble_curve
+    j     v2_rumble_curve_hook
+
+.section .hook_rf14, "ax", @progbits
+.globl hook_rf14_entry
+hook_rf14_entry:
+    lui   t0, %hi(v2_rf14_trampoline)
+    jalr  ra, %lo(v2_rf14_trampoline)(t0)
 
 .section .hook_pad, "ax", @progbits
 .globl hook_pad_entry
@@ -113,11 +119,18 @@ build_input_report:
 .globl v2_rf_rumble_trampoline
 v2_rf_rumble_trampoline:
     jal   ra, v2_rf_rumble_hook
-    bnez  a0, 1f
-    mv    a0, s0
-    j     stock_rf_rumble_xinput
-1:
     j     stock_rf_rumble_epilogue
+
+.globl v2_rf14_trampoline
+v2_rf14_trampoline:
+    addi  a0, sp, 44
+    lbu   a1, 0(s3)
+    addi  sp, sp, -16
+    sw    ra, 12(sp)
+    jal   ra, v2_rf14_transform
+    lw    ra, 12(sp)
+    addi  sp, sp, 16
+    j     stock_tx_queue_full
 
 .globl v2_led_gpio_hook
 v2_led_gpio_hook:

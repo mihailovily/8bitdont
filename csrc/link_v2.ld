@@ -23,6 +23,7 @@ MEMORY {
   INPUT_SLOT      (rwx) : ORIGIN = 0x200037FE, LENGTH = 10
   RAM_HELPER      (rwx) : ORIGIN = 0x20003808, LENGTH = 120
   RAM_STATE       (rwx) : ORIGIN = 0x20003880, LENGTH = 484
+  HOOK_RF14       (rwx) : ORIGIN = 0x200047AC, LENGTH = 8
 }
 
 PROVIDE(stock_led_gpio           = 0x00010334);
@@ -31,6 +32,7 @@ PROVIDE(stock_led_preset         = 0x000103D6);
 PROVIDE(stock_led_blink          = 0x00010514);
 PROVIDE(stock_is_snv_nonempty    = 0x0001086A);
 PROVIDE(stock_ble_init_cont      = 0x000109AA);
+PROVIDE(stock_tx_queue_full      = 0x00010BE8);
 PROVIDE(stock_dis_copy           = 0x00011FD8);
 PROVIDE(stock_dis_err_ret        = 0x00011FE6);
 PROVIDE(stock_dis_mfg_cont       = 0x000120A6);
@@ -95,6 +97,7 @@ SECTIONS {
   .input_slot : { KEEP(*(.input_entry)) *(.input_text .input_text.*) } > INPUT_SLOT
   .ram_helper : ALIGN(2) { *(.ram_helper .ram_helper.*) } > RAM_HELPER
   .ram_state  : ALIGN(4) { KEEP(*(.ram_state)) *(.input_rodata) } > RAM_STATE
+  .hook_rf14  : { KEEP(*(.hook_rf14)) } > HOOK_RF14
 
   /DISCARD/ : { *(.comment) *(.riscv.attributes) *(.eh_frame*) *(.note*) }
 }
