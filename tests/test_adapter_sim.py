@@ -720,24 +720,19 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert (lt10, rt10) == (514, 1023)
     assert (lx, ly, rx, ry) == (0, 32767, -16384, -32767)
 
-    # 5b. Hardware SOF pacing (bInterval=2 on EP 0x81): no SW dt gate on new RF, single settle repeat at dt >= 12 ms
+    # 5b. Continuous EP1 re-arming (bInterval=2 on EP 0x81): re-sends latest rf14 snapshot even without new RF
     env.ep1_tx.clear()
-    env.build_input(rf_gip)
     env.uptime_ms = 245
     env.loop_tick()
     assert len(env.ep1_tx) == 1 and env.ep1_tx[0][0] == 0x20
-    # No new RF input: settle must wait until dt >= 12 ms, fire once, then stay silent
+    prev_seq = env.ep1_tx[0][2]
+    prev_payload = env.ep1_tx[0][4:]
     env.ep1_tx.clear()
-    env.uptime_ms = 256
-    env.loop_tick()
-    assert env.ep1_tx == []
-    env.uptime_ms = 257
+    env.uptime_ms = 247
     env.loop_tick()
     assert len(env.ep1_tx) == 1 and env.ep1_tx[0][0] == 0x20
-    env.ep1_tx.clear()
-    env.uptime_ms = 300
-    env.loop_tick()
-    assert env.ep1_tx == []
+    assert env.ep1_tx[0][2] == ((prev_seq + 1) & 0xFF or 1)
+    assert env.ep1_tx[0][4:] == prev_payload
 
     # 6. Host sends 0x09 rumble (valid + invalid buf[4] != 0) -> E2E through MultiV2 HOOK_RF_RMB
     assert env.ep2_out(bytes([0x09, 0x00, 3, 0x09, 0x01, 0x0F, 50, 40, 64, 32, 32, 0, 0]))[0] == SENTINEL
