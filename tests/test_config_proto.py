@@ -6,10 +6,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.config_proto import (
+    AD_FLAG_GIP_RATE_MASK,
+    AD_FLAG_GIP_RATE_SHIFT,
+    AD_FLAG_VALID_MASK,
     ConfigV1,
     FLAG_INV_LY,
     FLAG_SAME_BDADDR,
     FLAG_SHARE_STAR,
+    GIP_RATE_HZ,
+    HZ_TO_GIP_RATE,
     LED_OFF,
     PADDLE_BUTTON_BITS,
     PROFILE_0B13,
@@ -19,6 +24,7 @@ from core.config_proto import (
     RUMBLE_TRIG_ON_PRESS,
     RUMBLE_TRIG_PROPORTIONAL,
     VendorHidClient,
+    validate_adapter_flags,
 )
 from core.flasher import HidTransport, crc16_modbus
 from patch_xbox_ble import apply_patches, apply_v2_patch
@@ -325,6 +331,25 @@ def run_all():
         raise AssertionError("Expected 2.4G enter_bootloader guard")
     except RuntimeError:
         pass
+
+    assert (AD_FLAG_GIP_RATE_SHIFT, AD_FLAG_GIP_RATE_MASK, AD_FLAG_VALID_MASK) == (2, 0x0C, 0x0D)
+    assert GIP_RATE_HZ == {0: 500, 1: 250, 2: 125} and HZ_TO_GIP_RATE == {500: 0, 250: 1, 125: 2}
+    for ok_f in (0x00, 0x01, 0x04, 0x05, 0x08, 0x09):
+        validate_adapter_flags(ok_f)
+    for bad_f in (0x02, 0x0C, 0x0D, 0x10, -1, True):
+        try:
+            validate_adapter_flags(bad_f)
+            raise AssertionError(f"Expected ValueError for adapter flags {bad_f!r}")
+        except ValueError:
+            pass
+    for bad_f in (0x02, 0x0C, 0x0D, 0x10):
+        body = (0x4441).to_bytes(2, "little") + bytes([1, 8, 2, bad_f])
+        rsp = bytes([0x02, 0x00, 0xA1]) + body + crc16_modbus(body).to_bytes(2, "little")
+        try:
+            VendorHidClient(StaticTransport(rsp.ljust(64, b"\x00"))).read_adapter_config()
+            raise AssertionError(f"Expected read_adapter_config ValueError for flags 0x{bad_f:02X}")
+        except ValueError:
+            pass
 
     print("ALL CONFIG_PROTO <-> V2 FIRMWARE INTEGRATION TESTS PASSED")
 

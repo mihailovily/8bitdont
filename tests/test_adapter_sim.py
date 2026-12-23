@@ -616,12 +616,28 @@ def run_v2_tests(orig_ad_bin: bytes):
     cli.reset_config()
     assert cli.read_adapter_config() == (0, 0)
 
-    # Mode 2: Native USB Xbox GIP (045E:0B00 + XGIP10) + Hotkey + Edge Cases
+    # Mode 2: Native USB Xbox GIP (045E:0B00 + XGIP10) + configurable bInterval + Hotkey + Edge Cases
+    for bad_flags in (0x02, 0x0C, 0x0D, 0x10):
+        bf_body = struct.pack("<H4B", 0x4441, 1, 8, 2, bad_flags)
+        bf_pkt = bf_body + struct.pack("<H", crc16_modbus(bf_body))
+        assert env.send_usb(0xA2, bf_pkt) == [(0xA2, b"\x01")]
+        try:
+            cli.set_adapter_mode(2, flags=bad_flags)
+            raise AssertionError(f"Expected ValueError for bad adapter flags 0x{bad_flags:02X}")
+        except ValueError:
+            pass
+
+    for flags, expected_bi in ((0x00, 2), (0x04, 4), (0x08, 8), (0x05, 4)):
+        cli.set_adapter_mode(2, flags=flags)
+        env.boot()
+        assert cli.read_adapter_config() == (2, flags)
+        hit, length, stall, ptr = env.ep0_get_desc(2)
+        assert (hit, length, stall) == (0x20002B6E, 32, 0) and env.sim.r8(ptr + 31) == expected_bi
+
     cli.set_adapter_mode(2, flags=0)
     env.boot()
     assert cli.get_info().active_profile == 2
     assert env.sim.read_bytes(0x2000E000 + 24, 14) == bytes([0, 0, 0, 0, 0, 0x80, 0, 0x80, 0, 0x80, 0, 0x80, 0, 0])
-    assert env.sim.read_bytes(0x2000E080, 64) == bytes(64)
     assert env.validate_ep1(bytes(20)) == 0
     assert env.validate_ep1(bytes([0x20, 0x00, 1, 0x22]) + bytes(34)) == 1
 
@@ -693,11 +709,6 @@ def run_v2_tests(orig_ad_bin: bytes):
     env.ep2_out(bytes([0x05, 0x30, 1, 1, 0x00]))
     env.ep2_out(bytes([0x0A, 0x30, 2, 3, 0x00, 0x01, 0x14]))
     assert env.sim.read_bytes(0x2000E028, 3) == bytes([0x04, 0x05, 0x0A])  # rx_log @ 0x2000E028
-    assert env.sim.read_bytes(0x2000E080, 12) == bytes([
-        0x04, 0x20, 0x00, 0x00,
-        0x05, 0x30, 0x01, 0x00,
-        0x0A, 0x30, 0x03, 0x00,
-    ])  # GIP_RX_DETAIL @ 0x2000E080
     env.uptime_ms = 240
     env.loop_tick()
     env.loop_tick()

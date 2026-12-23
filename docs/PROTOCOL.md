@@ -287,7 +287,7 @@ Send a 64 B Output Report on `if1` with Report ID `0x81`, `buf[0] = 0x00`, `buf[
 | `2` | `u8` | `version` | `1` |
 | `3` | `u8` | `size` | `8` |
 | `4` | `u8` | `usb_mode` | **Implemented:** `0` = Stock XInput (`2DC8:2069`, 1000 Hz), `1` = legacy USB HID `045E:0B22`, `2` = Native USB Xbox GIP (`045E:02D1`, ~333 Hz). **Planned v2.2:** rework `1` → clean DInput (`2DC8:206B`, 1000 Hz + `P1–P4` + PID `0x0F`), add `3` = DualSense (`054C:0CE6` / optional `054C:0DF2` Edge, 1000 Hz); default `0` |
-| `5` | `u8` | `flags` | Bit `0` = `SHARE_STAR` (Star button → Share in Mode 1); *planned bit `1` = DualSense Edge `0DF2` in Mode 3*; default `0` |
+| `5` | `u8` | `flags` | Bit `0` = `SHARE_STAR` (Star button → Share in Mode 1); *planned bit `1` = DualSense Edge `0DF2` in Mode 3 (reserved, rejected)*; bits `2..3` (`0x0C`) = GIP polling rate (`0` = `500 Hz` / `bInterval=2`, `1` = `250 Hz` / `4`, `2` = `125 Hz` / `8`, `3` = rejected); bits `4..7` = reserved (`0`); default `0` |
 | `6..7` | `u16` | `crc16` | Adapter CRC-16 (`0x20000F7C`) over bytes `0..5` |
 
 Mode-switch hotkey: hold `Menu + LB + RB + A/B/X` (exact button mask `0x4623FFFF`, matching gamepad) for 800 ms (`A` → `0`, `B` → `1`, `X` → `2`; *planned `Y` → `3` DualSense*), saves to A/B `0x400`/`0x500`, sends an 80 ms grip pulse on RF ch `2`, waits for button release (1200 ms fallback), latches `hotkey_state = 4`, and triggers `TMOS event 4`. Skips erasing/writing if `tgt == g_ad.cfg.usb_mode`; latches `hotkey_state = 3` without rumble/reboot/retry on DataFlash failure until buttons are released. **Hardware-verified.**

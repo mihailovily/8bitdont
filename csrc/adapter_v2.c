@@ -107,6 +107,7 @@ typedef struct {
     uint16_t         desc_off;
     uint32_t         last_in_ms;
     uint8_t          active_tail;
+    uint8_t          cfg_desc[32];
 } GipState;
 
 _Static_assert(__builtin_offsetof(GipState, last_btns) == 0, "last_btns offset");
@@ -116,7 +117,6 @@ _Static_assert(sizeof(GipState) <= 128u, "GipState size");
 /* 0x2000D9D8 is the unused _sbrk heap base (ptr @ 0x20008238; malloc/_sbrk_r
  * at 0x2EE50..0x2F7E0 have no callers in stock firmware); sp starts at 0x20020000. */
 #define GIP ((GipState *)0x2000E000u)
-#define GIP_RX_DETAIL ((volatile uint8_t *)0x2000E080u)
 
 __attribute__((section(".ram_state"), used))
 AdState g_ad = {
@@ -297,7 +297,8 @@ static void ad_cfg_defaults(AdConfigV1 *c) {
 __attribute__((section(".tail_text"), noinline))
 static int ad_cfg_validate(const AdConfigV1 *c) {
     if (c->magic != AD_CFG_MAGIC || c->version != AD_CFG_VER || c->size != sizeof(AdConfigV1)) return 0;
-    if (c->usb_mode > AD_MODE_GIP || c->flags > 1u) return 0;
+    if (c->usb_mode > AD_MODE_GIP) return 0;
+    if ((c->flags & ~0x0Du) != 0u || (c->flags & 0x0Cu) == 0x0Cu) return 0;
     return c->crc16 == CALL_AD_CRC16(c, sizeof(AdConfigV1) - 2u);
 }
 
@@ -367,7 +368,6 @@ static void ad_persist_load(void) {
 __attribute__((section(".tail_text"), used))
 void ad_boot_init(void) {
     ad_zero((volatile uint8_t *)GIP, sizeof(GipState));
-    ad_zero(GIP_RX_DETAIL, 64u);
     GIP->rf14[5]  = 0x80u;
     GIP->rf14[7]  = 0x80u;
     GIP->rf14[9]  = 0x80u;
@@ -427,7 +427,13 @@ int32_t ad_ep0_get_desc(const uint8_t *setup) {
 
     if (g_ad.active_mode == AD_MODE_GIP) {
         if (dtype == 1u) { *RAM_EP0_DESC = (uint32_t)usb_dev_desc_gip; return 18; }
-        if (dtype == 2u) { *RAM_EP0_DESC = (uint32_t)usb_cfg_gip; return 32; }
+        if (dtype == 2u) {
+            ad_copy((uint8_t *)GIP->cfg_desc, usb_cfg_gip, 32u);
+            uint8_t r = (g_ad.cfg.flags >> 2) & 3u;
+            GIP->cfg_desc[31] = (r <= 2u) ? (uint8_t)(2u << r) : 2u;
+            *RAM_EP0_DESC = (uint32_t)GIP->cfg_desc;
+            return 32;
+        }
         if (dtype == 3u) {
             if (idx == 0xEEu) { *RAM_EP0_DESC = 0x0002FD60u; return 18; }
             if (idx == 1u) { *RAM_EP0_DESC = (uint32_t)str_mfg_ms; return 20; }
@@ -528,16 +534,7 @@ void ad_ep2_out(const uint8_t *buf, uint32_t len, uint32_t ep_flag) {
     uint8_t seq   = buf[2];
     uint8_t plen  = buf[3];
 
-    uint8_t log_i = GIP->rx_log_idx;
-    GIP->rx_log[log_i & 7u] = cmd;
-    if (log_i < 16u) {
-        volatile uint8_t *d = GIP_RX_DETAIL + ((uint32_t)log_i << 2);
-        d[0] = cmd;
-        d[1] = flags;
-        d[2] = plen;
-        d[3] = (len >= 5u) ? buf[4] : 0u;
-    }
-    GIP->rx_log_idx = (uint8_t)(log_i + 1u);
+    GIP->rx_log[GIP->rx_log_idx++ & 7u] = cmd;
 
     if (flags & 0x10u) {
         gip_push_ack(cmd, flags, seq, plen);

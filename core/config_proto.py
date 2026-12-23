@@ -42,6 +42,22 @@ AD_MODE_NAMES = {
     AD_MODE_GIP: "Native USB Xbox GIP (045E:02D1)",
 }
 
+AD_FLAG_GIP_RATE_SHIFT = 2
+AD_FLAG_GIP_RATE_MASK = 0x0C
+AD_FLAG_VALID_MASK = 0x0D
+GIP_RATE_HZ = {0: 500, 1: 250, 2: 125}
+HZ_TO_GIP_RATE = {500: 0, 250: 1, 125: 2}
+
+
+def validate_adapter_flags(flags: int) -> None:
+    if (
+        not isinstance(flags, int)
+        or isinstance(flags, bool)
+        or (flags & ~AD_FLAG_VALID_MASK) != 0
+        or (flags & AD_FLAG_GIP_RATE_MASK) == AD_FLAG_GIP_RATE_MASK
+    ):
+        raise ValueError(f"Invalid adapter flags: {flags!r}")
+
 FLAG_INV_LY = 1 << 0
 FLAG_INV_RY = 1 << 1
 FLAG_SHARE_STAR = 1 << 2
@@ -313,7 +329,14 @@ class VendorHidClient:
         if len(rsp) < 8:
             raise OSError(f"Short AdConfigV1 response: {len(rsp)}B")
         magic, ver, size, mode, flags, crc = struct.unpack_from("<H4BH", rsp, 0)
-        if magic != 0x4441 or ver != 1 or size != 8 or mode not in AD_MODE_NAMES or flags > 1:
+        if (
+            magic != 0x4441
+            or ver != 1
+            or size != 8
+            or mode not in AD_MODE_NAMES
+            or (flags & ~AD_FLAG_VALID_MASK) != 0
+            or (flags & AD_FLAG_GIP_RATE_MASK) == AD_FLAG_GIP_RATE_MASK
+        ):
             raise ValueError(f"Invalid AdConfigV1 header: magic=0x{magic:04X}, mode={mode}, flags=0x{flags:02X}")
         if crc != crc16_modbus(rsp[:6]):
             raise ValueError("AdConfigV1 CRC mismatch")
@@ -322,8 +345,7 @@ class VendorHidClient:
     def set_adapter_mode(self, usb_mode: int, flags: int = 0) -> None:
         if not isinstance(usb_mode, int) or isinstance(usb_mode, bool) or usb_mode not in AD_MODE_NAMES:
             raise ValueError(f"Invalid adapter usb_mode: {usb_mode!r}")
-        if not isinstance(flags, int) or isinstance(flags, bool) or not (0 <= flags <= 1):
-            raise ValueError(f"Invalid adapter flags: {flags!r}")
+        validate_adapter_flags(flags)
         body = struct.pack("<H4B", 0x4441, 1, 8, usb_mode, flags)
         rsp = self._exchange(CMD_WRITE_CFG, body + struct.pack("<H", crc16_modbus(body)), timeout_ms=800)
         if not rsp or rsp[0] != 0:
@@ -477,6 +499,9 @@ def main():
     share_grp.add_argument("--share-star", action="store_true", help="Map Star button to Share in 0B22 mode (preserves existing if omitted)")
     share_grp.add_argument("--no-share-star", action="store_true", help="Disable Star -> Share mapping (flags=0)")
     p_ad.add_argument("--reboot", action="store_true", help="Reboot adapter to apply new USB mode")
+    p_rate = sub.add_parser("ad-rate", help="Set Adapter v2 GIP polling rate in Hz (requires --adapter)")
+    p_rate.add_argument("hz", type=int, choices=(500, 250, 125))
+    p_rate.add_argument("--reboot", action="store_true", help="Reboot adapter to apply new GIP rate")
     p_df = sub.add_parser("dump-df", help="Dump DataFlash via 0xAE")
     p_df.add_argument("out", type=Path)
     p_df.add_argument("--size", type=lambda x: int(x, 0), default=0x1000)
@@ -485,8 +510,8 @@ def main():
     args = parser.parse_args()
     if args.adapter and args.cmd in ("export", "apply"):
         raise ValueError(f"Command {args.cmd!r} is for gamepad ConfigV1; use --via-24g or direct USB")
-    if args.cmd == "ad-mode" and not args.adapter:
-        raise ValueError("Command 'ad-mode' requires --adapter")
+    if args.cmd in ("ad-mode", "ad-rate") and not args.adapter:
+        raise ValueError(f"Command '{args.cmd}' requires --adapter")
 
     trace_fn, trace_close = make_trace_logger(args.trace)
     tr = None
@@ -507,9 +532,12 @@ def main():
                 print(f"Service Dumper (0xAE): ver={info.version}, feat=0x{info.features:02X} (Stock BLE, ConfigV1 unavailable)")
             elif info.is_adapter_v2:
                 saved_mode, flags = cli.read_adapter_config()
+                rate_code = (flags & AD_FLAG_GIP_RATE_MASK) >> AD_FLAG_GIP_RATE_SHIFT
+                gip_hz = GIP_RATE_HZ[rate_code]
                 print(
                     f"Adapter v2: active={info.profile_name}, "
-                    f"saved={AD_MODE_NAMES.get(saved_mode, saved_mode)}, flags=0x{flags:02X}"
+                    f"saved={AD_MODE_NAMES.get(saved_mode, saved_mode)}, "
+                    f"flags=0x{flags:02X}, gip_rate={gip_hz}Hz"
                 )
             else:
                 cfg = cli.read_config()
@@ -530,15 +558,27 @@ def main():
             mode_val = mode_map[args.mode]
             if args.share_star and mode_val != AD_MODE_HID0B22:
                 raise ValueError("--share-star only applies to 0b22 mode")
+            _, cur_flags = cli.read_adapter_config()
             if args.share_star:
-                flags_val = 1
+                flags_val = (cur_flags & AD_FLAG_GIP_RATE_MASK) | 1
             elif args.no_share_star:
-                flags_val = 0
+                flags_val = cur_flags & AD_FLAG_GIP_RATE_MASK
             else:
-                _, cur_flags = cli.read_adapter_config()
-                flags_val = cur_flags & 1
+                flags_val = cur_flags & AD_FLAG_VALID_MASK
             cli.set_adapter_mode(mode_val, flags_val)
             print(f"Adapter mode saved: {args.mode} (flags=0x{flags_val:02X}).")
+            if args.reboot:
+                cli.reboot()
+                print("Adapter reboot acknowledged.")
+        elif args.cmd == "ad-rate":
+            info = cli.get_info()
+            if not info.is_adapter_v2:
+                raise RuntimeError("Connected adapter is not running Adapter v2 firmware")
+            cur_mode, cur_flags = cli.read_adapter_config()
+            rate_code = HZ_TO_GIP_RATE[args.hz]
+            new_flags = (cur_flags & ~AD_FLAG_GIP_RATE_MASK) | (rate_code << AD_FLAG_GIP_RATE_SHIFT)
+            cli.set_adapter_mode(cur_mode, new_flags)
+            print(f"Adapter GIP rate saved: {args.hz}Hz (flags=0x{new_flags:02X}).")
             if args.reboot:
                 cli.reboot()
                 print("Adapter reboot acknowledged.")
