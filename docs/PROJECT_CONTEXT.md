@@ -46,6 +46,8 @@ The physical gamepad completed **Gates A–C** including the **56-sector (`0x380
 | `patches/` | Precompiled `v1`, `MultiV2`, `dumper`, `ad_dumper`, and `ad_v2` sections consumed by the patchers |
 | `core/flasher.py` | HID bootloader transport, safe range validation, tracing, device selection, incremental writes, and post-write CRC verification |
 | `core/config_proto.py` | `ConfigV1` / `AdConfigV1` serialization, JSON import/export, and USB / 2.4G-tunnel / local-adapter vendor client |
+| `core/device_manager.py` | Shared UI backend: `.dat` scanner & section validation, `HID_LOCK`, device probing, `smart_flash()` (`207D`/BOOT wait & deferred backup), timestamped dump paths, and process-tree-safe `BuildController` |
+| `tui.py` | Textual TUI (`8bitdont` console script): Flash, Adapter v2, Gamepad MultiV2, `0xAE` Service, and Build/Patch tabs strictly on top of `core/` |
 | `tests/` | RV32 simulator, stock differential tests, protocol integration (dumper & 2.4G tunnel), adapter dumper/v2 & E2E GP↔AD tests, `flash.html` JS tests, rumble timelines, and failure-path tests |
 | `tools/` | Reverse-engineering and ELF-build helpers for gamepad and 2.4G adapter (archived one-off scripts in `tools/archive/`); not required for normal patching |
 | `firmware/` | Local stock and generated images; ignored by Git |
@@ -301,6 +303,7 @@ These are regression-test requirements, not merely historical notes.
 | Four-channel rumble timelines (`0x14FEC` curve) | Yes | Yes, including PWM interception | Yes (verified via Steam and `hidapi`) |
 | Flasher failure handling & tracing | Yes | Yes, mock transport | Yes (`--auto-boot`, incremental writes, CRC verify, `OP_FINISH` ACK) |
 | Browser WebHID helper (`flash.html`) | Yes | JS logic/protocol tested (Node) | No |
+| Textual TUI (`tui.py` + `core/device_manager.py`) | Yes | Syntax & `device_manager` smoke checks passed (interactive TUI not yet hardware-tested) | No |
 | 2.4G wireless config tunnel (`--via-24g`) | Yes | Yes, simulated route strip | **Yes** (`0xAE` tail `0x7FFD` & `0xA4` reboot verified) |
 | Extended bootloader acceptance | Yes (`0x38000`, 56 sectors) | Self-consistent mock (`0x70000`) | **Yes** (`0x38000` / 56 sectors accepted; bootloader allows `0x6000..0x70000`) |
 | Windows/iOS/Linux/macOS interoperability | Yes | Descriptor/report checks (`0x0F:0x97`, 18 GATT attrs, `"Microsoft"`) | **Windows & iOS OK** (`IG_00` `Prob: 0 / 0x00000000`, `slot: 0`, iOS `0B13` no warnings, isolated `0B22 ↔ 0B13 ↔ DInput`); Linux/macOS hypothetical (untested) |

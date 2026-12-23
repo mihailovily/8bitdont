@@ -2,6 +2,12 @@
 
 All resolved bugs, firmware fixes, host/patcher hardening, UI updates, and test additions moved out of [docs/AUDIT_NOTES.md](docs/AUDIT_NOTES.md) are recorded here. Pending items, hardware checks, and intentional boundaries remain in [docs/AUDIT_NOTES.md](docs/AUDIT_NOTES.md).
 
+## Textual TUI (`tui.py`) & Shared `core/device_manager.py` Layer (23.12.2026)
+
+- **Added `core/device_manager.py`:** extracted shared `.dat` scanning & pre-boot `validate_dat_sections()`, `HID_LOCK`, device summary probing, `smart_flash()` (deferred `.dat` backup after device discovery, `OSError` retry on hotplug, `_pick_boot_device()` handling foreign non-empty serial bootloaders, `2DC8:207D`/BOOT waiting), `open_client_for_target()`, `timestamped_dump_path()`, and lock-guarded `BuildController` (`taskkill /F /T /PID` on Windows, `os.killpg` on POSIX, and `patches/*.json` snapshot restore on cancelled `verify`).
+- **Added `tui.py` (Textual TUI, `8bitdont` script):** `cfdisk`/`nmtui`-style 5-tab interface (**Flash / Adapter / Gamepad / Service / Build**) with `F1`–`F5`/`1`–`5` tab switching (`Select.expanded`-aware), `F6` refresh, `F9` event log toggle, `ConfirmModal` guards, `Text.from_ansi()` build log rendering, 2-row paddle selectors (`PR`/`PL`, `L4`/`R4`), `on_unmount()` cancellation cleanup, main-thread-only widget reads, atomic `_begin_task()`/`_end_task()` (`threading.Event`), `cli.get_info()` guards before `0xA2`/`0xA3`/`0xA4`, and `SHARE_STAR` disabled outside Adapter Mode 1 (`0B22`).
+- **Verification:** `py_compile`, `core/device_manager.py` smoke checks (10/10 `.dat` valid, all 7 build presets, `_pick_boot_device`, `BuildController`, `timestamped_dump_path`), `tests/test_flasher.py`, and `tests/test_config_proto.py` passed. Interactive TUI runtime & hardware validation remain pending.
+
 ## Adapter v2.1 — Mode 2 `045E:0B00` (Xbox Elite Series 2 GIP), `ad-rate` & Tooling (23.12.2026)
 
 - **Mode 2 upgraded to `045E:0B00` (Xbox Elite Series 2 GIP, hardware-verified; commits `2bb9f55`, `a544061`, `0ff6967`):**

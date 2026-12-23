@@ -47,11 +47,24 @@ Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10
 - **To patch firmware:** Python 3.13+ (standard library only; `pyproject.toml` requires `>=3.13`). Precompiled patch blobs are stored in `patches/`.
 - **To rebuild C patches from source (`csrc/`):** `riscv-none-elf-gcc` (e.g., xPack GNU RISC-V Embedded GCC).
 - **To flash/configure:** the `hidapi` Python package and a compatible native HID backend.
+- **To run the Textual TUI (`tui.py`):** `textual` (installed via `poetry install`, entry point `8bitdont = "tui:main"`).
 - **Stock firmware:** `Ultimate_3C_Plus_r79_V1.02.dat` (not included in this repository). Place it in `firmware/` or the repository root.
 
 ## Usage
 
-### Interactive TUI
+### Textual TUI (`tui.py`)
+
+Full-screen terminal interface (`cfdisk`/`nmtui` style) backed by `core/device_manager.py` (shared layer for future PySide6 reuse):
+
+```bash
+poetry run 8bitdont
+# or:
+poetry run python tui.py
+```
+
+Controls: **`F1`–`F5`** (or **`1`–`5`** outside inputs/dropdowns) switch **Flash / Adapter / Gamepad / Service / Build**, arrows/`Tab`/`Enter` navigate, **`F6`** refreshes `.dat` and HID devices, **`F9`** toggles the event log, and **`q`/`Ctrl+Q`** quits.
+
+### Interactive Patcher CLI (`patch_xbox_ble.py`)
 
 ```bash
 python patch_xbox_ble.py
@@ -170,12 +183,14 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 ├── patch_xbox_ble.py       # Interactive / CLI firmware patcher (reads patches/*.json)
 ├── patch_adapter.py        # Stock-size 0xAE dumper & Adapter v2 patcher for 2.4G adapter
 ├── verify.py               # Unified build, --check-blobs parity, patch, and test runner
+├── tui.py                  # Textual TUI (Flash / Adapter / Gamepad / Service / Build) on top of core/
 ├── flash.html              # Single-file WebHID configurator, dumper, Poetry toggle & CLI cheat sheets (RU)
 ├── r79_tool.py             # r79 decrypt/encrypt & checksum utility
 ├── r79_masks.json          # Recovered 256-entry r79 mask table
 ├── core/
 │   ├── flasher.py          # HID bootloader client, tracing, device selection & safety checks
-│   └── config_proto.py     # ConfigV1/AdConfigV1 codec & USB / 2.4G-tunnel / adapter vendor client
+│   ├── config_proto.py     # ConfigV1/AdConfigV1 codec & USB / 2.4G-tunnel / adapter vendor client
+│   └── device_manager.py   # Shared .dat scanner, smart_flash, HID lock & BuildController for UI frontends
 ├── patches/                # Precompiled v1, MultiV2, gamepad/adapter dumper & Adapter v2 blobs
 │   ├── ble_blobs.json
 │   ├── ble_v2_blob.json
