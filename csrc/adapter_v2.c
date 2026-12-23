@@ -105,6 +105,8 @@ typedef struct {
     volatile uint8_t desc_active;
     volatile uint8_t desc_seq;
     uint16_t         desc_off;
+    uint32_t         last_in_ms;
+    uint8_t          active_tail;
 } GipState;
 
 _Static_assert(__builtin_offsetof(GipState, last_btns) == 0, "last_btns offset");
@@ -114,6 +116,7 @@ _Static_assert(sizeof(GipState) <= 128u, "GipState size");
 /* 0x2000D9D8 is the unused _sbrk heap base (ptr @ 0x20008238; malloc/_sbrk_r
  * at 0x2EE50..0x2F7E0 have no callers in stock firmware); sp starts at 0x20020000. */
 #define GIP ((GipState *)0x2000E000u)
+#define GIP_RX_DETAIL ((volatile uint8_t *)0x2000E080u)
 
 __attribute__((section(".ram_state"), used))
 AdState g_ad = {
@@ -171,11 +174,11 @@ const uint8_t hid_report_map_0b22[233] = {
     0xC0, 0xC0,
 };
 
-/* Mode 2: Native USB Xbox GIP (045E:02D1 + XGIP10) */
+/* Mode 2: Native USB Xbox GIP (045E:0B00 + XGIP10) */
 __attribute__((section(".tail_rodata"), used))
 const uint8_t usb_dev_desc_gip[18] = {
     0x12, 0x01, 0x00, 0x02, 0xFF, 0x47, 0xD0, 0x40,
-    0x5E, 0x04, 0xD1, 0x02, 0x14, 0x01, 0x01, 0x02,
+    0x5E, 0x04, 0x00, 0x0B, 0x08, 0x04, 0x01, 0x02,
     0x03, 0x01,
 };
 
@@ -199,8 +202,8 @@ const uint8_t msos_compat_xgip10[40] = {
 __attribute__((section(".tail_rodata")))
 static const uint8_t gip_announce_payload[28] = {
     0x7E, 0xED, 0x5A, 0x3C, 0x8B, 0x01, 0x00, 0x00,
-    0x5E, 0x04, 0xD1, 0x02,
-    0x03, 0x00, 0x00, 0x00, 0xBC, 0x08, 0x00, 0x00,
+    0x5E, 0x04, 0x00, 0x0B,
+    0x04, 0x00, 0x08, 0x00, 0xBC, 0x08, 0x00, 0x00,
     0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 
@@ -208,7 +211,7 @@ __attribute__((section(".tail_rodata")))
 static const uint8_t gip_metadata[198] = {
     0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC6, 0x00,
     0x87, 0x00, 0x16, 0x00, 0x1B, 0x00, 0x1C, 0x00, 0x23, 0x00, 0x29, 0x00, 0x46, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x06, 0x01, 0x02, 0x03,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04, 0x00, 0x08, 0x00, 0x00, 0x06, 0x01, 0x02, 0x03,
     0x04, 0x06, 0x07, 0x05, 0x01, 0x04, 0x05, 0x06, 0x0A, 0x01, 0x1A, 0x00, 0x57, 0x69, 0x6E, 0x64,
     0x6F, 0x77, 0x73, 0x2E, 0x58, 0x62, 0x6F, 0x78, 0x2E, 0x49, 0x6E, 0x70, 0x75, 0x74, 0x2E, 0x47,
     0x61, 0x6D, 0x65, 0x70, 0x61, 0x64, 0x04, 0x56, 0xFF, 0x76, 0x97, 0xFD, 0x9B, 0x81, 0x45, 0xAD,
@@ -217,7 +220,7 @@ static const uint8_t gip_metadata[198] = {
     0xE7, 0x1F, 0xF3, 0xB8, 0x86, 0x73, 0xE9, 0x40, 0xA9, 0xF8, 0x2F, 0x21, 0x26, 0x3A, 0xCF, 0xB7,
     0x77, 0xCE, 0x34, 0x7A, 0xE2, 0x7D, 0xC6, 0x45, 0x8C, 0xA4, 0x00, 0x42, 0xC0, 0x8B, 0xD9, 0x4A,
     0x02,
-    0x17, 0x00, 0x20, 0x0E, 0x00, 0x01, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x17, 0x00, 0x20, 0x22, 0x00, 0x01, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x17, 0x00, 0x09, 0x09, 0x00, 0x01, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -267,6 +270,9 @@ static const uint8_t gip_btn_dst[14] = {
 
 __attribute__((section(".tail_rodata")))
 static const uint8_t pad_src[4] = { 30, 25, 21, 26 };
+
+__attribute__((section(".tail_rodata")))
+static const uint8_t gip_stop_rumble_pkt[9] = { 0x03u, 0x0Fu, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
 
 __attribute__((section(".tail_text"), noinline))
 static void ad_copy(volatile uint8_t *dst, const volatile uint8_t *src, uint32_t n) {
@@ -361,6 +367,7 @@ static void ad_persist_load(void) {
 __attribute__((section(".tail_text"), used))
 void ad_boot_init(void) {
     ad_zero((volatile uint8_t *)GIP, sizeof(GipState));
+    ad_zero(GIP_RX_DETAIL, 64u);
     GIP->rf14[5]  = 0x80u;
     GIP->rf14[7]  = 0x80u;
     GIP->rf14[9]  = 0x80u;
@@ -521,8 +528,16 @@ void ad_ep2_out(const uint8_t *buf, uint32_t len, uint32_t ep_flag) {
     uint8_t seq   = buf[2];
     uint8_t plen  = buf[3];
 
-    GIP->rx_log[GIP->rx_log_idx & 7u] = cmd;
-    GIP->rx_log_idx++;
+    uint8_t log_i = GIP->rx_log_idx;
+    GIP->rx_log[log_i & 7u] = cmd;
+    if (log_i < 16u) {
+        volatile uint8_t *d = GIP_RX_DETAIL + ((uint32_t)log_i << 2);
+        d[0] = cmd;
+        d[1] = flags;
+        d[2] = plen;
+        d[3] = (len >= 5u) ? buf[4] : 0u;
+    }
+    GIP->rx_log_idx = (uint8_t)(log_i + 1u);
 
     if (flags & 0x10u) {
         gip_push_ack(cmd, flags, seq, plen);
@@ -538,17 +553,19 @@ void ad_ep2_out(const uint8_t *buf, uint32_t len, uint32_t ep_flag) {
             GIP->state    = GIP_ST_ACTIVE;
             GIP->sent_seq = (uint8_t)(GIP->rf_seq - 1u);
         } else if (len >= 5u && (buf[4] == 0x01u || buf[4] == 0x04u)) {
-            static const uint8_t stop_rumble[9] = { 0x03u, 0x0Fu, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
-            GIP->state      = GIP_ST_SLEEP;
-            GIP->sent_seq   = GIP->rf_seq;
-            GIP->guide_sent = GIP->prev_guide;
-            stock_rf_enqueue(stop_rumble, 9u, 1u, 2u);
+            GIP->state       = GIP_ST_SLEEP;
+            GIP->sent_seq    = GIP->rf_seq;
+            GIP->guide_sent  = GIP->prev_guide;
+            GIP->active_tail = 0u;
+            stock_rf_enqueue(gip_stop_rumble_pkt, 9u, 1u, 2u);
         }
     } else if (cmd == 0x09u && len >= 11u && plen >= 7u && buf[4] == 0x00u) {
+        uint32_t avail = 4u + (uint32_t)plen;
+        if (avail > len) avail = len;
         uint8_t rf[9];
         rf[0] = 0x03u;
         for (uint32_t i = 0; i < 8u; i++) {
-            rf[1u + i] = (5u + i < len) ? buf[5u + i] : 0u;
+            rf[1u + i] = (5u + i < avail) ? buf[5u + i] : 0u;
         }
         stock_rf_enqueue(rf, 9u, 1u, 2u);
     }
@@ -711,6 +728,14 @@ static void gip_build_input(uint8_t *pkt, const uint8_t *rf14) {
     pkt[15] = (uint8_t)((uint32_t)rx >> 8);
     pkt[16] = (uint8_t)ry;
     pkt[17] = (uint8_t)((uint32_t)ry >> 8);
+    ad_zero(pkt + 18u, 20u);
+    pkt[3] = 0x22u;
+    uint8_t pads = 0u;
+    for (uint32_t i = 0; i < 4u; i++) {
+        if ((btns >> pad_src[i]) & 1u) pads |= (uint8_t)(1u << i);
+    }
+    pkt[18] = pads;
+    pkt[19] = 0u;
 }
 
 __attribute__((section(".tail_text"), used))
@@ -722,6 +747,9 @@ void ad_gip_tick(void) {
 
     if (*RAM_USB_MODE != 3u) {
         if (GIP->state != GIP_ST_OFF || GIP->configured) {
+            if (GIP->state == GIP_ST_ACTIVE && stock_rf_connected()) {
+                stock_rf_enqueue(gip_stop_rumble_pkt, 9u, 1u, 2u);
+            }
             GIP->state       = GIP_ST_OFF;
             GIP->configured  = 0u;
             GIP->ack_head    = 0u;
@@ -729,11 +757,15 @@ void ad_gip_tick(void) {
             GIP->sent_seq    = GIP->rf_seq;
             GIP->guide_sent  = GIP->prev_guide;
             GIP->desc_active = 0u;
+            GIP->active_tail = 0u;
         }
         return;
     }
 
     if (GIP->seen_epoch != GIP->cfg_epoch) {
+        if (GIP->state == GIP_ST_ACTIVE && stock_rf_connected()) {
+            stock_rf_enqueue(gip_stop_rumble_pkt, 9u, 1u, 2u);
+        }
         uint8_t ep  = GIP->cfg_epoch;
         uint8_t cfg = GIP->configured;
         GIP->ack_head    = 0u;
@@ -742,8 +774,10 @@ void ad_gip_tick(void) {
         GIP->sent_seq    = GIP->rf_seq;
         GIP->guide_sent  = GIP->prev_guide;
         GIP->desc_active = 0u;
+        GIP->active_tail = 0u;
         GIP->state       = cfg ? GIP_ST_WAIT_HOST : GIP_ST_OFF;
         GIP->last_ann_ms = now - 470u;
+        GIP->last_in_ms  = now;
         GIP->seen_epoch  = ep;
     }
 
@@ -824,16 +858,26 @@ void ad_gip_tick(void) {
                 GIP->guide_sent = g;
             }
         } else {
-            uint8_t s;
-            uint8_t snap[14];
-            do {
-                s = GIP->rf_seq;
-                ad_copy(snap, GIP->rf14, 14u);
-            } while (s != GIP->rf_seq);
-            gip_build_input(pkt, snap);
-            if (stock_usb_ep_send(1u, pkt, 18u, 1u)) {
-                GIP->seq      = pkt[2];
-                GIP->sent_seq = s;
+            if (GIP->sent_seq != GIP->rf_seq) {
+                GIP->last_in_ms  = now;
+                GIP->active_tail = 1u;
+            }
+            if (GIP->active_tail) {
+                if (GIP->sent_seq == GIP->rf_seq && (uint32_t)(now - GIP->last_in_ms) >= 200u) {
+                    GIP->active_tail = 0u;
+                } else {
+                    uint8_t s;
+                    uint8_t snap[14];
+                    do {
+                        s = GIP->rf_seq;
+                        ad_copy(snap, GIP->rf14, 14u);
+                    } while (s != GIP->rf_seq);
+                    gip_build_input(pkt, snap);
+                    if (stock_usb_ep_send(1u, pkt, 38u, 1u)) {
+                        GIP->seq      = pkt[2];
+                        GIP->sent_seq = s;
+                    }
+                }
             }
         }
     }

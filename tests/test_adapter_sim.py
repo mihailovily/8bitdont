@@ -616,18 +616,20 @@ def run_v2_tests(orig_ad_bin: bytes):
     cli.reset_config()
     assert cli.read_adapter_config() == (0, 0)
 
-    # Mode 2: Native USB Xbox GIP (045E:02D1 + XGIP10) + Hotkey + Edge Cases
+    # Mode 2: Native USB Xbox GIP (045E:0B00 + XGIP10) + Hotkey + Edge Cases
     cli.set_adapter_mode(2, flags=0)
     env.boot()
     assert cli.get_info().active_profile == 2
     assert env.sim.read_bytes(0x2000E000 + 24, 14) == bytes([0, 0, 0, 0, 0, 0x80, 0, 0x80, 0, 0x80, 0, 0x80, 0, 0])
+    assert env.sim.read_bytes(0x2000E080, 64) == bytes(64)
     assert env.validate_ep1(bytes(20)) == 0
-    assert env.validate_ep1(bytes([0x20, 0x00, 1, 0x0E]) + bytes(14)) == 1
+    assert env.validate_ep1(bytes([0x20, 0x00, 1, 0x22]) + bytes(34)) == 1
 
-    # 1. GET_DESCRIPTOR for 045E:02D1, bDeviceClass=0xFF/0x47/0xD0, 32B cfg, 0xEE -> 0x2FD60, Microsoft / Controller
+    # 1. GET_DESCRIPTOR for 045E:0B00, bDeviceClass=0xFF/0x47/0xD0, bcdDevice=0x0408, 32B cfg, 0xEE -> 0x2FD60, Microsoft / Controller
     hit, length, stall, ptr = env.ep0_get_desc(1)
     assert (hit, length, stall) == (0x20002B6E, 18, 0)
-    assert env.sim.read_bytes(ptr + 4, 8) == bytes.fromhex("ff47d0405e04d102")
+    assert env.sim.read_bytes(ptr + 4, 8) == bytes.fromhex("ff47d0405e04000b")
+    assert env.sim.read_bytes(ptr + 12, 2) == bytes.fromhex("0804")
     hit, length, stall, ptr = env.ep0_get_desc(2)
     assert (hit, length, stall) == (0x20002B6E, 32, 0)
     assert env.sim.read_bytes(ptr + 31, 1) == b"\x02"  # EP 0x81 bInterval = 2 ms (USB SOF 500 Hz)
@@ -663,6 +665,7 @@ def run_v2_tests(orig_ad_bin: bytes):
     env.uptime_ms = 230
     env.loop_tick()
     assert len(env.ep1_tx) == 1 and len(env.ep1_tx[0]) == 32 and env.ep1_tx[0][:4] == bytes([0x02, 0x20, 1, 28])
+    assert env.ep1_tx[0][12:20] == bytes([0x5E, 0x04, 0x00, 0x0B, 0x04, 0x00, 0x08, 0x00])
     assert env.sim.r32(0x20008514) == 0  # watchdog cleared right after Announce send
     env.uptime_ms = 235
     env.loop_tick()
@@ -682,12 +685,19 @@ def run_v2_tests(orig_ad_bin: bytes):
     meta_blob = env.ep1_tx[0][6:] + env.ep1_tx[1][5:] + env.ep1_tx[2][5:] + env.ep1_tx[3][6:]
     assert len(meta_blob) == 198 and meta_blob[:4] == bytes([0x10, 0x00, 0x01, 0x00])
     assert bytes.fromhex("77ce347ae27dc6458ca40042c08bd94a") in meta_blob
+    assert bytes([0x17, 0x00, 0x20, 0x22]) in meta_blob
+    assert meta_blob[0x26:0x2B] == bytes([0x01, 0x04, 0x00, 0x08, 0x00])
 
     # 4. Host sends 0x05 Power On & 0x0A LED -> two 13B 0x01 ACKs & GIP_ST_ACTIVE
     env.ep1_tx.clear()
     env.ep2_out(bytes([0x05, 0x30, 1, 1, 0x00]))
     env.ep2_out(bytes([0x0A, 0x30, 2, 3, 0x00, 0x01, 0x14]))
     assert env.sim.read_bytes(0x2000E028, 3) == bytes([0x04, 0x05, 0x0A])  # rx_log @ 0x2000E028
+    assert env.sim.read_bytes(0x2000E080, 12) == bytes([
+        0x04, 0x20, 0x00, 0x00,
+        0x05, 0x30, 0x01, 0x00,
+        0x0A, 0x30, 0x03, 0x00,
+    ])  # GIP_RX_DETAIL @ 0x2000E080
     env.uptime_ms = 240
     env.loop_tick()
     env.loop_tick()
@@ -696,7 +706,7 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert env.ep1_tx[1] == bytes([0x01, 0x20, 2, 0x09, 0x00, 0x0A, 0x20, 0x03, 0, 0, 0, 0, 0])
     assert env.sim.r8(0x2000E007) == 2  # GIP_ST_ACTIVE
 
-    # 5. HOOK_IN with unaligned rf14 (+1B) under strict_align -> 6B 0x07 Guide & 18B 0x20 Input, zeroed stock out
+    # 5. HOOK_IN with unaligned rf14 (+1B) under strict_align -> 6B 0x07 Guide & 38B 0x20 Input, zeroed stock out
     env.ep1_tx.clear()
     btns_test = (1 << 0) | (1 << 13) | (1 << 17)  # Menu + A + Guide/Home
     rf_gip = struct.pack("<IHHHHBB", btns_test, 0x8000, 0x0000, 0x4000, 0xFFFF, 0x80, 0xFF)
@@ -714,28 +724,45 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert len(env.ep1_tx) == 2
     assert env.ep1_tx[0][:6] == bytes([0x07, 0x30, env.ep1_tx[0][2], 0x02, 1, 0x5B]) and len(env.ep1_tx[0]) == 6
     inp = env.ep1_tx[1]
-    assert len(inp) == 18 and inp[0] == 0x20 and inp[3] == 0x0E
+    assert len(inp) == 38 and inp[0] == 0x20 and inp[3] == 0x22
     ob, lt10, rt10, lx, ly, rx, ry = struct.unpack_from("<HHHhhhh", inp, 4)
     assert ob == ((1 << 2) | (1 << 4))  # Menu + A
     assert (lt10, rt10) == (514, 1023)
     assert (lx, ly, rx, ry) == (0, 32767, -16384, -32767)
+    assert inp[18:] == bytes(20)
 
-    # 5b. Continuous EP1 re-arming (bInterval=2 on EP 0x81): re-sends latest rf14 snapshot even without new RF
+    # 5a. Extended 38B 0x20 Input paddle bits: R4=bit30->P1, PR=bit25->P2, L4=bit21->P3, PL=bit26->P4
+    for pad_bit, expected_pad in ((30, 0x01), (25, 0x02), (21, 0x04), (26, 0x08),
+                                  ((1 << 30) | (1 << 25) | (1 << 21) | (1 << 26), 0x0F)):
+        env.ep1_tx.clear()
+        btns_pad = btns_test | (pad_bit if pad_bit > 31 else (1 << pad_bit))
+        rf_pad = struct.pack("<IHHHHBB", btns_pad, 0x8000, 0x0000, 0x4000, 0xFFFF, 0x80, 0xFF)
+        env.build_input(rf_pad)
+        env.uptime_ms += 2
+        env.loop_tick()
+        assert len(env.ep1_tx) == 1
+        pinp = env.ep1_tx[0]
+        assert len(pinp) == 38 and pinp[0] == 0x20 and pinp[3] == 0x22
+        assert pinp[18] == expected_pad and pinp[19] == 0 and pinp[20:] == bytes(18)
+
+    # 5b. Continuous 200 ms active tail, then idle silence until next rf14
     env.ep1_tx.clear()
-    env.uptime_ms = 245
+    env.uptime_ms = 300
     env.loop_tick()
     assert len(env.ep1_tx) == 1 and env.ep1_tx[0][0] == 0x20
-    prev_seq = env.ep1_tx[0][2]
-    prev_payload = env.ep1_tx[0][4:]
     env.ep1_tx.clear()
-    env.uptime_ms = 247
+    env.uptime_ms = 460
+    env.loop_tick()
+    assert env.ep1_tx == []
+    env.build_input(rf_gip)
+    env.uptime_ms = 461
     env.loop_tick()
     assert len(env.ep1_tx) == 1 and env.ep1_tx[0][0] == 0x20
-    assert env.ep1_tx[0][2] == ((prev_seq + 1) & 0xFF or 1)
-    assert env.ep1_tx[0][4:] == prev_payload
 
-    # 6. Host sends 0x09 rumble (valid + invalid buf[4] != 0) -> E2E through MultiV2 HOOK_RF_RMB
+    # 6. Host sends 0x09 rumble (valid + invalid buf[4] != 0 + short plen padded USB pkt) -> E2E through MultiV2 HOOK_RF_RMB
     assert env.ep2_out(bytes([0x09, 0x00, 3, 0x09, 0x01, 0x0F, 50, 40, 64, 32, 32, 0, 0]))[0] == SENTINEL
+    hit, ch, gip_rf_short = env.ep2_out(bytes([0x09, 0x00, 4, 0x07, 0x00, 0x0F, 0x50, 0x40, 0x64, 0x32, 0x32, 0xAA, 0xBB]))
+    assert hit == 0x20000D44 and ch == 2 and gip_rf_short == bytes([0x03, 0x0F, 0x50, 0x40, 0x64, 0x32, 0x32, 0x00, 0x00])
     hit, ch, gip_rf = env.ep2_out(bytes([0x09, 0x00, 3, 0x09, 0x00, 0x0F, 0x50, 0x40, 0x64, 0x32, 0x32, 0x00, 0x00]))
     assert hit == 0x20000D44 and ch == 2 and gip_rf == bytes([0x03, 0x0F, 0x50, 0x40, 0x64, 0x32, 0x32, 0x00, 0x00])
     gp_env.sim.w8(0x20009B2D, 1)
@@ -769,15 +796,17 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert hit == 0x20000D44 and ch == 2 and stop_rf1 == bytes([0x03, 0x0F, 0, 0, 0, 0, 0, 0, 0])
     assert env.sim.r8(0x2000E007) == 3
 
-    # 7c. Switch to IDLE (207D, RAM_USB_MODE=5) resets GIP state without touching EP1 or rx_log
+    # 7c. Switch to IDLE (207D, RAM_USB_MODE=5) resets GIP state and stops rumble without touching EP1 or rx_log
     env.ep2_out(bytes([0x05, 0x30, 7, 1, 0x00]))
     env.build_input(rf_gip)
     rx_log_before = env.sim.read_bytes(0x2000E028, 8)
     env.ep1_tx.clear()
+    env.rf_enqueued.clear()
     env.sim.w32(0x20008294, 5)
     env.uptime_ms = 2500
     env.loop_tick()
     assert env.ep1_tx == [] and env.sim.r8(0x2000E007) == 0 and env.sim.r8(0x2000E005) == 0
+    assert env.rf_enqueued == [(2, 1, bytes([0x03, 0x0F, 0, 0, 0, 0, 0, 0, 0]))]
     assert env.sim.read_bytes(0x2000E028, 8) == rx_log_before
     env.sim.w32(0x20008294, 3)
 
@@ -838,11 +867,16 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert env.tmos_tasks == [(7, 4, 80)]
     assert env.sim.r8(0x2000E00E) == 4
 
-    # 9. HOOK_RESET drops GIP session back to GIP_ST_OFF
+    # 9. HOOK_RESET drops GIP session back to GIP_ST_OFF and stops rumble in loop_tick (not ISR)
+    env.ep2_out(bytes([0x05, 0x30, 8, 1, 0x00]))
+    assert env.sim.r8(0x2000E007) == 2
+    env.rf_enqueued.clear()
     env.call_usb_reset()
+    assert env.rf_enqueued == []
     env.uptime_ms = 11000
     env.loop_tick()
     assert env.sim.r8(0x2000E005) == 0 and env.sim.r8(0x2000E007) == 0
+    assert env.rf_enqueued == [(2, 1, bytes([0x03, 0x0F, 0, 0, 0, 0, 0, 0, 0]))]
 
     # Simulate flashing the 48-sector Adapter v2.1 .dat through BootloaderClient
     hdr_ad, _ = decrypt_dat(find_adapter_dat(None), load_seed_table())
@@ -854,7 +888,7 @@ def run_v2_tests(orig_ad_bin: bytes):
     stats = bl_cli.flash_sections([sec])
     assert stats["written_sectors"] == 48 and stats["total_bytes"] == 0x30000
     assert bl_tr.flash[0x6000 : 0x6000 + 0x30000] == enc_ad[28:] and bl_tr.finished
-    print("[PASS] Adapter v2.1 (XInput/0B22/GIP 02D1 + XGIP10 + Hotkey + A/B 0x400/0x500 + 48-sector flash + E2E GP<->AD)")
+    print("[PASS] Adapter v2.1 (XInput/0B22/GIP 0B00 + XGIP10 + Hotkey + A/B 0x400/0x500 + 48-sector flash + E2E GP<->AD)")
 
 
 if __name__ == "__main__":
