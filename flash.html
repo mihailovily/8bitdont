@@ -817,7 +817,7 @@
           <select class="select-input" id="ad-usb-mode">
             <option value="0">0 — Stock XInput (2DC8:2069)</option>
             <option value="1">1 — USB HID Xbox Elite 2 (045E:0B22)</option>
-            <option value="2">2 — Native USB Xbox GIP (045E:0B00, XInput + WGI 4-кан. курки + P1–P4)</option>
+            <option value="2">2 — Native USB Xbox Elite 2 GIP (045E:0B00, XInput + WGI 4-кан. курки + P1–P4)</option>
           </select>
           <label class="combo-chip">
             <input type="checkbox" id="ad-share-star">
@@ -1573,7 +1573,7 @@
     const AD_MODE_NAMES = {
       0: "Stock XInput (2DC8:2069)",
       1: "USB HID Xbox Elite 2 (045E:0B22)",
-      2: "Native USB Xbox GIP (045E:0B00)",
+      2: "Native USB Xbox Elite 2 GIP (045E:0B00)",
     };
 
     function isAdapterV2Info(info) {
@@ -2245,9 +2245,9 @@
             ],
           },
           {
-            desc: "2. Прошить адаптер (обязательно с --allow-any-pid, т.к. PID=0x2069)",
+            desc: "2. Прошить адаптер (PID=0x2069 поддерживается без --allow-any-pid)",
             cmds: [
-              "python -m core.flasher flash firmware/Ultimate_3C_Plus_Adapter_r79_V1.02_Switchable0B22.dat --auto-boot --allow-any-pid",
+              "python -m core.flasher flash firmware/Ultimate_3C_Plus_Adapter_r79_V1.02_Switchable0B22.dat --auto-boot",
             ],
           },
           {
@@ -2260,7 +2260,7 @@
           {
             desc: "Откат адаптера на сток",
             cmds: [
-              "python -m core.flasher flash firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat --auto-boot --allow-any-pid",
+              "python -m core.flasher flash firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat --auto-boot",
             ],
           },
         ],

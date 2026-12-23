@@ -634,6 +634,11 @@ def run_v2_tests(orig_ad_bin: bytes):
         hit, length, stall, ptr = env.ep0_get_desc(2)
         assert (hit, length, stall) == (0x20002B6E, 32, 0) and env.sim.r8(ptr + 31) == expected_bi
 
+    cli.set_adapter_mode(2, flags=0x00)
+    env.boot()
+    cli.set_adapter_mode(2, flags=0x04)
+    assert env.ep0_get_desc(2)[0] == 0x20002B6E and env.sim.r8(env.ep0_get_desc(2)[3] + 31) == 2
+
     cli.set_adapter_mode(2, flags=0)
     env.boot()
     assert cli.get_info().active_profile == 2
@@ -716,6 +721,13 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert env.ep1_tx[0] == bytes([0x01, 0x20, 1, 0x09, 0x00, 0x05, 0x20, 0x01, 0, 0, 0, 0, 0])
     assert env.ep1_tx[1] == bytes([0x01, 0x20, 2, 0x09, 0x00, 0x0A, 0x20, 0x03, 0, 0, 0, 0, 0])
     assert env.sim.r8(0x2000E007) == 2  # GIP_ST_ACTIVE
+
+    env.ep1_tx.clear()
+    for seq_i in range(10, 16):
+        env.ep2_out(bytes([0x0A, 0x30, seq_i, 3, 0x00, 0x01, 0x14]))
+    for _ in range(6):
+        env.loop_tick()
+    assert [p[2] for p in env.ep1_tx] == list(range(10, 16))
 
     # 5. HOOK_IN with unaligned rf14 (+1B) under strict_align -> 6B 0x07 Guide & 38B 0x20 Input, zeroed stock out
     env.ep1_tx.clear()

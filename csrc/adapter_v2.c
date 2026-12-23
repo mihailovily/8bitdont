@@ -67,7 +67,7 @@ typedef struct {
     uint8_t    active_mode;
     uint8_t    active_slot;
     uint8_t    hotkey_ticks;
-    uint8_t    pad;
+    uint8_t    active_flags;
     uint32_t   persist_seq;
 } AdState;
 
@@ -101,17 +101,19 @@ typedef struct {
     volatile uint8_t rx_log_idx;
     uint8_t          guide_sent;
     volatile uint8_t rx_log[8];
-    GipAckItem       acks[4];
+    GipAckItem       acks[8];
     volatile uint8_t desc_active;
     volatile uint8_t desc_seq;
     uint16_t         desc_off;
     uint32_t         last_in_ms;
     uint8_t          active_tail;
+    uint8_t          cfg_pad[3];
     uint8_t          cfg_desc[32];
 } GipState;
 
 _Static_assert(__builtin_offsetof(GipState, last_btns) == 0, "last_btns offset");
 _Static_assert(__builtin_offsetof(GipState, rx_log) == 0x28u, "rx_log offset");
+_Static_assert((__builtin_offsetof(GipState, cfg_desc) & 3u) == 0u, "cfg_desc alignment");
 _Static_assert(sizeof(GipState) <= 128u, "GipState size");
 
 /* 0x2000D9D8 is the unused _sbrk heap base (ptr @ 0x20008238; malloc/_sbrk_r
@@ -124,7 +126,7 @@ AdState g_ad = {
     .active_mode  = AD_MODE_XINPUT,
     .active_slot  = 1u,
     .hotkey_ticks = 0u,
-    .pad          = 0u,
+    .active_flags = 0u,
     .persist_seq  = 0u,
 };
 
@@ -374,6 +376,7 @@ void ad_boot_init(void) {
     GIP->rf14[11] = 0x80u;
     ad_persist_load();
     g_ad.active_mode  = g_ad.cfg.usb_mode;
+    g_ad.active_flags = g_ad.cfg.flags;
     g_ad.hotkey_ticks = 0u;
     stock_usb_init();
 }
@@ -429,7 +432,7 @@ int32_t ad_ep0_get_desc(const uint8_t *setup) {
         if (dtype == 1u) { *RAM_EP0_DESC = (uint32_t)usb_dev_desc_gip; return 18; }
         if (dtype == 2u) {
             ad_copy((uint8_t *)GIP->cfg_desc, usb_cfg_gip, 32u);
-            uint8_t r = (g_ad.cfg.flags >> 2) & 3u;
+            uint8_t r = (g_ad.active_flags >> 2) & 3u;
             GIP->cfg_desc[31] = (r <= 2u) ? (uint8_t)(2u << r) : 2u;
             *RAM_EP0_DESC = (uint32_t)GIP->cfg_desc;
             return 32;
@@ -496,7 +499,7 @@ static uint8_t gip_peek_seq(void) {
 
 __attribute__((section(".tail_text"), noinline))
 static void gip_push_ack(uint8_t cmd, uint8_t flags, uint8_t seq, uint8_t plen) {
-    uint8_t next = (uint8_t)((GIP->ack_head + 1u) & 3u);
+    uint8_t next = (uint8_t)((GIP->ack_head + 1u) & 7u);
     if (next == GIP->ack_tail) return;
     GipAckItem *it = &GIP->acks[GIP->ack_head];
     it->cmd   = cmd;
@@ -710,7 +713,7 @@ static void gip_build_input(uint8_t *pkt, const uint8_t *rf14) {
     pkt[0]  = 0x20u;
     pkt[1]  = 0x00u;
     pkt[2]  = gip_peek_seq();
-    pkt[3]  = 0x0Eu;
+    pkt[3]  = 0x22u;
     pkt[4]  = (uint8_t)ob;
     pkt[5]  = (uint8_t)(ob >> 8);
     pkt[6]  = (uint8_t)lt10;
@@ -726,7 +729,6 @@ static void gip_build_input(uint8_t *pkt, const uint8_t *rf14) {
     pkt[16] = (uint8_t)ry;
     pkt[17] = (uint8_t)((uint32_t)ry >> 8);
     ad_zero(pkt + 18u, 20u);
-    pkt[3] = 0x22u;
     uint8_t pads = 0u;
     for (uint32_t i = 0; i < 4u; i++) {
         if ((btns >> pad_src[i]) & 1u) pads |= (uint8_t)(1u << i);
@@ -793,7 +795,7 @@ void ad_gip_tick(void) {
         pkt[6] = it->flags & 0x20u;
         pkt[7] = it->len;
         if (stock_usb_ep_send(1u, pkt, 13u, 1u)) {
-            GIP->ack_tail = (uint8_t)((GIP->ack_tail + 1u) & 3u);
+            GIP->ack_tail = (uint8_t)((GIP->ack_tail + 1u) & 7u);
         }
     } else if (GIP->desc_active) {
         uint16_t off = GIP->desc_off;

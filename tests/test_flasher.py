@@ -30,6 +30,7 @@ from core.flasher import (
     parse_hid_report_caps,
     open_transport,
     select_device,
+    verify_dat_section,
     wait_for_bootloader,
 )
 
@@ -133,6 +134,15 @@ def run_tests():
     patched_dat = ROOT / "firmware" / "Ultimate_3C_Plus_r79_V1.02_XboxElite2.dat"
     stock_secs = parse_dat(stock_dat)
     assert len(stock_secs) == 1 and stock_secs[0].base_addr == 0x6000 and stock_secs[0].addr_flag == 0
+    chk = verify_dat_section(stock_secs[0])
+    assert chk["size"] == stock_secs[0].payload_len
+    bad_pl = bytearray(stock_secs[0].payload)
+    bad_pl[100] ^= 0xFF
+    try:
+        verify_dat_section(DatSection(102, 0x6000, len(bad_pl), 0x2066, 0, 79, 0, bytes(bad_pl)))
+        raise AssertionError("Expected corrupt .dat checksum rejection")
+    except ValueError:
+        pass
 
     tr_full = MockBootloaderTransport()
     client_full = BootloaderClient(tr_full, sleep_fn=lambda _: None)

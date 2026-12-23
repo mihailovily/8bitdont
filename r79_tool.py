@@ -42,14 +42,7 @@ def block_mask(b, seed):
     lo_idx = ((b & 0x80) | (e & 0x7F)) ^ 0xF9
     return (seed[e] << 16) | seed[lo_idx]
 
-def decrypt_dat(dat_path, seed):
-    raw = Path(dat_path).read_bytes()
-    if len(raw) < 28:
-        raise ValueError("Truncated r79 header")
-    hdr, payload = raw[:28], raw[28:]
-    payload_len = struct.unpack_from('<I', hdr, 8)[0]
-    if payload_len != len(payload):
-        raise ValueError(f"r79 payload length mismatch: header={payload_len}, actual={len(payload)}")
+def decrypt_payload(payload: bytes, seed) -> bytes:
     if len(payload) == 0 or len(payload) % 512:
         raise ValueError(f"r79 payload must be a non-empty multiple of 512 bytes, got {len(payload)}")
     out = bytearray()
@@ -59,7 +52,17 @@ def decrypt_dat(dat_path, seed):
         M = block_mask(b, seed)
         p = [dc[i] ^ cnt(b, i) ^ rotr(M, 17 * i) for i in range(128)]
         out.extend(struct.pack('<128I', *p))
-    return hdr, bytes(out)
+    return bytes(out)
+
+def decrypt_dat(dat_path, seed):
+    raw = Path(dat_path).read_bytes()
+    if len(raw) < 28:
+        raise ValueError("Truncated r79 header")
+    hdr, payload = raw[:28], raw[28:]
+    payload_len = struct.unpack_from('<I', hdr, 8)[0]
+    if payload_len != len(payload):
+        raise ValueError(f"r79 payload length mismatch: header={payload_len}, actual={len(payload)}")
+    return hdr, decrypt_payload(payload, seed)
 
 def fix_checksums(bin_data):
     if len(bin_data) < 0x20:

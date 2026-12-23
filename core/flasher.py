@@ -84,6 +84,30 @@ def parse_dat(path: Path) -> list[DatSection]:
     return sections
 
 
+def verify_dat_section(sec: DatSection, seed: list[int] | None = None) -> dict:
+    if sec.rev != 79:
+        raise ValueError(f"Unsupported firmware cipher rev: r{sec.rev} (expected r79)")
+    from r79_tool import decrypt_payload, load_seed_table
+
+    seed_tbl = seed if seed is not None else load_seed_table()
+    dec = decrypt_payload(sec.payload, seed_tbl)
+    if len(dec) < 0x20:
+        raise ValueError(f"Decrypted image too short: {len(dec)}B")
+    img_end = struct.unpack_from("<I", dec, 0x14)[0]
+    if not (0x18 <= img_end <= len(dec) - 8):
+        raise ValueError(f"Invalid image checksum offset: 0x{img_end:x}")
+    cs1_stored = struct.unpack_from("<I", dec, img_end)[0]
+    cs1_calc = sum(dec[:img_end]) & 0xFFFFFFFF
+    cs2_stored = struct.unpack_from("<I", dec, len(dec) - 4)[0]
+    cs2_calc = sum(dec[:-4]) & 0xFFFFFFFF
+    if cs1_stored != cs1_calc or cs2_stored != cs2_calc:
+        raise ValueError(
+            f"Corrupt firmware checksums: CS1 0x{cs1_stored:08X}!=0x{cs1_calc:08X}, "
+            f"CS2 0x{cs2_stored:08X}!=0x{cs2_calc:08X}"
+        )
+    return {"img_end": img_end, "cs1": cs1_stored, "cs2": cs2_stored, "size": len(dec)}
+
+
 def parse_hid_report_caps(desc: bytes) -> tuple[int, int, int, int]:
     i, upage, rid, rsize, rcount = 0, 0, 0, 0, 0
     stack: list[tuple[int, int, int, int]] = []
@@ -665,7 +689,7 @@ def main():
     p_flash.add_argument("--in-rid", type=lambda x: int(x, 0), help="Override HID Input Report ID")
     p_flash.add_argument("--out-rid", type=lambda x: int(x, 0), help="Override HID Output Report ID")
     p_flash.add_argument("--auto-boot", action="store_true", help="Auto-reboot runtime device into matching BOOT mode")
-    p_flash.add_argument("--allow-any-pid", action="store_true", help="Allow .dat sections with non-gamepad PIDs")
+    p_flash.add_argument("--allow-any-pid", action="store_true", help="Allow unknown or mixed-PID .dat sections (beyond 0x2066/0x2069)")
     p_flash.add_argument("--device", help="Select gamepad by serial number or HID path")
     p_flash.add_argument("--no-verify", action="store_true", help="Skip post-write sector CRC verification")
     p_flash.add_argument("--trace", nargs="?", const="-", help="Log raw HID packets to stderr or file")
@@ -706,37 +730,45 @@ def main():
         return
 
     sections = parse_dat(args.dat)
-    if not args.allow_any_pid and any(s.pid != 0x2066 for s in sections):
-        pids = ", ".join(f"0x{s.pid:04X}" for s in sections)
-        print(f"Refusing to flash non-gamepad .dat (PID={pids}). Pass --allow-any-pid to override.", file=sys.stderr)
-        sys.exit(1)
+    sec_pids = {s.pid for s in sections}
+    if not args.allow_any_pid:
+        unknown = sorted(p for p in sec_pids if p not in DAT_TO_BOOT_PID)
+        if unknown:
+            pids = ", ".join(f"0x{p:04X}" for p in unknown)
+            print(f"Refusing to flash unknown .dat PID ({pids}). Pass --allow-any-pid to override.", file=sys.stderr)
+            sys.exit(1)
+        if len(sec_pids) > 1:
+            print("Refusing to flash mixed-PID .dat file. Pass --allow-any-pid to override.", file=sys.stderr)
+            sys.exit(1)
     for i, s in enumerate(sections):
+        chk = verify_dat_section(s)
         print(
             f"Section {i}: v{s.version/100:.2f} r{s.rev} PID=0x{s.pid:04X} "
-            f"base=0x{s.base_addr:04X} len={s.payload_len} B"
+            f"base=0x{s.base_addr:04X} len={s.payload_len} B "
+            f"(CS1={chk['cs1']:08X} CS2={chk['cs2']:08X} OK)"
         )
     trace_fn, trace_close = make_trace_logger(args.trace)
     try:
         if args.backup_dir:
             bkp = backup_firmware_file(args.dat, args.backup_dir)
             print(f"Backed up to {bkp}")
-        sec_pids = {s.pid for s in sections}
         expected_boot_pids = tuple(sorted({DAT_TO_BOOT_PID[p] for p in sec_pids if p in DAT_TO_BOOT_PID})) or BOOT_PIDS
         boot_label = f"{BOOT_VID:04X}:{'/'.join(f'{p:04X}' for p in expected_boot_pids)}"
-        devs = [d for d in enumerate_devices() if d["role"] == "boot" and d["product_id"] in expected_boot_pids]
+        all_devs = enumerate_devices()
+        pre_boot_paths = {_device_path(d) for d in all_devs if d["role"] == "boot"}
+        devs = [d for d in all_devs if d["role"] == "boot" and d["product_id"] in expected_boot_pids]
         dev = None
         if devs:
             dev = select_device(devs, args.device, f"bootloader ({boot_label})")
         elif args.auto_boot:
-            auto_boot_pids = (0x2066, 0x2069) if args.allow_any_pid else (0x2066,)
-            target_pids = tuple(p for p in auto_boot_pids if p in sec_pids)
+            target_pids = tuple(p for p in DAT_TO_BOOT_PID if p in sec_pids)
             if not target_pids:
                 print(
                     "Skipping --auto-boot: image PID is not a supported auto-boot runtime device (0x2066/0x2069).",
                     file=sys.stderr,
                 )
             rt = [
-                d for d in enumerate_devices()
+                d for d in all_devs
                 if d["role"] == "runtime" and (
                     (d["vendor_id"] == BOOT_VID and d["product_id"] in target_pids)
                     or (
@@ -763,7 +795,7 @@ def main():
                 dev = wait_for_bootloader(
                     selector=boot_sel,
                     allow_empty_serial=True,
-                    existing_paths=set(),
+                    existing_paths=pre_boot_paths,
                     boot_pids=expected_boot_pids,
                 )
         if dev is None:
@@ -796,6 +828,9 @@ def main():
 
 
 if __name__ == "__main__":
+    _repo_root = str(Path(__file__).resolve().parent.parent)
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
     try:
         main()
     except Exception as exc:

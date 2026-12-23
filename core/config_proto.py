@@ -39,7 +39,7 @@ AD_MODE_GIP = 2
 AD_MODE_NAMES = {
     AD_MODE_XINPUT: "Stock XInput (2DC8:2069)",
     AD_MODE_HID0B22: "USB HID Xbox Elite 2 (045E:0B22)",
-    AD_MODE_GIP: "Native USB Xbox GIP (045E:0B00)",
+    AD_MODE_GIP: "Native USB Xbox Elite 2 GIP (045E:0B00)",
 }
 
 AD_FLAG_GIP_RATE_SHIFT = 2
