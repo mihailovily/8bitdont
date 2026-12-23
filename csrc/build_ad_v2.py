@@ -48,7 +48,7 @@ def parse_elf_ad_v2(elf_bytes: bytes):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Compile Adapter v2.1 (48-sector XInput / USB HID 0B22 / Composite Xbox GIP 206A + 0xAE)")
+    parser = argparse.ArgumentParser(description="Compile Adapter v2.1 (48-sector XInput / USB HID 0B22 / Native Xbox Elite 2 GIP 0B00 + 0xAE)")
     parser.add_argument("--gcc", help="Path to riscv-none-elf-gcc")
     args = parser.parse_args()
 

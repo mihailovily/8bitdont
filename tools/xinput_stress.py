@@ -1,9 +1,9 @@
+import argparse
 import ctypes
 import ctypes.wintypes as wt
 import time
 
 
-# --- XInput structs ---
 class XINPUT_GAMEPAD(ctypes.Structure):
     _fields_ = [
         ("wButtons", ctypes.c_ushort),
@@ -24,7 +24,6 @@ class XINPUT_VIBRATION(ctypes.Structure):
     _fields_ = [("wLeftMotorSpeed", ctypes.c_ushort), ("wRightMotorSpeed", ctypes.c_ushort)]
 
 
-# --- WinRT / Windows.Gaming.Input (WGI) minimal ctypes wrapper ---
 class GUID(ctypes.Structure):
     _fields_ = [
         ("Data1", wt.DWORD),
@@ -47,17 +46,36 @@ def make_guid(d1, d2, d3, d4_bytes):
     return GUID(d1, d2, d3, (ctypes.c_ubyte * 8)(*d4_bytes))
 
 
-# {8BBCE529-D49C-39E9-9560-E47DDE96B7C8}
 IID_IGamepadStatics = make_guid(0x8BBCE529, 0xD49C, 0x39E9, [0x95, 0x60, 0xE4, 0x7D, 0xDE, 0x96, 0xB7, 0xC8])
+
+user32 = ctypes.WinDLL("user32.dll")
+user32.CreateWindowExW.argtypes = [
+    wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD,
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID,
+]
+user32.CreateWindowExW.restype = wt.HWND
+user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+user32.ShowWindow.restype = wt.BOOL
+user32.SetForegroundWindow.argtypes = [wt.HWND]
+user32.SetForegroundWindow.restype = wt.BOOL
+user32.GetForegroundWindow.argtypes = []
+user32.GetForegroundWindow.restype = wt.HWND
+user32.SetWindowTextW.argtypes = [wt.HWND, wt.LPCWSTR]
+user32.SetWindowTextW.restype = wt.BOOL
+user32.DestroyWindow.argtypes = [wt.HWND]
+user32.DestroyWindow.restype = wt.BOOL
+user32.PeekMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT]
+user32.PeekMessageW.restype = wt.BOOL
+user32.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
+user32.TranslateMessage.restype = wt.BOOL
+user32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
+user32.DispatchMessageW.restype = ctypes.c_ssize_t
 
 combase = ctypes.WinDLL("combase.dll")
 combase.RoInitialize.argtypes = [ctypes.c_int]
 combase.RoInitialize.restype = ctypes.c_long
-combase.WindowsCreateString.argtypes = [
-    wt.LPCWSTR,
-    wt.UINT,
-    ctypes.POINTER(ctypes.c_void_p),
-]
+combase.WindowsCreateString.argtypes = [wt.LPCWSTR, wt.UINT, ctypes.POINTER(ctypes.c_void_p)]
 combase.WindowsCreateString.restype = ctypes.c_long
 combase.WindowsDeleteString.argtypes = [ctypes.c_void_p]
 combase.WindowsDeleteString.restype = ctypes.c_long
@@ -69,6 +87,36 @@ combase.RoGetActivationFactory.argtypes = [
 combase.RoGetActivationFactory.restype = ctypes.c_long
 
 
+class FocusWindow:
+    def __init__(self, title="8bitdont WGI Test (keep focused)"):
+        self.hwnd = user32.CreateWindowExW(
+            0, "STATIC", title, 0x10C80000, 120, 120, 360, 72, None, None, None, None
+        )
+        if not self.hwnd:
+            raise OSError("CreateWindowExW failed")
+        user32.ShowWindow(self.hwnd, 5)
+        user32.SetForegroundWindow(self.hwnd)
+        self.pump()
+
+    def set_title(self, title):
+        if self.hwnd:
+            user32.SetWindowTextW(self.hwnd, title)
+
+    def is_foreground(self):
+        return bool(self.hwnd and user32.GetForegroundWindow() == self.hwnd)
+
+    def pump(self):
+        msg = wt.MSG()
+        while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+
+    def close(self):
+        if self.hwnd:
+            user32.DestroyWindow(self.hwnd)
+            self.hwnd = None
+
+
 def vtbl_fn(obj_ptr, index, restype, *argtypes):
     vtbl_ptr = ctypes.cast(obj_ptr.value, ctypes.POINTER(ctypes.c_void_p))[0]
     methods = ctypes.cast(vtbl_ptr, ctypes.POINTER(ctypes.c_void_p))
@@ -77,11 +125,9 @@ def vtbl_fn(obj_ptr, index, restype, *argtypes):
 
 
 class WgiGamepad:
-    """Minimal WGI Gamepad client for 4-channel vibration (L, R, LT, RT)."""
-
-    def __init__(self, timeout_s=8.0):
-        hr = combase.RoInitialize(1)  # RO_INIT_MULTITHREADED
-        if hr < 0 and (hr & 0xFFFFFFFF) != 0x80010106:  # RPC_E_CHANGED_MODE
+    def __init__(self, timeout_s=8.0, pump_fn=None):
+        hr = combase.RoInitialize(1)
+        if hr < 0 and (hr & 0xFFFFFFFF) != 0x80010106:
             raise OSError(f"RoInitialize failed: 0x{hr & 0xFFFFFFFF:08X}")
 
         name = "Windows.Gaming.Input.Gamepad"
@@ -98,13 +144,14 @@ class WgiGamepad:
         if hr < 0 or not self.factory.value:
             raise OSError(f"RoGetActivationFactory failed: 0x{hr & 0xFFFFFFFF:08X}")
 
-        # IGamepadStatics::get_Gamepads is vtable index 10 (after 4 event add/remove methods)
         get_gamepads = vtbl_fn(self.factory, 10, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))
         self.gamepad = None
 
         deadline = time.monotonic() + timeout_s
         prompted = False
         while time.monotonic() < deadline:
+            if pump_fn:
+                pump_fn()
             vec = ctypes.c_void_p()
             hr = get_gamepads(self.factory, ctypes.byref(vec))
             if hr >= 0 and vec.value:
@@ -122,12 +169,11 @@ class WgiGamepad:
             if not prompted:
                 print("Ожидаю WGI-геймпад (нажми любую кнопку на геймпаде)...")
                 prompted = True
-            time.sleep(0.1)
+            time.sleep(0.05)
 
         if not self.gamepad:
-            raise RuntimeError("WGI-геймпад не найден (убедись, что адаптер в Mode 2 / 045E:02D1)")
+            raise RuntimeError("WGI-геймпад не найден (убедись, что адаптер в Mode 2 / 045E:0B00)")
 
-        # IGamepad::put_Vibration (index 7); on Win x64, 32B struct is passed by pointer
         self._put_vib = vtbl_fn(self.gamepad, 7, ctypes.c_long, ctypes.POINTER(GamepadVibration))
         self._release_gp = vtbl_fn(self.gamepad, 2, wt.ULONG)
         self._release_factory = vtbl_fn(self.factory, 2, wt.ULONG)
@@ -135,11 +181,12 @@ class WgiGamepad:
     def set_vibration(self, l=0.0, r=0.0, lt=0.0, rt=0.0):
         vib = GamepadVibration(l, r, lt, rt)
         hr = self._put_vib(self.gamepad, ctypes.byref(vib))
-        return hr >= 0
+        return hr >= 0, hr & 0xFFFFFFFF
 
     def close(self):
         try:
-            self.set_vibration(0.0, 0.0, 0.0, 0.0)
+            if self.gamepad:
+                self.set_vibration(0.0, 0.0, 0.0, 0.0)
         finally:
             if self.gamepad:
                 self._release_gp(self.gamepad)
@@ -154,89 +201,178 @@ try:
 except OSError:
     xi = ctypes.WinDLL("xinput9_1_0.dll")
 
+xi.XInputGetState.argtypes = [wt.DWORD, ctypes.POINTER(XINPUT_STATE)]
+xi.XInputGetState.restype = wt.DWORD
+xi.XInputSetState.argtypes = [wt.DWORD, ctypes.POINTER(XINPUT_VIBRATION)]
+xi.XInputSetState.restype = wt.DWORD
 
-def set_xinput_rumble(l=0, r=0):
+
+def find_xinput_slot():
+    st = XINPUT_STATE()
+    for slot in range(4):
+        if xi.XInputGetState(slot, ctypes.byref(st)) == 0:
+            return slot
+    raise SystemExit("XInput-геймпад не найден ни на одном слоте (0..3)")
+
+
+def set_xinput_rumble(slot, l=0, r=0):
     v = XINPUT_VIBRATION(l, r)
-    xi.XInputSetState(0, ctypes.byref(v))
+    xi.XInputSetState(slot, ctypes.byref(v))
 
 
-def summarize(label, dts, st, target_hz=500.0):
+def detect_target_hz(active):
+    s = sorted(active)
+    med = s[len(s) // 2]
+    est = 1000.0 / med if med > 0 else 500.0
+    return min((1000.0, 500.0, 250.0, 125.0), key=lambda hz: abs(hz - est))
+
+
+def summarize(label, dts, pn_skips, st, target_hz=None, wgi_fails=0, last_hr=0, focused=True):
     if not dts:
         print(f"  [{label}] Нет данных")
         return
     pauses = [x for x in dts if x > 20.0]
     active = [x for x in dts if x <= 20.0]
     if active:
-        avg = sum(active) / len(active)
-        gt35 = sum(x > 3.5 for x in active)
-        gt55 = sum(x > 5.5 for x in active)
-        loss = max(0.0, (1.0 - (1000.0 / avg) / target_hz) * 100.0)
+        s = sorted(active)
+        n = len(s)
+        hz = float(target_hz) if target_hz else detect_target_hz(active)
+        period = 1000.0 / hz
+        t1, t2 = period * 1.75, period * 2.75
+        avg = sum(active) / n
+        med = s[n // 2]
+        p99 = s[min(n - 1, int(n * 0.99))]
+        gt1 = sum(x > t1 for x in active)
+        gt2 = sum(x > t2 for x in active)
+        loss = max(0.0, (1.0 - (1000.0 / avg) / hz) * 100.0)
         print(
-            f"  active={len(active)}  avg={avg:.3f} ms ({1000/avg:.1f} Hz)  "
-            f"min={min(active):.2f}  max={max(active):.2f}  "
-            f">3.5ms={gt35} ({gt35/len(active)*100:.2f}%)  >5.5ms={gt55}  "
-            f"loss_vs_500={loss:.2f}%  pauses(>20ms)={len(pauses)}"
+            f"  active={n}  avg={avg:.3f} ms ({1000/avg:.1f} Hz)  med={med:.2f}  p99={p99:.2f}  max={s[-1]:.2f}  "
+            f">{t1:.1f}ms={gt1} ({gt1/n*100:.2f}%)  >{t2:.1f}ms={gt2}  pn_skip={pn_skips}  "
+            f"loss_vs_{int(hz)}={loss:.2f}%  pauses(>20ms)={len(pauses)}"
         )
     else:
         print(f"  Только паузы (>20ms): {len(pauses)}")
     print(f"  final triggers: LT={st.Gamepad.bLeftTrigger}, RT={st.Gamepad.bRightTrigger}")
+    if wgi_fails:
+        print(f"  [WARN] WGI put_Vibration errors: {wgi_fails} (last hr=0x{last_hr:08X})")
+    if not focused:
+        print("  [WARN] Окно WGI потеряло фокус — Windows могла заглушить WGI-вибру")
 
 
-def measure(label, seconds=6.0, mode="none", wgi=None, vib_hz=50):
+def run_vib_check(wgi, win):
+    steps = [
+        ("L grip",  (0.65, 0.0, 0.0, 0.0)),
+        ("R grip",  (0.0, 0.65, 0.0, 0.0)),
+        ("LT trig", (0.0, 0.0, 0.80, 0.0)),
+        ("RT trig", (0.0, 0.0, 0.0, 0.80)),
+    ]
+    print("\n[WGI 4-CH CHECK] Проверка каналов по очереди (держи фокус на окне WGI)...")
+    for name, vals in steps:
+        win.set_title(f"8bitdont WGI — {name}")
+        win.pump()
+        ok, hr = wgi.set_vibration(*vals)
+        print(f"  {name:8s} -> hr=0x{hr:08X} ({'OK' if ok else 'FAIL'})  focus={win.is_foreground()}")
+        t_end = time.perf_counter() + 0.6
+        while time.perf_counter() < t_end:
+            win.pump()
+            time.sleep(0.01)
+        wgi.set_vibration(0.0, 0.0, 0.0, 0.0)
+        time.sleep(0.15)
+
+
+def measure(slot, label, seconds=6.0, mode="none", wgi=None, win=None, vib_hz=50, target_hz=None):
     st = XINPUT_STATE()
-    if xi.XInputGetState(0, ctypes.byref(st)) != 0:
-        raise SystemExit("XInput-геймпад на слоте 0 не найден")
+    if xi.XInputGetState(slot, ctypes.byref(st)) != 0:
+        raise SystemExit(f"XInput-геймпад на слоте {slot} отключился")
+    if win:
+        win.set_title(f"8bitdont — {label}")
+        win.pump()
     print(f"\n[{label}] Крути стики и жми/отпускай курки ({seconds:.0f} с)...")
     t0 = time.perf_counter_ns()
     t_end = t0 + int(seconds * 1e9)
     period_ns = int(1e9 / vib_hz)
-    last_pkt, last_t, next_rmb, phase = st.dwPacketNumber, None, t0, 0
+    pump_ns = 10_000_000
+    last_pkt, last_t = st.dwPacketNumber, None
+    next_rmb = next_pump = t0
+    phase = 0
     dts = []
+    pn_skips = 0
+    wgi_fails = 0
+    last_hr = 0
+    focused = True
     try:
         while True:
             now = time.perf_counter_ns()
             if now >= t_end:
                 break
+            if win and now >= next_pump:
+                win.pump()
+                if mode == "wgi4" and not win.is_foreground():
+                    focused = False
+                next_pump = now + pump_ns
             if mode != "none" and now >= next_rmb:
                 phase ^= 1
                 if mode == "wgi4":
-                    if phase:
-                        wgi.set_vibration(0.35, 0.25, 0.50, 0.50)
-                    else:
-                        wgi.set_vibration(0.20, 0.15, 0.25, 0.25)
+                    vals = (0.35, 0.25, 0.50, 0.50) if phase else (0.20, 0.15, 0.25, 0.25)
+                    ok, hr = wgi.set_vibration(*vals)
+                    if not ok:
+                        wgi_fails += 1
+                        last_hr = hr
                 elif mode == "xi2":
-                    set_xinput_rumble(20000 if phase else 12000, 14000 if phase else 8000)
+                    set_xinput_rumble(slot, 20000 if phase else 12000, 14000 if phase else 8000)
                 next_rmb = now + period_ns
-            if xi.XInputGetState(0, ctypes.byref(st)) == 0 and st.dwPacketNumber != last_pkt:
+            if xi.XInputGetState(slot, ctypes.byref(st)) == 0 and st.dwPacketNumber != last_pkt:
                 if last_t is not None:
                     dts.append((now - last_t) / 1e6)
+                    dp = (st.dwPacketNumber - last_pkt) & 0xFFFFFFFF
+                    if dp > 1:
+                        pn_skips += dp - 1
                 last_pkt, last_t = st.dwPacketNumber, now
     finally:
         if mode == "wgi4" and wgi:
             wgi.set_vibration(0.0, 0.0, 0.0, 0.0)
         elif mode == "xi2":
-            set_xinput_rumble(0, 0)
+            set_xinput_rumble(slot, 0, 0)
 
-    summarize(label, dts, st)
+    summarize(label, dts, pn_skips, st, target_hz=target_hz, wgi_fails=wgi_fails, last_hr=last_hr, focused=focused)
 
 
 def main():
+    parser = argparse.ArgumentParser(description="XInput + WGI 4-ch polling & vibration stress test")
+    parser.add_argument("-s", "--seconds", type=float, default=6.0)
+    parser.add_argument("-r", "--rate", type=int, choices=(1000, 500, 250, 125))
+    parser.add_argument("--wgi-only", action="store_true")
+    parser.add_argument("--vib-check", action="store_true")
+    args = parser.parse_args()
+
+    slot = find_xinput_slot()
+    print(f"XInput slot: {slot}")
+
+    win = FocusWindow()
     wgi = None
     try:
         try:
-            wgi = WgiGamepad(timeout_s=8.0)
-            print("WGI 4-ch vibration: OK (L, R, LT, RT)")
+            wgi = WgiGamepad(timeout_s=8.0, pump_fn=win.pump)
+            print(f"WGI 4-ch vibration: OK (focus={win.is_foreground()})")
         except Exception as exc:
             print(f"WGI недоступен ({exc}) — пропущу 4-кан. фазу.")
 
-        measure("БЕЗ ВИБРЫ", seconds=6.0, mode="none")
-        measure("XINPUT 2-КАН. 50 Гц", seconds=6.0, mode="xi2", vib_hz=50)
+        if args.vib_check:
+            if not wgi:
+                raise SystemExit("WGI недоступен для --vib-check")
+            run_vib_check(wgi, win)
+            return
+
+        measure(slot, "БЕЗ ВИБРЫ", seconds=args.seconds, mode="none", win=win, target_hz=args.rate)
+        if not args.wgi_only:
+            measure(slot, "XINPUT 2-КАН. 50 Гц", seconds=args.seconds, mode="xi2", win=win, vib_hz=50, target_hz=args.rate)
         if wgi:
-            measure("WGI 4-КАН. (L+R+LT+RT) 50 Гц", seconds=6.0, mode="wgi4", wgi=wgi, vib_hz=50)
-            measure("WGI 4-КАН. (L+R+LT+RT) 100 Гц", seconds=6.0, mode="wgi4", wgi=wgi, vib_hz=100)
+            measure(slot, "WGI 4-КАН. (L+R+LT+RT) 50 Гц", seconds=args.seconds, mode="wgi4", wgi=wgi, win=win, vib_hz=50, target_hz=args.rate)
+            measure(slot, "WGI 4-КАН. (L+R+LT+RT) 100 Гц", seconds=args.seconds, mode="wgi4", wgi=wgi, win=win, vib_hz=100, target_hz=args.rate)
     finally:
         if wgi:
             wgi.close()
+        win.close()
 
 
 if __name__ == "__main__":

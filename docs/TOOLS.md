@@ -28,12 +28,13 @@ flowchart LR
     bld["csrc/build.py (find_gcc)"]
   end
 
-  subgraph TOOLS["tools/ — основные инструменты (5)"]
+  subgraph TOOLS["tools/ — основные инструменты (6)"]
     ia["inspect_adapter.py"]
     ib["inspect_boot.py"]
     me["make_elf.py"]
     ma["make_elf_ad.py"]
     daa["diag_ad_all.py"]
+    xs["xinput_stress.py"]
   end
 
   subgraph ARCHIVE["tools/archive/ — разовые RE и диагностические скрипты (23)"]
@@ -143,7 +144,7 @@ flowchart TD
 
 ---
 
-## Основные скрипты — `tools/` (5 файлов)
+## Основные скрипты — `tools/` (6 файлов)
 
 Активные и переиспользуемые инструменты (плюс `inspect_boot.py` и `diag_ad_all.py`, оставленные на верхнем уровне до завершения Adapter v2.2). Запускать из корня репозитория.
 
@@ -154,6 +155,7 @@ flowchart TD
 | `make_elf.py` | `firmware/3c_plus_gp.bin` (или `./3c_plus_gp.bin`) | Создаёт `firmware/3c_plus_gp.elf` (или `./3c_plus_gp.elf`) и печатает GATT-таблицы | stdlib | Сборка ELF геймпада с сегментами `.flash`, `.highcode`, `.data`, `.bss` и символами для Ghidra/`objdump` |
 | `make_elf_ad.py` | `firmware/3c_plus_ad.bin` (или `./3c_plus_ad.bin`) | Создаёт `firmware/3c_plus_ad.elf` (или `./3c_plus_ad.elf`) | stdlib | Сборка ELF 2.4G-адаптера с сегментами CH585 и символами USB/entry |
 | `diag_ad_all.py` | `firmware/3c_plus_ad.elf` | Вывод в stdout (с декодированием `c.jal`) | `csrc/build.py`, `objdump` | Сводная выгрузка маршрутизатора USB IRQ (`207D` vs active), переключения режимов (`0x10758`), таймера/USB Reset, полного EP0, `uptime_ms` (`0x200022F6`), `rf_connected` (`0x2000247C`) и очереди EP2 RX / `rf_enqueue` |
+| `xinput_stress.py` | Живой контроллер (`XInput slot 0` + опц. WinRT WGI) | Статистика интервалов опроса и итоговое состояние в stdout | stdlib (`ctypes`, только Windows) | Стресс-тест частоты опроса `XInputGetState(0)` в 4 фазах по 6 с: без вибры, XInput 2-кан. 50 Гц, WGI 4-кан. 50 Гц, WGI 4-кан. 100 Гц |
 
 ### Примеры запуска
 
@@ -162,6 +164,7 @@ python tools/inspect_adapter.py
 python tools/make_elf_ad.py
 python tools/diag_ad_all.py
 python tools/inspect_boot.py backups/bootloader_stock.bin
+python tools/xinput_stress.py
 ```
 
 > Для `tools/make_elf.py` предварительно нужен распакованный `firmware/3c_plus_gp.bin`:

@@ -16,7 +16,7 @@ Reverse-engineered documentation for the bootloader HID flashing protocol, USB v
 | `2DC8:2066` | Gamepad working mode | `if0` XInput + `if1` Vendor HID (`0xFFA0`), `IN = 0x02` / `OUT = 0x81` | 64 B        |
 | `2DC8:2069` | 2.4G adapter (XInput) | `if0` XInput (`EP 0x81`/`0x02`, 32 B) + `if1` Vendor HID (`0xFFA0`, `IN = 0x02` / `OUT = 0x81`) | 64 B (if1) |
 | `045E:0B22` | Adapter v2.1 Mode 1 (legacy USB HID) | `if0` HID Elite 2 (233 B Report Map, `EP 0x81`/`0x02`, 32 B) + `if1` Vendor HID (`0xFFA0`, `IN = 0x02` / `OUT = 0x81`) | 64 B (if1) |
-| `045E:02D1` | Adapter v2.1 Mode 2 (Native GIP) | Single-interface `bDeviceClass=0xFF/47/D0`, `32 B` cfg (`XGIP10`, `EP 0x02`/`0x81`, 64 B; ~333 Hz pacing); `0xFFA0` in `2DC8:207D` *(composite `2DC8:206A` retired after `Wdf01000.sys` BSOD)* | 64 B (GIP) |
+| `045E:0B00` | Adapter v2.1 Mode 2 (Native Elite 2 GIP) | Single-interface `bDeviceClass=0xFF/47/D0`, `bcdDevice=0x0408`, `32 B` cfg (`XGIP10`, `EP 0x02`/`0x81`, 64 B; `38 B` `0x20` incl. `P1–P4`, `active_tail` 200 ms, `bInterval` `2/4/8 ms` = `500/250/125 Hz`); `0xFFA0` in `2DC8:207D` *(composite `2DC8:206A` retired after `Wdf01000.sys` BSOD)* | 64 B (GIP) |
 | `2DC8:206B` | *(Planned v2.2)* Mode 1 (clean DInput) | Composite `MI_00` HID Gamepad (6 axes + `Hat` + 20 buttons incl. `P1–P4` + PID `0x0F`, 1000 Hz) + `MI_01` `0xFFA0` | 64 B (if1) |
 | `054C:0CE6` / `0DF2` | *(Planned v2.2)* Mode 3 (DualSense / Edge) | Composite `MI_00` DualSense HID (`64 B` IN / `48 B` OUT, 1000 Hz, Feature `0x05`/`0x09`/`0x20`) + `MI_01` `0xFFA0` | 64 B (if1) |
 
@@ -277,7 +277,7 @@ Send a 64 B Output Report on `if1` with Report ID `0x81`, `buf[0] = 0x00`, `buf[
     - `route = 0x00` (`[0x81, 0x00, cmd, ...]`): handled locally by adapter (`0x20003414`: `0x21`, `0x50` BOOT via `0x5A5AA5A5 @ 0x20017F84`, `0x51..0x5B`, `0x77`).
     - `route = 0x80` (`[0x81, 0x80, cmd, ...]`): transparently tunneled over 2.4G (ch `3`) to the gamepad (`0x00014DE6` masks `route &= 0x1F` → `0x0001450A`), allowing wireless MultiV2 `ConfigV1` (`0xA0..0xA4`) and `0xAE` dumps through the stock adapter without patching it.
 
-### Adapter v2.1 / v2.2 (`AdPersistV2`, Native GIP `045E:02D1`, and 4-Mode Roadmap)
+### Adapter v2.1 / v2.2 (`AdPersistV2`, Native Elite 2 GIP `045E:0B00`, and 4-Mode Roadmap)
 
 `patch_adapter.py -p v2` (`format: 2`, 48 sectors / `0x30000` / `196 608 B`, suffix `_Switchable0B22`) stores `AdConfigV1` inside `AdPersistV2` (`20 B`, magic `0x32504441`) at alternating A/B DataFlash slots `0x0400`/`0x0500` (one-way legacy migration from `32..39`, stock CRC-16 helper `0x20000F7C`). `AdConfigV1` struct `<H4BH` (8 bytes):
 
@@ -286,77 +286,53 @@ Send a 64 B Output Report on `if1` with Report ID `0x81`, `buf[0] = 0x00`, `buf[
 | `0..1` | `u16` | `magic` | `0x4441` (`AD` LE) |
 | `2` | `u8` | `version` | `1` |
 | `3` | `u8` | `size` | `8` |
-| `4` | `u8` | `usb_mode` | **Implemented:** `0` = Stock XInput (`2DC8:2069`, 1000 Hz), `1` = legacy USB HID `045E:0B22`, `2` = Native USB Xbox GIP (`045E:02D1`, ~333 Hz). **Planned v2.2:** rework `1` → clean DInput (`2DC8:206B`, 1000 Hz + `P1–P4` + PID `0x0F`), add `3` = DualSense (`054C:0CE6` / optional `054C:0DF2` Edge, 1000 Hz); default `0` |
+| `4` | `u8` | `usb_mode` | **Implemented:** `0` = Stock XInput (`2DC8:2069`, 1000 Hz), `1` = legacy USB HID `045E:0B22`, `2` = Native USB Xbox Elite 2 GIP (`045E:0B00`, `500/250/125 Hz` via `ad-rate`, default `500 Hz`). **Planned v2.2:** rework `1` → clean DInput (`2DC8:206B`, 1000 Hz + `P1–P4` + PID `0x0F`), add `3` = DualSense (`054C:0CE6` / optional `054C:0DF2` Edge, 1000 Hz); default `0` |
 | `5` | `u8` | `flags` | Bit `0` = `SHARE_STAR` (Star button → Share in Mode 1); *planned bit `1` = DualSense Edge `0DF2` in Mode 3 (reserved, rejected)*; bits `2..3` (`0x0C`) = GIP polling rate (`0` = `500 Hz` / `bInterval=2`, `1` = `250 Hz` / `4`, `2` = `125 Hz` / `8`, `3` = rejected); bits `4..7` = reserved (`0`); default `0` |
 | `6..7` | `u16` | `crc16` | Adapter CRC-16 (`0x20000F7C`) over bytes `0..5` |
 
 Mode-switch hotkey: hold `Menu + LB + RB + A/B/X` (exact button mask `0x4623FFFF`, matching gamepad) for 800 ms (`A` → `0`, `B` → `1`, `X` → `2`; *planned `Y` → `3` DualSense*), saves to A/B `0x400`/`0x500`, sends an 80 ms grip pulse on RF ch `2`, waits for button release (1200 ms fallback), latches `hotkey_state = 4`, and triggers `TMOS event 4`. Skips erasing/writing if `tgt == g_ad.cfg.usb_mode`; latches `hotkey_state = 3` without rumble/reboot/retry on DataFlash failure until buttons are released. **Hardware-verified.**
 
-#### Mode 2 GIP — Verified Hardware Behavior (`045E:02D1`)
-- **Why composite `2DC8:206A` was retired:** under `usbccgp.sys`, Windows selected `dc1-controller.inf` (`Class = XboxComposite`, `UpperFilters = xboxgip`) for child `MI_00` (`USB\MS_COMP_XGIP10`), and `Start: USB\VID_2DC8&PID_206A&MI_00` triggered BSOD **`0x0000007E` (`0xC0000005`, `STATUS_ACCESS_VIOLATION`) in `Wdf01000.sys`**. `dc1-controller.sys` must bind as a **root single-interface device** (`bDeviceClass = 0xFF, 0x47, 0xD0`, `32 B` cfg, `045E:02D1`); `0xFFA0` stays accessible in `IDLE` (`2DC8:207D`) when the gamepad is off.
+#### Mode 2 GIP — Verified Hardware Behavior (`045E:0B00` Elite 2)
+- **Why composite `2DC8:206A` was retired:** under `usbccgp.sys`, Windows selected `dc1-controller.inf` (`Class = XboxComposite`, `UpperFilters = xboxgip`) for child `MI_00` (`USB\MS_COMP_XGIP10`), and `Start: USB\VID_2DC8&PID_206A&MI_00` triggered BSOD **`0x0000007E` (`0xC0000005`, `STATUS_ACCESS_VIOLATION`) in `Wdf01000.sys`**. `dc1-controller.sys` must bind as a **root single-interface device** (`bDeviceClass = 0xFF, 0x47, 0xD0`, `32 B` cfg, `045E:0B00`); `0xFFA0` stays accessible in `IDLE` (`2DC8:207D`) when the gamepad is off.
 - **EP1 watchdog (`0x20008514`):** `ad_gip_tick()` clears `*RAM_EP1_WD = 0` unconditionally at the end of every tick (after `stock_usb_ep_send(1, ...)`), preventing 100 ms USB reset loops.
-- **GIP handshake (verified with `HID\VID_045E&PID_02FF&IG_00` + `XInputGetState(0) == 0`):**
-  - `0x02` Announce (32 B, FW version **`3.0`** to bust Windows' `(VID, PID, FW)` metadata cache).
-  - `cmd=0x04` Metadata (`198 B`): fragmented with canonical **5/6-byte headers** (`pkt[3] = chunk`, **no** `0x80` bit on `pkt[3]` when `off < 128`), `pkt[1] = 0xE0/0xA0/0xA0/0xA0`, plus mandatory **0-byte terminator** (`04 B0 seq 00 C6 01`). Includes **PC USB Security Opt-Out GUID** (`7a34ce77-7de2-45c6-8ca4-0042c08bd94a`) as 4th interface so `xboxgip.sys` passes `cmd=0x06` without hardware crypto.
-  - `0x05 0x00` Power On → `ACTIVE`; `0x05 0x01`/`0x04` Sleep/Off → `GIP_ST_SLEEP` + 9 B stop-rumble on RF ch `2`; `0x09` 4-ch rumble (`buf[4] == 0x00`) → `[0x03, ...]` on RF ch `2` (**trigger-rumble hardware-verified**); `0x07` Guide (6 B); `0x20` Input (18 B).
-  - `IDLE 207D` guard checks `*RAM_USB_MODE != 3` (`0x20008294`: `3` = active, `5` = `IDLE 207D`), preserving `rx_log[8]` (`0x2000E028`).
+- **GIP handshake & `045E:0B00` extended report (hardware-verified):**
+  - `usb_dev_desc_gip`: `045E:0B00`, `bcdDevice = 0x0408`.
+  - `0x02` Announce (32 B, VID:PID `045E:0B00`, FW version **`4.8`** to bust Windows' `(VID, PID, FW)` metadata cache).
+  - `cmd=0x04` Metadata (`198 B`, `0x20` length `0x22`): fragmented with canonical **5/6-byte headers** (`pkt[3] = chunk`, **no** `0x80` bit on `pkt[3]` when `off < 128`), `pkt[1] = 0xE0/0xA0/0xA0/0xA0`, plus mandatory **0-byte terminator** (`04 B0 seq 00 C6 01`). Includes **PC USB Security Opt-Out GUID** (`7a34ce77-7de2-45c6-8ca4-0042c08bd94a`) so `xboxgip.sys` passes `cmd=0x06` without hardware crypto.
+  - `0x05 0x00` Power On → `ACTIVE`; `0x05 0x01`/`0x04` Sleep/Off → `GIP_ST_SLEEP` + shared `gip_stop_rumble_pkt` (9 B `{0x03, 0x0F, 0...}` on RF ch `2`, also sent on `IDLE 207D` and `cfg_epoch` transitions when `ACTIVE` and RF connected); `0x09` 4-ch rumble (`buf[4] == 0x00`) → `[0x03, ...]` on RF ch `2` (**4-ch vibration hardware-verified**); `0x07` Guide (6 B); `0x20` Extended Input (**`38 B`**, `pkt[3] = 0x22`, independent `P1–P4` paddles in `pkt[18]`, **hardware-verified**). Note: `0x0A` has no dedicated handler in `ad_ep2_out()` (logged in `rx_log[8]` and ACKed if `flags & 0x10`).
+  - `IDLE 207D` guard checks `*RAM_USB_MODE != 3` (`0x20008294`: `3` = active, `5` = `IDLE 207D`), preserving `rx_log[8]` (`0x2000E028`). Temporary `GIP_RX_DETAIL` (`0x2000E080`) was removed.
   - Lock-free `rf_seq`/`sent_seq` + `guide_sent` snapshot eliminates the `input_dirty` race on rapid trigger releases.
-- **Why 1000 Hz / 500 Hz drop packets in GIP (measured on Windows 11):**
+  - **Implemented rate control (`active_tail` + `ad-rate`):** `active_tail` keeps streaming the latest snapshot for **`200 ms`** after the last RF packet (`last_in_ms`). `ad_ep0_get_desc()` copies `usb_cfg_gip` into `GipState.cfg_desc[32]` and patches EP `0x81` `bInterval` at offset `31` from `AdConfigV1.flags` bits `2..3`: **`0` = `500 Hz` (`2 ms`, default), `1` = `250 Hz` (`4 ms`), `2` = `125 Hz` (`8 ms`)** (CLI: `python -m core.config_proto --adapter ad-rate {500,250,125} [--reboot]`; **hardware-verified**).
+- **Historical polling measurements (earlier `045E:02D1` bring-up on Windows 11):**
   - Stock XInput (`2DC8:2069`, `xusb22.sys`): **true 1000 Hz**, 3/3 runs `final=(0, 0)`, no gaps.
-  - GIP at **`bInterval = 1` (1000 Hz)**: `XInputGetState(0)` consistently delivered bursts of **8 packets @ 1 ms followed by an 8–9 ms gap** (repeating every `~15.6 ms` Windows tick), dropping release packets (`LT=0` stuck at `8/11/31` while adapter RAM already held `rf_seq=208 sent_seq=208 LT_ram=0 RT_ram=0`!). This is a Windows `xboxgip.sys` / `IG_00` stack rate-limit / burst-drop, not an RF or CH585 USB limit. *(Note: inferred empirically from `XInputGetState(0)`, not disassembled in `xboxgip.sys`.)*
-  - GIP at **`bInterval = 2` (500 Hz)**: occasional tick jitter pushed a 9th packet into one `15.6 ms` window, causing 2–4 slot burst drops (`2.4% loss`) and stuck `RT=4%`.
-  - GIP at **`bInterval = 1` + `>= 3 ms` pacing (~333 Hz, current code)**: 3/3 Python runs `3.0 ms` steady, `final=(0, 0)` (browser tester showed synthetic `~30% loss` only because it buckets onto power-of-two `2.0 ms` / 500 Hz cells).
+  - GIP at **`bInterval = 1` (1000 Hz)**: `XInputGetState(0)` consistently delivered bursts of **8 packets @ 1 ms followed by an 8–9 ms gap** (repeating every `~15.6 ms` Windows tick), dropping release packets (`LT=0` stuck at `8/11/31` while adapter RAM already held `rf_seq=208 sent_seq=208 LT_ram=0 RT_ram=0`). *(Inferred empirically from `XInputGetState(0)`, not disassembled in `xboxgip.sys`.)*
+  - GIP at **`bInterval = 2` (500 Hz, before `active_tail`)**: occasional tick jitter dropped 2–4 slots (`2.4% loss`, stuck `RT=4%`), which motivated adding `active_tail` (`200 ms`) and selectable `250/125 Hz` `bInterval` via `ad-rate`.
+  - GIP at **`bInterval = 1` + `>= 3 ms` pacing (~333 Hz, earlier rollback)**: 3/3 Python runs `3.0 ms` steady, `final=(0, 0)` (browser power-of-two `2.0 ms` testers show synthetic loss).
 
-#### Planned Mode 2 Completion (Priority 1 — Before Adapter v2.2 EP0 / DInput / DualSense)
+#### Superseded Alternative: Mode 2 Pacing (`444 Hz` + `settle_pending`)
 
-Goal: finish **Mode 2 GIP** thoroughly first — maximum stable polling rate without drops + independent `P1–P4` paddles + rock-solid 4-channel vibration — before starting the EP0 HID hook work for Mode 1 (`2DC8:206B`) and Mode 3 (`DualSense`).
+> [!NOTE]
+> **Superseded:** Mode 2 `045E:0B00` (with independent `P1–P4` paddles, 4-channel `0x09` vibration, and stop-rumble on Sleep/`IDLE`/`cfg_epoch`) is **implemented and hardware-verified** using **`500 Hz` (`bInterval = 2`) default + `active_tail` (`200 ms`) + selectable `250/125 Hz` via `ad-rate`**. The `444 Hz` (`2, 2, 2, 3 ms` @ `bInterval = 1`) + one-shot `12 ms` `settle_pending` design below is kept only as a documented alternative.
 
-1. **Smart `444 Hz` pacing (`2, 2, 2, 3 ms` @ `bInterval = 1`) + `settle_pending` (12 ms):**
-   - **Why `499 Hz` fails:** `1000 / 499 = 2.004 ms` skips only ~1 slot per second; in 63 of 64 ticks Windows still sees 8 packets inside `15.625 ms`, so any tick jitter `> 16 ms` still lets a 9th packet collide and drop the burst tail.
-   - **Why `bInterval = 2` can't hit `~2.2 ms`:** Full-Speed USB interrupt endpoints only poll at integer multiples of `1.000 ms`, so `bInterval = 2` only allows `2, 4, 6... ms`.
-   - **Why `2, 2, 2, 3 ms` @ `bInterval = 1` is optimal:**
-     - Keeps `bInterval = 1`, so the **first press/move from idle still leaves in `1 ms`** and the adapter can choose any integer millisecond gap (`2` or `3 ms`).
-     - Repeating pattern `gap = { 2, 2, 2, 3 }` produces timestamps `0, 2, 4, 6, 9, 11, 13, 15, 18, 20, 22, 24... ms`:
-       - **Average rate:** `4 / 9 × 1000 = 444.4 Hz` (`2.25 ms` average interval).
-       - **Max gap:** `3 ms` (uniform — no `4–6 ms` stutters like a `7/18 ms` window).
-       - **Sliding-window guarantee:** starting from *any* packet in the pattern, the **9th packet always lands at `+18 ms`** (`18-0`, `20-2`, `22-4`, `24-6`, `27-9` = all `18 ms`) — giving a **`+2.375 ms` jitter margin** above the `15.625 ms` Windows tick.
-     - *(Note: browser power-of-two `500 Hz` testers will still report `~11%` synthetic loss; verify real loss = `0%` via Python `XInputGetState(0)`.)*
-   - **`settle_pending` (one-shot 12 ms re-send):** on every *new* `0x20` packet (`rf_seq != sent_seq`), set `settle_pending = 1`. If `12 ms` elapse with no new RF packets (`!want_new && settle_pending && (now - last_in_ms) >= 12`), resend the latest snapshot **once** and clear `settle_pending = 0`. Zero extra traffic during active play; guarantees no stuck trigger/button after a random DPC spike. *(Note: `settle_pending` only rescues the final resting state — it does **not** fix regular mid-movement drops, which is why `bInterval = 1` unthrottled 1000 Hz remains unusable under `xboxgip.sys`.)*
-   - **Minimal state sketch (`GipState`):** add `uint8_t pace_idx;` (cycles `0..3`, selects `gap = (pace_idx == 3) ? 3u : 2u`) and `uint8_t settle_pending;` (cleared on `0x05 0x01/0x04`, `*RAM_USB_MODE != 3`, and `seen_epoch != cfg_epoch`). No 7-entry timestamp ring needed.
-   - **Fallback tuning matrix (if live testing hits jitter `> +2.4 ms` or a 7-packet cap):**
+- **Why `499 Hz` fails:** `1000 / 499 = 2.004 ms` skips only ~1 slot per second; in 63 of 64 ticks Windows still sees 8 packets inside `15.625 ms`, so any tick jitter `> 16 ms` still lets a 9th packet collide and drop the burst tail.
+- **Why `2, 2, 2, 3 ms` @ `bInterval = 1` was considered:** keeps `bInterval = 1` (`1 ms` first-press latency) with average `444.4 Hz`, max gap `3 ms`, and 9th packet always at `+18 ms` (`+2.375 ms` jitter margin vs `15.625 ms` Windows tick).
+- **`settle_pending` (12 ms one-shot resend):** alternative to the implemented `200 ms` `active_tail` continuous tail (zero extra traffic during idle, rescues final resting state after a DPC spike).
+- **Alternative tuning matrix (for reference):**
 
-     | Scheme | `bInterval` | Avg rate / step | Max gap | 9th-pkt window | When to use |
-     | --- | --- | --- | --- | --- | --- |
-     | Pure `500 Hz` + `settle_pending` | `2` | `500 Hz` / `2.0 ms` | `2 ms` | `16 ms` (`+0.4 ms`) | Only if `2.4%` rare mid-motion drops are accepted |
-     | **`2, 2, 2, 3` + `settle_pending`** *(primary target)* | `1` | **`444.4 Hz` / `2.25 ms`** | **`3 ms`** | **`18 ms` (`+2.4 ms`)** | Best balance if `xboxgip.sys` allows `8 pkts/tick` |
-     | `2, 2, 3` + `settle_pending` | `1` | `428.6 Hz` / `2.33 ms` | `3 ms` | `16 ms` to 8th, `18 ms` to 9th | Slightly softer margin if `444 Hz` ever clips |
-     | `7 / 18 ms` sliding window + `settle_pending` | `2` | `388.9 Hz` / `2.57 ms` | `6 ms` | `<= 7 pkts / 18 ms` | Fallback if real cap turns out to be `7 pkts/tick` |
-     | `3, 3, 3...` + `settle_pending` *(current base)* | `1` | `333.3 Hz` / `3.0 ms` | `3 ms` | `24 ms` (`+8.4 ms`) | Rock-solid conservative baseline |
-
-   - **Verification gate:** simulator test (`pace_idx` sequence `2,2,2,3` + single `settle_pending` resend at `+12 ms` + silence after) + 5–10 runs of Python `XInputGetState(0)` rapid LT/RT tap test (`final=(0, 0)` every run, max gap `<= 4 ms` during active streaming, no `8–9 ms` blackout bursts) + `controllertest.io` Triggers (`Release 0%`).
-
-2. **Upgrade Mode 2 from `045E:02D1` to `045E:0B00` (Xbox Elite Series 2 GIP — independent `P1–P4` + full 4-ch vibration):**
-   - **Why `045E:0B00`:** `dc1-controller.inf` natively matches `045E:0B00` as a root single-interface `FF/47/D0` device (no `usbccgp`), giving native XInput + WGI `trigger-rumble` **plus** independent rear paddles `P1–P4` in Steam Input / SDL / Windows Gaming Input.
-   - **Identity & metadata descriptor (`cmd=0x04`):**
-     - Update `usb_dev_desc_gip` and `gip_announce_payload` VID:PID from `045E:02D1` to `045E:0B00` (and bump GIP FW version so Windows discards any cached `(VID, PID, FW)` metadata).
-     - Replace `gip_metadata` (`198 B` `02D1` blob) with a **verified** `045E:0B00` Elite Series 2 GIP descriptor (sourced from `xone` / `SDL` / real USB capture — **never guessed by memory**, to avoid another `Wdf01000.sys` BSOD), keeping the **PC USB Security Opt-Out GUID** (`7a34ce77-7de2-45c6-8ca4-0042c08bd94a`) so `xboxgip.sys` still passes `cmd=0x06` without hardware crypto.
-     - Verify whether `0x04` fragmentation chunking (`5/6 B` headers + `0 B` terminator) handles the larger `0B00` descriptor size cleanly (and that `GIP->desc_off` / `uint16_t` length encoding handles `> 255 B` if needed).
-   - **Extended `0x20` Input Report (`P1–P4` paddles):**
-     - Source exact `0B00` extended `0x20` input payload layout (byte offset & bitmask for `P1–P4`, profile button/slot byte, and `pkt[3]` length) from `xone` / `SDL_hidapi_xboxone.c` / real capture before editing firmware.
-     - Map `rf14` raw paddle bits (`pad_src[4] = {30, 25, 21, 26}`, already cleared by MultiV2 `HOOK_PAD` whenever a hardware remap slot is active) into the `0B00` paddle field; keep Y-up `0x8000`-centered sticks and 10-bit triggers identical.
-     - Confirm how `xboxgip.sys` surfaces `P1–P4` to Steam Input / SDL while keeping `XInputGetState(0)` working seamlessly.
-   - **Full, clean 4-channel vibration (`0x09`):**
-     - Audit the exact `0x09` command bytes forwarded from `xboxgip.sys` to RF ch `2` (`[0x03, mask, lt, rt, l, r, on_dur, off_dur, loop]`): verify `buf[4]` (`0x00` vs any `0B00`-specific subcommand), motor enable mask (`buf[5]`), clamping/length checks, `0x05 0x01/0x04` stop-rumble, and disconnect stop-rumble.
-     - Test all 4 channels independently (`L`, `R`, `LT`, `RT`) + combined pulses + rapid stop/start + `RUMBLE_MODE` `0..4` interaction on the gamepad side (`MultiV2 HOOK_RF_RMB`).
-     - Log/check any extra `0B00` OUT commands (e.g., `0x0A` LED / profile LED slot / `0x4D` or `0x1E` vendor queries) via the temporary `0x2000E080` tracer if `xboxgip.sys` stalls during `0B00` bring-up.
-   - **Safety & rollback:** keep a quick compile-time switch (or saved `02D1` commit/backup `.dat`) so rollback to the already-verified `045E:02D1` image takes one `--auto-boot` flash; save open files before first live plug-in of the new `0B00` kernel-driver descriptor.
+  | Scheme | `bInterval` | Avg rate / step | Max gap | 9th-pkt window | Notes |
+  | --- | --- | --- | --- | --- | --- |
+  | **`500 / 250 / 125 Hz` + `active_tail` (implemented)** | `2 / 4 / 8` | **`500 / 250 / 125 Hz`** | `2 / 4 / 8 ms` | `16 / 32 / 64 ms` | Current `ad-rate` implementation (HW-verified) |
+  | `2, 2, 2, 3` + `settle_pending` *(superseded alt.)* | `1` | `444.4 Hz` / `2.25 ms` | `3 ms` | `18 ms` (`+2.4 ms`) | Alternative if `bInterval=1` pacing is revisited |
+  | `2, 2, 3` + `settle_pending` *(alt.)* | `1` | `428.6 Hz` / `2.33 ms` | `3 ms` | `16 ms` to 8th, `18 ms` to 9th | Softer margin alternative |
+  | `7 / 18 ms` sliding window + `settle_pending` *(alt.)* | `2` | `388.9 Hz` / `2.57 ms` | `6 ms` | `<= 7 pkts / 18 ms` | Fallback if a `7 pkts/tick` cap is ever hit |
+  | `3, 3, 3...` *(earlier rollback)* | `1` | `333.3 Hz` / `3.0 ms` | `3 ms` | `24 ms` (`+8.4 ms`) | Earlier conservative baseline |
 
 #### Planned Adapter v2.2 (Priority 2 — After Mode 2 Is Complete)
 | Mode | VID:PID / Driver | Rate | Features & Rationale |
 | --- | --- | --- | --- |
 | `0` | `2DC8:2069` (`usbccgp`: `xusb22.sys` + `0xFFA0`) | **1000 Hz** | Stock XInput, universal compatibility, 2-ch rumble. |
 | `1` | **`2DC8:206B`** (`usbccgp`: `HidUsb` + `0xFFA0`) | **1000 Hz** | **Rework from `045E:0B22` Franken-mode** into canonical USB HID / DirectInput: 6 axes (`X/Y/Z/Rz/Rx/Ry`), `Hat`, 20 contiguous buttons (`P1–P4` = `Button 16..19`), and **full USB HID PID (`0x0F`)** for native DirectInput force feedback/rumble. |
-| `2` | `045E:02D1` (`dc1-controller.sys` + `xboxgip.sys`) | **~333 Hz** *(opt. ~400 Hz)* | Native Windows XInput + WGI 4-ch `trigger-rumble` for games requiring Microsoft GIP. Optional future `045E:0B00` upgrade. |
+| `2` | **`045E:0B00`** (`dc1-controller.sys` + `xboxgip.sys`) | **`500 / 250 / 125 Hz`** (`ad-rate`) | Native Windows XInput + WGI 4-ch `trigger-rumble` + independent `P1–P4` paddles (`38 B` `0x20`). Hardware-verified. |
 | `3` | **`054C:0CE6`** / opt. **`054C:0DF2` Edge** (`usbccgp`: `HidUsb` + `0xFFA0`) | **1000 Hz** | Proper USB DualSense: no Sony USB crypto needed, live `0xFFA0` config, Feature Reports `0x05` (41 B cal) / `0x09` (20 B MAC) / `0x20` (64 B FW), `0x01` Input (64 B, no CRC32; Edge paddle bits on `0DF2`), `0x02` Output (48 B, no CRC32; `valid_flag0`/`valid_flag1` + adaptive trigger modes → LT/RT motors on RF ch `2`). Hotkey: `Menu + LB + RB + Y`. |
 
 #### EP0 HID Class Hook Analysis (`firmware/3c_plus_ad.elf`, read-only RE)
@@ -378,7 +354,7 @@ Both full **HID PID (`0x0F`)** (Mode 1) and **DualSense Feature Reports (`0x05`/
 
 *(Note: status IN after `SET_REPORT` (`saved_bRequest == 0x09`) already hits `0x200028C8 -> 0x20002802`, cleanly finishing the control transfer.)*
 
-**Still verified / pending note:** `Mode 0` (`2DC8:2069`) is 1000 Hz HW-verified; `Mode 2` (`045E:02D1`) is HW-verified at ~333 Hz with `trigger-rumble` and hotkey; `HOOK_CLASS`/`HOOK_EP0_OUT`/`HOOK_EP0_IN`, clean DInput `Mode 1` (`2DC8:206B` + PID `0x0F`), and `Mode 3` DualSense (`054C:0CE6`/`0DF2`) are **not yet implemented**.
+**Still verified / pending note:** `Mode 0` (`2DC8:2069`) is 1000 Hz HW-verified; `Mode 2` (`045E:0B00` Elite 2 GIP) is HW-verified with `P1–P4`, 4-ch `0x09` vibration, `active_tail` (`200 ms`), and `ad-rate` (`500/250/125 Hz`); `HOOK_CLASS`/`HOOK_EP0_OUT`/`HOOK_EP0_IN`, clean DInput `Mode 1` (`2DC8:206B` + PID `0x0F`), and `Mode 3` DualSense (`054C:0CE6`/`0DF2`) are **not yet implemented**.
 
 Local vendor commands (`route = 0x00`, `ad_usb_cmd` in `TAIL`):
 
@@ -412,6 +388,6 @@ flowchart LR
 **Verified on adapter hardware & static RE:**
 - Gate A stock recovery (`gate_a_ad_stock.log`, 44 sectors), Gate B `ad_dumper` (`gate_b_ad_dumper.log`, 3 written / 41 skipped), `bootloader_ad_stock.bin` (`24 576 B`, `0x0000..0x2DA8`, Flash ceiling `0x6000..0x70000`, no hardware BOOT button) and `dataflash_ad_stock.bin` (`4 096 B`, `stock_df_read @ 0x000107A4` alignment OK, `0x400..0xF00` empty).
 - BOOT PID **`2DC8:2068`** (`8BitDo 81HLR Boot`), `cmd 0x50` from `2DC8:207D` (separate EP0 handler `0x20003142`), `event 4` (`0x105E2`) full soft reboot to `SYS_ResetExecute` (`0x20000830`), and `rf14` unsigned 16-bit Y-down axes (`0x20003CAA`).
-- **48-sector (`0x30000`) Adapter v2** accepted by bootloader (`gate_c_ad_48sec.log`), A/B `AdPersistV2` written to `0x400` (`magic=0x32504441`, `seq=1`), live `0xA4` reboot OK, and Mode 1 `045E:0B22` USB enumeration (`usbccgp` + `HidUsb`, `Status: OK / Prob: 0`, live 20 B `01 ...` input packets, live 4-ch RF rumble `L`/`LT` via `HOOK_RF_RMB`). Confirmed that Windows attaches `HidUsb` (not `xinputhid.sys`) to USB `045E:0B22`, so Steam ignores it without Generic Controller enabled.
+- **48-sector (`0x30000`) Adapter v2.1** accepted by bootloader (`gate_c_ad_48sec.log`), A/B `AdPersistV2` written to `0x400` (`magic=0x32504441`, `seq=1`), live `0xA4` reboot OK, `Menu + LB + RB + A/B/X` hotkey OK, Mode 0 `2DC8:2069` 1000 Hz OK, legacy Mode 1 `045E:0B22` USB enumeration (`usbccgp` + `HidUsb`, `Status: OK / Prob: 0`, 20 B input, 4-ch RF rumble `L`/`LT` via `HOOK_RF_RMB`), and **Mode 2 `045E:0B00` Elite 2 GIP** (`bcdDevice=0x0408`, `38 B` `0x20` + `P1–P4`, 4-ch `0x09` rumble, stop-rumble on Sleep/`IDLE`/`cfg_epoch`, `active_tail` `200 ms`, `ad-rate` `500/250/125 Hz`).
 
-**Still pending (Adapter v2.2 & optional polish):** EP0 HID Class hooks (`HOOK_CLASS`/`HOOK_EP0_OUT`/`HOOK_EP0_IN`), clean DInput `Mode 1` (`2DC8:206B` + PID `0x0F`), `Mode 3` DualSense (`054C:0CE6` / optional `054C:0DF2` Edge), optional `Mode 2` `settle_pending` (12 ms) / ~400 Hz (`7/18 ms` window) / `045E:0B00`, and full `0xAE` over 2.4G latency/timeout budget.
+**Still pending (Adapter v2.2 & optional polish):** EP0 HID Class hooks (`HOOK_CLASS`/`HOOK_EP0_OUT`/`HOOK_EP0_IN`), clean DInput `Mode 1` (`2DC8:206B` + PID `0x0F`), `Mode 3` DualSense (`054C:0CE6` / optional `054C:0DF2` Edge), and full `0xAE` over 2.4G latency/timeout budget.

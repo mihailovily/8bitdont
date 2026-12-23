@@ -2,6 +2,24 @@
 
 All resolved bugs, firmware fixes, host/patcher hardening, UI updates, and test additions moved out of [docs/AUDIT_NOTES.md](docs/AUDIT_NOTES.md) are recorded here. Pending items, hardware checks, and intentional boundaries remain in [docs/AUDIT_NOTES.md](docs/AUDIT_NOTES.md).
 
+## Adapter v2.1 — Mode 2 `045E:0B00` (Xbox Elite Series 2 GIP), `ad-rate` & Tooling (23.12.2026)
+
+- **Mode 2 upgraded to `045E:0B00` (Xbox Elite Series 2 GIP, hardware-verified; commits `2bb9f55`, `a544061`, `0ff6967`):**
+  - Updated `usb_dev_desc_gip` (`bcdDevice = 0x0408`), `gip_announce_payload` (VID:PID `045E:0B00`, FW `4.8`), and `gip_metadata` (`198 B`, `0x20` length `0x22`, keeping PC USB Security Opt-Out GUID).
+  - Expanded `0x20` input report from `18 B` to `38 B` (`pkt[3] = 0x22`, independent `P1–P4` paddles in `pkt[18]`, cleared automatically when MultiV2 hardware remap is active via `HOOK_PAD`).
+  - Added `active_tail` (`200 ms` continuous streaming window after last RF packet) + `last_in_ms` in `GipState`, replacing the earlier ~333 Hz pacing rollback with `bInterval = 2` (`500 Hz` default).
+  - Added shared `gip_stop_rumble_pkt` (`{0x03, 0x0F, 0...}`) sent on `0x05 0x01`/`0x04` (Sleep/Off), `IDLE 207D` (`*RAM_USB_MODE != 3`), and `cfg_epoch` transitions (when `ACTIVE` and RF connected).
+  - **Hardware-verified:** `045E:0B00` enumeration, `P1–P4` paddles, 4-ch `0x09` vibration, `active_tail` + `500 Hz`, and `250/125 Hz` via `ad-rate`.
+- **Configurable GIP polling rate (`ad-rate`, working tree):**
+  - `AdConfigV1.flags` bits `2..3` (`0x0C`) select EP `0x81` `bInterval`: `0` = `500 Hz` (`2 ms`), `1` = `250 Hz` (`4 ms`), `2` = `125 Hz` (`8 ms`); `3` (`0x0C`) and reserved bits (`0xF2`) are rejected in both firmware (`ad_cfg_validate`) and host (`validate_adapter_flags()`).
+  - Added `GipState.cfg_desc[32]` so `ad_ep0_get_desc()` patches `bInterval` at offset `31` dynamically; removed temporary `GIP_RX_DETAIL` (`0x2000E080`) logging (`GipState` is now `108 B` / `<= 128 B`).
+  - Added `core.config_proto --adapter ad-rate {500,250,125} [--reboot]` and updated `info` / `ad-mode` to display and preserve `gip_rate` bits; updated `AD_MODE_NAMES[AD_MODE_GIP]` (`core/config_proto.py`, `flash.html`, `tests/test_flash_html.mjs`) and `csrc/build_ad_v2.py` description to `045E:0B00`.
+  - **Footprint (48 sectors, `0x30000`):** `TAIL 6060/19964 B (30.35%)` (`0x00031200..0x000329AC`), `RAM_STATE 16/16 B @ 0x20008140`.
+- **Tooling & UI (`0ff6967`, `2bb9f55`, working tree):**
+  - `flash.html`: added Poetry / system-python runner toggle (`localStorage`, `btn-copy-poetry-shell`) and structured CLI cheat sheets (`cheat-adapter`, `cheat-gamepad`, `cheat-diag`).
+  - Added Windows XInput + WinRT WGI 4-channel vibration polling-rate stress tool (`xinput_stress.py`, moved to `tools/xinput_stress.py`).
+- **Tests:** expanded `tests/test_adapter_sim.py` (`045E:0B00` descriptors, `bcdDevice=0x0408`, `38 B` `0x20` + `P1–P4`, `bInterval` `2/4/8 ms` & `bad_flags` `0x02/0x0C/0x0D/0x10`, `active_tail`, stop-rumble on Sleep/`IDLE`/`cfg_epoch`) and `tests/test_config_proto.py` (`validate_adapter_flags()` and `read_adapter_config()` rejection tests).
+
 ## Hardware Confirmations — Adapter Gates A–B / Mode 1 & MultiV2 USB/Rumble
 
 - **Adapter Gate A & Gate B passed on hardware (`gate_a_ad_stock.log`, `gate_b_ad_dumper.log`):**

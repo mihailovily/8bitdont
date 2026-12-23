@@ -4,7 +4,7 @@ Custom multi-profile BLE firmware patcher, HID flasher/configurator, and `r79` c
 
 Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10-bit triggers with trigger-lock support, `View + Menu` Share combo, and 4-channel independent vibration. MultiV2 can also retain the stock DInput profile.
 
-> **Status:** Gamepad **Gates A–C passed on physical hardware** (stock recovery, `dumper`/`0xAE`, `bootloader_stock.bin`/`dataflash_stock.bin`, 56-sector MultiV2 `0x38000` / `229 376 B`, Windows `HID\...&IG_00` `Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`, Web Gamepad API `effects: ['dual-rumble', 'trigger-rumble']`, iOS `0B13` without warnings, isolated `Windows 0B22 ↔ iPhone 0B13 ↔ DInput`, `is_usb_conn()` USB LED fix, 5-mode rumble + `HOOK_RF14`, `0xAE` unaligned tail `0x7FFD`, `0xA4` reboot over 2.4G, `OP_FINISH` ACK, and hotkey hold rate). Adapter **Gates A–B, 48-sector flash (`0x30000`), A/B `AdPersistV2` (`0x400`), `0xA4` reboot, and Mode 1 `045E:0B22` (20 B input + 4-ch RF rumble `L`/`LT`) are also hardware-verified** (`bootloader_ad_stock.bin` / `dataflash_ad_stock.bin` dumped; Flash ceiling `0x6000..0x70000`, no HW BOOT button). Linux/macOS support is expected by HID/SDL compatibility (not yet hardware-tested). All 18 host/simulator checks pass (`python verify.py -q --check-blobs`). Remaining open item is **Adapter v2.1 Mode 2 (`2DC8:206A` composite GIP) + hotkey bring-up** (and follow-up `045E:0B00`) — see [AUDIT_NOTES.md](docs/AUDIT_NOTES.md).
+> **Status:** Gamepad **Gates A–C passed on physical hardware** (stock recovery, `dumper`/`0xAE`, `bootloader_stock.bin`/`dataflash_stock.bin`, 56-sector MultiV2 `0x38000` / `229 376 B`, Windows `HID\...&IG_00` `Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`, Web Gamepad API `effects: ['dual-rumble', 'trigger-rumble']`, iOS `0B13` without warnings, isolated `Windows 0B22 ↔ iPhone 0B13 ↔ DInput`, `is_usb_conn()` USB LED fix, 5-mode rumble + `HOOK_RF14`, `0xAE` unaligned tail `0x7FFD`, `0xA4` reboot over 2.4G, `OP_FINISH` ACK, and hotkey hold rate). Adapter **Gates A–B, 48-sector flash (`0x30000`), A/B `AdPersistV2` (`0x400`), `0xA4` reboot, Mode 0 (`2DC8:2069`, 1000 Hz), legacy Mode 1 (`045E:0B22`), Mode 2 Native Xbox Elite 2 GIP (`045E:0B00`, `38 B` `0x20` + `P1–P4`, 4-ch `0x09` rumble, `active_tail`, selectable `500/250/125 Hz` via `ad-rate`), and `Menu + LB + RB + A/B/X` hotkey are also hardware-verified** (`bootloader_ad_stock.bin` / `dataflash_ad_stock.bin` dumped; Flash ceiling `0x6000..0x70000`, no HW BOOT button; composite `2DC8:206A` retired after `Wdf01000.sys` BSOD). Linux/macOS support is expected by HID/SDL compatibility (not yet hardware-tested). All 18 host/simulator checks pass (`python verify.py -q --check-blobs`). Remaining open item is **Adapter v2.2 (EP0 HID hooks, clean DInput `2DC8:206B` + PID `0x0F`, DualSense Mode 3 `054C:0CE6`/`0DF2`)** — see [AUDIT_NOTES.md](docs/AUDIT_NOTES.md).
 
 ## Documentation
 
@@ -25,7 +25,7 @@ Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10
 | **MultiV2**                               | `v2`     | Switchable DInput / `0B13` / `0B22`  | 31 / 16 / 19 B         | Profile-dependent | Profile-dependent       | Profile-dependent | `_MultiV2.dat`        |
 | **0xAE Service Dumper**                   | `dumper` | `2DC8:2066` (Stock BLE)                | Stock (31 B)           | Stock             | Stock                   | Stock             | `_Dumper0xAE.dat`     |
 | **Adapter Dumper** (`patch_adapter.py`) | `dumper` | `2DC8:2069` (Stock XInput)             | Stock XInput           | Stock             | Stock                   | Stock             | `_Dumper0xAE.dat`     |
-| **Adapter v2.1** (`patch_adapter.py`)   | `v2`     | Switchable `2DC8:2069` / `045E:0B22` / `2DC8:206A` (composite GIP) | 20 B XInput / 20 B HID / 18 B GIP | Native XInput+WGI in Mode 2 | `P1-P4` in `0B22`   | Profile-dependent | `_Switchable0B22.dat` |
+| **Adapter v2.1** (`patch_adapter.py`)   | `v2`     | Switchable `2DC8:2069` / `045E:0B22` / `045E:0B00` (single-IF GIP) | 20 B XInput / 20 B HID / 38 B GIP | Native XInput+WGI in Mode 2 (`500/250/125 Hz`) | `P1-P4` in `0B22`/`0B00` | Profile-dependent | `_Switchable0B22.dat` |
 
 ### Features
 
@@ -39,12 +39,12 @@ Adds native Xbox Wireless Controller BLE profiles with 16-bit TMR stick axes, 10
 - **MultiV2 configuration & 2.4G integration:** Atomic A/B `PersistV2` (`0x400`/`0x500`, page 0 untouched) with `ConfigV1` + per-profile `bd_addr[3][6]` and legacy migration, 3 isolated SNV bond pairs (`0x7E00/7D00`, `0x7C00/7B00`, `0x7A00/7900` via `HOOK_SNV`/`HOOK_BOND`/`HOOK_BOND_ERASE`/`HOOK_WIPE`), `v2_bond_post_pair` failure guard and clean first-pair `BD_ADDR` persistence, runtime USB commands (`0xA0..0xA4`, `0xAE` with bounds/wraparound guards), wireless 2.4G config tunnel (`--via-24g` via stock `2DC8:2069` adapter), unified 5-mode 4-channel rumble engine (`HOOK_RUMBLE` + `HOOK_RF_RMB` routing `[0x03, ...]` and `00 08` via `stock_set_rumble_4ch`, `HOOK_RCURVE @ 0x0001514E -> v2_rumble_curve_hook -> 0x00014FEC`), unified `deadzone` & `INV_LY`/`INV_RY` across BLE, 2.4G, and USB (`HOOK_RF14 @ 0x200047AC`, skips factory test mode `*s3`), disconnect guard (`HOOK_DISC @ 0x00012884`: `0x13` resumes ×4 then powers off, `0x15` instant off, all other reasons incl. `0x08` resume and reset `disc_streak`, clears `ble_connected`), `HOOK_BLE_CONN` (`0x00012982`), `HOOK_GATT`/`HOOK_RPTM` (18 attrs, Feature 48 `mode=0`) + `0x0F:0x97` `75 04 95 01` Report Map fix, BT-only white LED profile blink (`led_mode 0` → TMOS `0x2000` restores preset `4/16`; `led_mode 1` stock; `led_mode 2` force-off via `HOOK_LED`, immediate `0xA2`/`0xA3` recovery when leaving `LED_OFF`), immediate `stock_stop_rumble()` on `0xA2` `RUMBLE_OFF`/zero-gain, release-before-reboot profile hotkeys with gain-scaled tactile rumble (`v2_hotkey_tick` → TMOS `evt 0x2000`), DIS `0x2A29` (`"Microsoft"` via `HOOK_MFG` with `s1 = maxLen` clamp) / `0x2A26` / `0x2A24` spoofing, SRAM-resident paddle-remap helper (`v2_paddle_remap` + `.input_rodata` `pad_src`/`pad_slot`, chaining prevented via `orig_btns`), exact-center Y inversion (`0x8000 -> 0x8000`), and per-channel rumble gain.
 - **Bootloader expansion headroom:** The dumped real bootloader (`0x0000..0x3458`, `LB + RB` hardware BOOT trigger) allows erasing/writing the full CH585 Code Flash `0x00006000..0x00070000` (106 sectors / 424 KB, `APP_FLASH_END = 0x70000` in `core/flasher.py`) and checks only `VID:PID` + `CS1` (`img_end`) at startup; MultiV2 now spans **56 sectors (`0x38000` / `229 376 B`)** using `6538/19920 B` (`32.82%`) in `TAIL`, leaving `13 382 B` free.
 - **Stock-size `0xAE` dumpers:** Minimal images for both gamepad (`209 920 B`, BLE untouched) and 2.4G adapter (`176 640 B`, radio/USB untouched) to dump bootloaders and DataFlash with bounds/wraparound checks.
-- **Switchable 2.4G Adapter v2.1 (`patch_adapter.py -p v2`):** Extended 48-sector (`0x30000` / `196 608 B`) adapter firmware switching between stock XInput (`2DC8:2069`), native USB HID Xbox Elite 2 (`045E:0B22`, 233 B Report Map with `0x0F:0x97` fix, `if1` `0xFFA0`, independent `P1-P4`, and 4-channel rumble clamped `<= 9 B` over RF ch `2`), and **Composite USB Xbox GIP (`2DC8:206A`, `MI_00 = XGIP10` + `MI_01 = 0xFFA0`)** for native Windows XInput + WGI 4-channel Impulse Triggers at 1000 Hz while keeping `--adapter`, `--via-24g`, and `flash.html` live (`0x02`/`0x01`/`0x05`/`0x0A`/`0x07`/`0x20`/`0x09`, `GIP_ST_SLEEP` + stop-rumble on `0x05 0x01`/`0x04`, `IDLE 207D` guard via `RAM_USB_MODE` @ `0x20008294`). Uses atomic A/B `AdPersistV2` (`0x400`/`0x500`, legacy migration from `32..39`), on-gamepad mode-switch hotkey (`Menu + LB + RB + A/B/X` exact mask `0x4623FFFF` for 800 ms, latched `hotkey_state = 4` after queuing reboot), `0xA0..0xA4`, and `0xAE` diagnostics (incl. `GIP->rx_log[8]` @ `0x2000E028`).
+- **Switchable 2.4G Adapter v2.1 (`patch_adapter.py -p v2`):** Extended 48-sector (`0x30000` / `196 608 B`) adapter firmware switching between stock XInput (`2DC8:2069`, 1000 Hz), legacy USB HID Xbox Elite 2 (`045E:0B22`, 233 B Report Map with `0x0F:0x97` fix, `if1` `0xFFA0`, independent `P1-P4`, and 4-channel rumble clamped `<= 9 B` over RF ch `2`), and **Native single-interface USB Xbox Elite Series 2 GIP (`045E:0B00`, `bcdDevice=0x0408`, FW `4.8`, `FF/47/D0` + `XGIP10`, `32 B` cfg)** for native Windows XInput + WGI 4-channel Impulse Triggers + independent `P1-P4` (`38 B` extended `0x20` input report, `pkt[3]=0x22`, `pkt[18]=pads`). Uses `active_tail` (`200 ms`), dynamic `bInterval` (`2/4/8 ms` = `500/250/125 Hz` via `AdConfigV1.flags` bits `2..3` / `ad-rate` and `GipState.cfg_desc[32]`), `0x02`/`0x01`/`0x04` (198 B w/ PC USB Security Opt-Out GUID)/`0x05`/`0x07`/`0x20`/`0x09`, stop-rumble on `0x05 0x01/0x04`, `IDLE 207D`, and `cfg_epoch` changes, and `RAM_USB_MODE` (`0x20008294`) `IDLE 207D` guard (`0xFFA0` stays accessible when gamepad is off). Uses atomic A/B `AdPersistV2` (`0x400`/`0x500`, legacy migration from `32..39`), on-gamepad mode-switch hotkey (`Menu + LB + RB + A/B/X` exact mask `0x4623FFFF` for 800 ms, latched `hotkey_state = 4` after queuing reboot), `0xA0..0xA4`, and `0xAE` diagnostics (incl. `GIP->rx_log[8]` @ `0x2000E028`). *(Hardware-verified; composite `2DC8:206A` retired after `Wdf01000.sys` BSOD.)*
 - **Browser WebHID helper (`flash.html`):** Single-file ConfigV1 editor, USB/2.4G-tunnel/local-adapter WebHID client (including Adapter v2 mode switching), and `0xAE` dumper (served over `localhost` in Chrome/Edge) while the PySide6 desktop app is planned.
 
 ## Requirements
 
-- **To patch firmware:** Python 3.10+ (standard library only). Precompiled patch blobs are stored in `patches/`.
+- **To patch firmware:** Python 3.13+ (standard library only; `pyproject.toml` requires `>=3.13`). Precompiled patch blobs are stored in `patches/`.
 - **To rebuild C patches from source (`csrc/`):** `riscv-none-elf-gcc` (e.g., xPack GNU RISC-V Embedded GCC).
 - **To flash/configure:** the `hidapi` Python package and a compatible native HID backend.
 - **Stock firmware:** `Ultimate_3C_Plus_r79_V1.02.dat` (not included in this repository). Place it in `firmware/` or the repository root.
@@ -132,10 +132,11 @@ Cross-platform HID flashing and MultiV2 configuration:
 python -m core.flasher list
 python -m core.flasher flash firmware/Ultimate_3C_Plus_r79_V1.02_MultiV2.dat --auto-boot --backup-dir backups --trace flash.log
 python -m core.config_proto info
-python -m core.config_proto --via-24g info         # wireless via 2.4G adapter (2DC8:2069/206A)
-python -m core.config_proto --adapter info         # local 2.4G adapter info (dumper / Adapter v2.1)
+python -m core.config_proto --via-24g info         # wireless via 2.4G adapter (2DC8:2069)
+python -m core.config_proto --adapter info         # local 2.4G adapter info (dumper / Adapter v2.1; 2DC8:207D in Mode 2)
 python -m core.config_proto --adapter ad-mode 0b22 --share-star --reboot
 python -m core.config_proto --adapter ad-mode gip --reboot
+python -m core.config_proto --adapter ad-rate 500 --reboot   # 500 / 250 / 125 Hz GIP bInterval
 python -m core.config_proto export config.json
 python -m core.config_proto apply config.json --reboot
 python -m core.config_proto dump-df dataflash.bin
@@ -152,7 +153,7 @@ Serve the repository root over HTTP (WebHID requires `localhost` or HTTPS in Chr
 python -m http.server 8000
 ```
 
-Then open [http://localhost:8000/flash.html](http://localhost:8000/flash.html). It supports ConfigV1 editing/validation, live USB `if1` (`2DC8:2066`), wireless 2.4G tunnel (`2DC8:2069/206A`), and local adapter mode (including Adapter v2.1 `XInput`/`045E:0B22`/`2DC8:206A` switching and `0xAE` dumps with SHA-256), plus software BOOT (`0x50`, local USB only).
+Then open [http://localhost:8000/flash.html](http://localhost:8000/flash.html). It supports ConfigV1 editing/validation, live USB `if1` (`2DC8:2066`), wireless 2.4G tunnel (`2DC8:2069`), local adapter mode (including Adapter v2.1 `XInput`/`045E:0B22`/`045E:0B00` switching and `0xAE` dumps with SHA-256), Poetry/system-python CLI cheat sheets, and software BOOT (`0x50`, local USB only). In Mode 2 (`045E:0B00`), power off the gamepad to expose `0xFFA0` on `2DC8:207D` (or use `--adapter ad-rate` via CLI).
 
 ## Technical Notes
 
@@ -169,7 +170,7 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 ├── patch_xbox_ble.py       # Interactive / CLI firmware patcher (reads patches/*.json)
 ├── patch_adapter.py        # Stock-size 0xAE dumper & Adapter v2 patcher for 2.4G adapter
 ├── verify.py               # Unified build, --check-blobs parity, patch, and test runner
-├── flash.html              # Single-file WebHID configurator, dumper & CLI cheat sheet (RU)
+├── flash.html              # Single-file WebHID configurator, dumper, Poetry toggle & CLI cheat sheets (RU)
 ├── r79_tool.py             # r79 decrypt/encrypt & checksum utility
 ├── r79_masks.json          # Recovered 256-entry r79 mask table
 ├── core/
@@ -217,6 +218,7 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 │   ├── make_elf.py         # Builds gamepad ELF with CH585 Flash/SRAM segments
 │   ├── make_elf_ad.py      # Builds 2.4G adapter ELF
 │   ├── diag_ad_all.py      # Dumps adapter USB IRQ router, EP0 dispatch, mode switch & EP2 queue
+│   ├── xinput_stress.py    # Windows XInput + WGI 4-ch vibration polling-rate stress tool
 │   └── archive/            # Completed one-off RE/diagnostic scripts (23 files)
 └── firmware/               # Local .dat / .bin / .elf files (gitignored)
 ```

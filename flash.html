@@ -817,7 +817,7 @@
           <select class="select-input" id="ad-usb-mode">
             <option value="0">0 — Stock XInput (2DC8:2069)</option>
             <option value="1">1 — USB HID Xbox Elite 2 (045E:0B22)</option>
-            <option value="2">2 — Native USB Xbox GIP (045E:02D1, XInput + WGI 4-кан. курки)</option>
+            <option value="2">2 — Native USB Xbox GIP (045E:0B00, XInput + WGI 4-кан. курки + P1–P4)</option>
           </select>
           <label class="combo-chip">
             <input type="checkbox" id="ad-share-star">
@@ -1231,7 +1231,7 @@
               <button type="button" class="btn btn-primary" data-copy-sheet="adapter" style="padding: 5px 10px;">Копировать блок</button>
             </div>
             <div class="callout" style="margin-bottom: 12px; font-size: 12px;">
-              Если адаптер сейчас в Mode 2 (<span class="mono">045E:02D1</span>), перед прошивкой <strong>выключи геймпад</strong> — адаптер упадёт в <span class="mono">2DC8:207D</span>, где доступен <span class="mono">0xFFA0</span> для <span class="mono">--auto-boot</span> (либо зажми <span class="kbd-inline">Menu + LB + RB + A</span> для возврата в XInput).
+              Если адаптер сейчас в Mode 2 (<span class="mono">045E:0B00</span>), перед прошивкой <strong>выключи геймпад</strong> — адаптер упадёт в <span class="mono">2DC8:207D</span>, где доступен <span class="mono">0xFFA0</span> для <span class="mono">--auto-boot</span> (либо зажми <span class="kbd-inline">Menu + LB + RB + A</span> для возврата в XInput).
             </div>
             <div class="cli-list" id="cheat-adapter"></div>
           </div>
@@ -1573,7 +1573,7 @@
     const AD_MODE_NAMES = {
       0: "Stock XInput (2DC8:2069)",
       1: "USB HID Xbox Elite 2 (045E:0B22)",
-      2: "Native USB Xbox GIP (045E:02D1)",
+      2: "Native USB Xbox GIP (045E:0B00)",
     };
 
     function isAdapterV2Info(info) {
@@ -2315,7 +2315,7 @@
         { desc: "Интерактивный выбор файла и профиля (0b13, 0b22, v2, dumper)", cmd: "python patch_xbox_ble.py" },
         { desc: "Собрать стоковый 0xAE-дампер (209 920 Б) для безопасного дампа бутлоадера", cmd: "python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p dumper" },
         { desc: "Собрать MultiV2 .dat из стока", cmd: "python patch_xbox_ble.py -i firmware/Ultimate_3C_Plus_r79_V1.02.dat -p v2" },
-        { desc: "Собрать Adapter v2.1 (XInput / 045E:0B22 / Native Xbox GIP 045E:02D1) из стока", cmd: "python patch_adapter.py -i firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat -p v2" },
+        { desc: "Собрать Adapter v2.1 (XInput / 045E:0B22 / Native Xbox Elite 2 GIP 045E:0B00) из стока", cmd: "python patch_adapter.py -i firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat -p v2" },
       ],
       "cli-flasher": [
         { desc: "Список подключённых 8BitDo-устройств с id (для --device)", cmd: "python -m core.flasher list" },
@@ -2333,7 +2333,7 @@
         { desc: "Снять дамп DataFlash (4 КБ, MultiV2 или dumper; калибровки 0x200..0x5FF)", cmd: "python -m core.config_proto dump-df dataflash.bin" },
         { desc: "Снять дамп 24 КБ бутлоадера (0x0000..0x5FFF, MultiV2 или dumper)", cmd: "python -m core.config_proto dump-boot bootloader.bin" },
         { desc: "Статус Adapter v2 и переключение режима на USB HID 045E:0B22 с ребутом", cmd: "python -m core.config_proto --adapter info" },
-        { desc: "Переключить Adapter v2.1 в режим Native Xbox GIP (045E:02D1) и перезагрузить (0xA4)", cmd: "python -m core.config_proto --adapter ad-mode gip --reboot" },
+        { desc: "Переключить Adapter v2.1 в режим Native Xbox Elite 2 GIP (045E:0B00) и перезагрузить (0xA4)", cmd: "python -m core.config_proto --adapter ad-mode gip --reboot" },
       ],
     };
 

@@ -418,7 +418,7 @@ assert.deepEqual(JSON.parse(JSON.stringify(parseAdConfig(adRaw))), { usb_mode: 1
 const adGip = buildAdConfig(2, 0);
 assert.equal(adGip.length, 8);
 assert.deepEqual(JSON.parse(JSON.stringify(parseAdConfig(adGip))), { usb_mode: 2, flags: 0 });
-assert.equal(AD_MODE_NAMES[2], "Native USB Xbox GIP (045E:02D1)");
+assert.equal(AD_MODE_NAMES[2], "Native USB Xbox GIP (045E:0B00)");
 assert.throws(() => buildAdConfig(3, 0));
 assert.throws(() => buildAdConfig(0, 2));
 const badAdCrc = adRaw.slice();
