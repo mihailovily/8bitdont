@@ -307,6 +307,28 @@ async def _run_tui_pilot():
             await pilot.pause()
             assert tabs.active == "tab-help"
 
+            # Verify header device status (English) and top hint bar on hover/focus
+            assert app.title == "8bitdont"
+            assert app.sub_title.startswith("Device: none")
+            app.action_switch_tab("tab-flash")
+            await pilot.pause()
+            hb = app.query_one("#hint-bar", Static)
+            assert not hb.has_class("visible")
+            await pilot.hover("#chk-backup")
+            await pilot.pause()
+            assert hb.has_class("visible")
+            assert "Копия .dat" in str(hb.render())
+            await pilot.hover("#main-tabs")
+            await pilot.pause()
+            assert not hb.has_class("visible")
+            app.query_one("#chk-autoboot").focus()
+            await pilot.pause()
+            assert hb.has_class("visible")
+            assert "Авто-вход в BOOT" in str(hb.render())
+            app.set_focus(None)
+            await pilot.pause()
+            assert not hb.has_class("visible")
+
             # Verify ComboModal round-trip
             app.query_one("#gp-flag-mac", Checkbox).value = True
             assert app._read_cfg_from_ui().flags == (FLAG_INV_LY | FLAG_SAME_BDADDR)

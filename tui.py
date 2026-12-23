@@ -7,7 +7,7 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
-from textual.events import DescendantFocus, Key, MouseDown, MouseMove, MouseUp
+from textual.events import DescendantBlur, DescendantFocus, Key, Leave, MouseDown, MouseMove, MouseUp
 from textual.message import Message
 from textual.reactive import reactive
 from textual.screen import ModalScreen
@@ -78,6 +78,53 @@ PADDLE_COMBO_ITEMS: list[tuple[str, int]] = [(k, v) for k, v in PADDLE_BUTTON_BI
 PADDLE_KNOWN_MASK = 0
 for _, _m in PADDLE_COMBO_ITEMS:
     PADDLE_KNOWN_MASK |= _m
+
+HINTS: dict[str, tuple[str, str]] = {
+    "chk-autoboot": ("Авто-вход в BOOT", "Сам переведёт устройство в режим прошивки. Если адаптер в режиме Xbox Elite 2 — дождётся выключения геймпада."),
+    "chk-verify": ("Проверка записи", "Перепроверяет записанные данные после прошивки (лучше держать включённым)."),
+    "chk-force": ("Полная перезапись", "Перезаписывает прошивку целиком, даже если часть уже совпадает (дольше)."),
+    "chk-backup": ("Копия .dat", "Сохраняет копию выбранного .dat файла в папку backups/ перед прошивкой (не дамп с устройства)."),
+    "btn-flash": ("Прошить", "Запускает прошивку выбранного .dat файла после подтверждения."),
+    "btn-flash-cancel": ("Отмена ожидания", "Прерывает ожидание подключения устройства или перехода в режим прошивки."),
+    "ad-mode-sel": ("USB-режим адаптера", "Выбирает режим работы 2.4G адаптера. Применяется после перезагрузки."),
+    "ad-rate-sel": ("Частота GIP", "Частота опроса в режиме Xbox Elite 2 (500 / 250 / 125 Гц). Применяется после перезагрузки."),
+    "ad-share-star": ("Кнопка Star как Share", "Работает только в режиме USB HID Elite 2: назначает Share на кнопку Star."),
+    "btn-ad-save": ("Сохранить", "Записывает настройки адаптера без перезагрузки."),
+    "btn-ad-save-reboot": ("Сохранить и перезагрузить", "Записывает настройки и сразу перезагружает адаптер для применения режима."),
+    "btn-ad-reset": ("Сбросить", "Возвращает настройки адаптера к заводскому режиму Stock XInput."),
+    "gp-target-sel": ("Транспорт", "Кабель USB к геймпаду или беспроводная настройка через 2.4G адаптер."),
+    "gp-profile-sel": ("BLE-профиль", "Как геймпад определяется по Bluetooth (USB и 2.4G не меняются). Нужна перезагрузка."),
+    "gp-rmode-sel": ("Режим вибрации", "Режим работы вибромоторов (рукояти и курки). Применяется сразу."),
+    "gp-lmode-sel": ("Режим LED", "Поведение светодиода на геймпаде. Выключение применяется сразу."),
+    "gp-flag-ly": ("Инверсия LY", "Инвертировать ось Y левого стика (во всех режимах). Применяется сразу."),
+    "gp-flag-ry": ("Инверсия RY", "Инвертировать ось Y правого стика (во всех режимах). Применяется сразу."),
+    "gp-flag-star": ("Share на Star", "Перенести кнопку Share с View+Menu на отдельную кнопку Star. Применяется сразу."),
+    "gp-flag-mac": ("Один MAC", "Использовать один Bluetooth MAC для всех профилей (обычно лучше выключить). Нужна перезагрузка."),
+    "gp-g0": ("Вибрация: L", "Мощность левой рукояти (0..100%, 100% = как в игре). Цифры, ←/→ или мышь."),
+    "gp-g1": ("Вибрация: R", "Мощность правой рукояти (0..100%, 100% = как в игре). Цифры, ←/→ или мышь."),
+    "gp-g2": ("Вибрация: LT", "Мощность левого курка (0..100%, 100% = как в игре). Цифры, ←/→ или мышь."),
+    "gp-g3": ("Вибрация: RT", "Мощность правого курка (0..100%, 100% = как в игре). Цифры, ←/→ или мышь."),
+    "gp-d0": ("Мёртвая зона: LS", "Левый стик (0..50%). Оставшийся ход линейно растягивается до максимума."),
+    "gp-d1": ("Мёртвая зона: RS", "Правый стик (0..50%). Оставшийся ход линейно растягивается до максимума."),
+    "gp-d2": ("Мёртвая зона: LT", "Левый курок (0..50%). Учитывается также в режимах вибрации курков."),
+    "gp-d3": ("Мёртвая зона: RT", "Правый курок (0..50%). Учитывается также в режимах вибрации курков."),
+    "gp-p2": ("Кнопка L4", "Левая верхняя доп. кнопка. Если не выбрано — независимый P3."),
+    "gp-p3": ("Кнопка R4", "Правая верхняя доп. кнопка. Если не выбрано — независимый P1."),
+    "gp-p1": ("Лепесток PL", "Левый задний лепесток. Если не выбрано — независимый P4."),
+    "gp-p0": ("Лепесток PR", "Правый задний лепесток. Если не выбрано — независимый P2."),
+    "btn-combo-2": ("Комбо для L4", "Назначить комбинацию из нескольких кнопок на L4."),
+    "btn-combo-3": ("Комбо для R4", "Назначить комбинацию из нескольких кнопок на R4."),
+    "btn-combo-1": ("Комбо для PL", "Назначить комбинацию из нескольких кнопок на PL."),
+    "btn-combo-0": ("Комбо для PR", "Назначить комбинацию из нескольких кнопок на PR."),
+    "btn-gp-preview": ("JSON / Hex", "Показать готовый конфиг в JSON и разбор 36 байт ConfigV1."),
+    "btn-gp-defaults": ("Дефолт ред.", "Сбросить поля только в редакторе (на геймпад ничего не записывается)."),
+    "btn-gp-save": ("Записать", "Сохранить текущие настройки на геймпад без перезагрузки."),
+    "btn-gp-save-reboot": ("Записать и перезагрузить", "Сохранить настройки и сразу перезагрузить геймпад."),
+    "btn-gp-reset": ("Сбросить", "Сбросить настройки геймпада к значениям по умолчанию."),
+    "btn-svc-df": ("Дамп DataFlash", "Сохраняет 4 КБ внутренней памяти настроек и калибровок в папку дампов."),
+    "btn-svc-boot": ("Дамп Bootloader", "Сохраняет 24 КБ загрузчика устройства в папку дампов."),
+    "btn-svc-enter-boot": ("Вход в BOOT", "Переводит устройство в режим загрузчика (недоступно по 2.4G-туннелю)."),
+}
 
 HELP_TEXT = """\
 [bold cyan]Хоткеи на геймпаде (MultiV2, BT)[/bold cyan]
@@ -515,8 +562,8 @@ class ConfigPreviewModal(ModalScreen[None]):
 
 
 class EightBitDontApp(App):
-    TITLE = "8bitdont TUI"
-    SUB_TITLE = "Ultimate 3C+ Flasher / Configurator / Builder"
+    TITLE = "8bitdont"
+    SUB_TITLE = "Device: scanning..."
 
     CSS = """
     Screen {
@@ -531,13 +578,17 @@ class EightBitDontApp(App):
     Footer {
         background: #161b22;
     }
-    #dev-bar {
-        height: auto;
-        max-height: 5;
+    #hint-bar {
+        height: 4;
         border: solid #30363d;
         background: #11161d;
+        color: #93a4b8;
         padding: 0 1;
         margin: 0 1;
+    }
+    #hint-bar.visible {
+        border: solid #22d3ee;
+        color: #e6edf5;
     }
     #main-tabs {
         height: 1fr;
@@ -636,17 +687,13 @@ class EightBitDontApp(App):
         width: 1fr;
         margin-right: 1;
     }
+    Input {
+        width: 1fr;
+        margin-right: 1;
+    }
     .status-line {
         color: #93a4b8;
         margin-bottom: 1;
-    }
-    .hint-bar {
-        color: #f59e0b;
-        background: #0d1219;
-        border: dashed #30363d;
-        padding: 0 1;
-        margin-top: 1;
-        height: auto;
     }
     .meta-bar {
         color: #10b981;
@@ -685,41 +732,28 @@ class EightBitDontApp(App):
         self._build_ctrl = BuildController()
         self._gp_baseline = ConfigV1()
         self._suppress_cfg_sync = False
+        self._active_hint_id: str | None = None
+        self._hint_source: str | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield Static("Устройства: сканирование...", id="dev-bar")
+        yield Static("", id="hint-bar")
+        yield from self._compose_tabs()
+        yield RichLog(id="event-log", highlight=False, markup=False)
+        yield Footer()
 
+    def _compose_tabs(self) -> ComposeResult:
         with TabbedContent(id="main-tabs"):
             with TabPane("1: Flash", id="tab-flash"):
                 yield DataTable(id="dat-table", cursor_type="row")
                 with Vertical(classes="panel"):
                     yield Static("Выберите .dat файл стрелками и нажмите Enter для прошивки.", id="flash-info", classes="status-line")
                     with Horizontal(classes="row"):
-                        yield Checkbox(
-                            "Auto-boot (0x50)",
-                            value=True,
-                            id="chk-autoboot",
-                            tooltip="Автоматически отправляет 0x50 для входа в BOOT. Если адаптер в Mode 2 (0B00) — ждёт выключения геймпада и появления 2DC8:207D.",
-                        )
-                        yield Checkbox(
-                            "Verify CRC",
-                            value=True,
-                            id="chk-verify",
-                            tooltip="После записи каждого сектора перепроверяет CRC-16 через загрузчик до отправки OP_FINISH (рекомендуется держать вкл).",
-                        )
-                        yield Checkbox(
-                            "Force erase",
-                            value=False,
-                            id="chk-force",
-                            tooltip="Принудительно стирает и перезаписывает все сектора образа, даже если CRC уже совпадает (дольше, нужно только при отладке).",
-                        )
-                        yield Checkbox(
-                            "Backup .dat",
-                            value=False,
-                            id="chk-backup",
-                            tooltip="Копирует выбранный входной .dat в backups/ с датой перед прошивкой. Это НЕ дамп прошивки с контроллера — для дампа используй 4: Service.",
-                        )
+                        yield Checkbox("Авто-вход в BOOT", value=True, id="chk-autoboot")
+                        yield Checkbox("Проверка записи", value=True, id="chk-verify")
+                    with Horizontal(classes="row"):
+                        yield Checkbox("Полная перезапись", value=False, id="chk-force")
+                        yield Checkbox("Копия .dat", value=False, id="chk-backup")
                     with Horizontal(classes="row"):
                         yield Button("Прошить [Enter]", variant="primary", id="btn-flash")
                         yield Button("Отменить ожидание", variant="error", id="btn-flash-cancel", disabled=True)
@@ -727,131 +761,105 @@ class EightBitDontApp(App):
                     with Horizontal(classes="row-tight"):
                         yield ProgressBar(total=100, show_eta=False, id="flash-progress")
                         yield Static("Готов", id="flash-stage")
-                    yield Static("Подсказка: наведи мышь или перейди Tab на любую опцию, чтобы увидеть её описание.", id="flash-hint", classes="hint-bar")
 
             with TabPane("2: Adapter", id="tab-adapter"):
                 with VerticalScroll():
                     with Vertical(classes="panel"):
-                        yield Static("📡 Адаптер 2.4G (локально 0xFFA0 — 2069 / 207D / 0B22)", classes="panel-title")
+                        yield Static("📡 Адаптер 2.4G", classes="panel-title")
                         yield Static("Статус: не считан (нажми «Считать»)", id="ad-status", classes="status-line")
                         with Horizontal(classes="row"):
                             yield Label("USB-режим:", classes="field-lbl")
                             yield Select(
-                                [(AD_MODE_NAMES[m], m) for m in (AD_MODE_XINPUT, AD_MODE_HID0B22, AD_MODE_GIP)],
+                                [("Stock XInput (1000 Гц)", AD_MODE_XINPUT), ("USB HID Elite 2", AD_MODE_HID0B22), ("Xbox Elite 2", AD_MODE_GIP)],
                                 value=AD_MODE_GIP,
                                 allow_blank=False,
                                 id="ad-mode-sel",
-                                tooltip="Требует ребут адаптера (0xA4). В Mode 2 (0B00) для повторного доступа по 0xFFA0 выключи геймпад -> 2DC8:207D.",
                             )
                         with Horizontal(classes="row"):
                             yield Label("Частота GIP:", classes="field-lbl")
                             yield Select(
-                                [("500 Hz (bInterval=2)", 500), ("250 Hz (bInterval=4)", 250), ("125 Hz (bInterval=8)", 125)],
+                                [("500 Гц", 500), ("250 Гц", 250), ("125 Гц", 125)],
                                 value=500,
                                 allow_blank=False,
                                 id="ad-rate-sel",
-                                tooltip="Аппаратный USB SOF bInterval для Mode 2 (Xbox Elite 2 GIP). Применяется после ребута (0xA4).",
                             )
                         with Horizontal(classes="row"):
                             yield Label("Опции Mode 1:", classes="field-lbl")
                             yield Checkbox(
-                                "SHARE_STAR (Star -> Share в 0B22)",
+                                "Кнопка Star как Share",
                                 value=False,
                                 disabled=True,
                                 id="ad-share-star",
-                                tooltip="Работает только в Mode 1 (USB HID 045E:0B22): переносит кнопку Share с View+Menu на отдельную кнопку Star.",
                             )
-                        with Horizontal(classes="row-tight"):
+                        with Horizontal(classes="row"):
                             yield Button("Считать", id="btn-ad-read")
                             yield Button("Сохранить", variant="success", id="btn-ad-save")
-                            yield Button("Сохранить + Ребут (0xA4)", variant="primary", id="btn-ad-save-reboot")
-                            yield Button("Ребут (0xA4)", id="btn-ad-reboot")
-                            yield Button("Сброс (0xA3)", variant="error", id="btn-ad-reset")
-                        yield Static("Подсказка: смена режима и частоты GIP применяется после ребута адаптера (0xA4).", id="ad-hint", classes="hint-bar")
+                            yield Button("Сохранить и перезагрузить", variant="primary", id="btn-ad-save-reboot")
+                        with Horizontal(classes="row-tight"):
+                            yield Button("Перезагрузить", id="btn-ad-reboot")
+                            yield Button("Сбросить", variant="error", id="btn-ad-reset")
 
             with TabPane("3: Gamepad", id="tab-gamepad"):
                 with VerticalScroll():
                     with Vertical(classes="panel"):
-                        yield Static("🎮 Геймпад MultiV2 (ConfigV1 — 36 Б)", classes="panel-title")
-                        yield Static("Статус: не считан (редактор на дефолтах 0B22)", id="gp-status", classes="status-line")
+                        yield Static("🎮 Геймпад", classes="panel-title")
+                        yield Static("Статус: не считан", id="gp-status", classes="status-line")
                         yield Static("", id="gp-live-meta", classes="meta-bar")
 
                         with Horizontal(classes="row"):
                             yield Label("Транспорт:", classes="field-lbl")
                             yield Select(
-                                [("USB напрямую (2DC8:2066)", "gp_usb"), ("2.4G туннель (2DC8:2069)", "gp_24g")],
+                                [("USB кабель", "gp_usb"), ("Беспроводной 2.4G", "gp_24g")],
                                 value="gp_usb",
                                 allow_blank=False,
                                 id="gp-target-sel",
-                                tooltip="USB напрямую — кабель к геймпаду; 2.4G туннель — беспроводная настройка через адаптер в Mode 0 (2DC8:2069) или Mode 1.",
                             )
                             yield Button("Считать", id="btn-gp-read")
+                        with Horizontal(classes="row"):
+                            yield Label("", classes="field-lbl")
                             yield Button("JSON / Hex", id="btn-gp-preview")
                             yield Button("Дефолт ред.", id="btn-gp-defaults")
 
                         with Horizontal(classes="row"):
                             yield Label("BLE-профиль:", classes="field-lbl")
                             yield Select(
-                                [
-                                    ("0 — DInput (Stock 2DC8:2067, 1× LED)", PROFILE_DINPUT),
-                                    ("1 — Xbox Series (045E:0B13, 2× LED)", PROFILE_0B13),
-                                    ("2 — Xbox Elite 2 (045E:0B22, 3× LED)", PROFILE_0B22),
-                                ],
+                                [("DInput (Сток)", PROFILE_DINPUT), ("Xbox Series", PROFILE_0B13), ("Xbox Elite 2", PROFILE_0B22)],
                                 value=PROFILE_0B22,
                                 allow_blank=False,
                                 id="gp-profile-sel",
-                                tooltip="Кем геймпад притворяется по Bluetooth (USB и 2.4G не затрагиваются). Требует ребут (0xA4).",
                             )
 
                         with Horizontal(classes="row"):
-                            yield Label("Вибрация / LED:", classes="field-lbl")
+                            yield Label("Вибрация:", classes="field-lbl")
                             yield Select(
                                 [
-                                    ("0 — Нативная 4-кан. (L/R/LT/RT)", RUMBLE_NATIVE_4CH),
-                                    ("1 — Дубль max(L,R) на курки", RUMBLE_MIRROR_TRIG),
-                                    ("2 — Выкл (все 4 мотора)", RUMBLE_OFF),
-                                    ("3 — Курки при нажатии (с DZ)", RUMBLE_TRIG_ON_PRESS),
-                                    ("4 — Адаптивные курки (глубина)", RUMBLE_TRIG_PROPORTIONAL),
+                                    ("Нативная 4-кан.", RUMBLE_NATIVE_4CH),
+                                    ("Дубль на курки", RUMBLE_MIRROR_TRIG),
+                                    ("Выкл", RUMBLE_OFF),
+                                    ("Курки при нажатии", RUMBLE_TRIG_ON_PRESS),
+                                    ("Адаптивные курки", RUMBLE_TRIG_PROPORTIONAL),
                                 ],
                                 value=RUMBLE_NATIVE_4CH,
                                 allow_blank=False,
                                 id="gp-rmode-sel",
-                                tooltip="Режим 4-канального движка вибрации (BLE, 2.4G и USB). Применяется сразу на лету.",
                             )
+                        with Horizontal(classes="row"):
+                            yield Label("LED:", classes="field-lbl")
                             yield Select(
-                                [
-                                    ("0 — Мигнуть профилем + сток", LED_PROFILE_BLINK),
-                                    ("1 — Чистый сток LED", LED_STOCK),
-                                    ("2 — Все диоды выкл", LED_OFF),
-                                ],
+                                [("Мигнуть профилем", LED_PROFILE_BLINK), ("Сток", LED_STOCK), ("Выкл", LED_OFF)],
                                 value=LED_PROFILE_BLINK,
                                 allow_blank=False,
                                 id="gp-lmode-sel",
-                                tooltip="Режим светодиодов PB14/PA8/PA12. Режим 2 (Выкл) и возврат из него применяются сразу; 0 мигает 1/2/3 раза при старте в BT.",
                             )
 
                         with Horizontal(classes="row"):
-                            yield Label("Флаги поведения:", classes="field-lbl")
-                            yield Checkbox(
-                                "Инверсия LY (+1)",
-                                id="gp-flag-ly",
-                                tooltip="INV_LY (бит 0, +1, на лету): инвертирует ось Y левого стика в BLE, 2.4G и USB.",
-                            )
-                            yield Checkbox(
-                                "Инверсия RY (+2)",
-                                id="gp-flag-ry",
-                                tooltip="INV_RY (бит 1, +2, на лету): инвертирует ось Y правого стика в BLE, 2.4G и USB.",
-                            )
-                            yield Checkbox(
-                                "Share на Star (+4)",
-                                id="gp-flag-star",
-                                tooltip="SHARE_STAR (бит 2, +4, на лету): переносит кнопку Share с комбо View+Menu на отдельную кнопку Star (★).",
-                            )
-                            yield Checkbox(
-                                "Один MAC (+8)",
-                                id="gp-flag-mac",
-                                tooltip="SAME_BDADDR (бит 3, +8, нужен ребут): не сдвигать Bluetooth MAC-адрес по номеру профиля. Обычно лучше оставить выключенным.",
-                            )
+                            yield Label("Флаги:", classes="field-lbl")
+                            yield Checkbox("Инверсия LY", id="gp-flag-ly")
+                            yield Checkbox("Инверсия RY", id="gp-flag-ry")
+                        with Horizontal(classes="row"):
+                            yield Label("", classes="field-lbl")
+                            yield Checkbox("Share на Star", id="gp-flag-star")
+                            yield Checkbox("Один MAC", id="gp-flag-mac")
 
                         yield Static("Мощность вибрации (0..100%, 100% = сток, на лету) — цифры, ←/→ шаг 5, -/+ шаг 1, мышь:", classes="sub-title")
                         with Horizontal(classes="row"):
@@ -860,19 +868,19 @@ class EightBitDontApp(App):
                             yield Button("Только рукояти", id="btn-gain-grips")
                             yield Button("Тихий 60%", id="btn-gain-60")
                         with Horizontal(classes="row"):
-                            yield IntSlider("L", 0, 100, 100, step=5, fill_style="cyan", id="gp-g0", tooltip="Мощность левой рукояти (0..100%, 100% = как в игре; ввод цифрами, ←/→ или мышью).")
-                            yield IntSlider("R", 0, 100, 100, step=5, fill_style="cyan", id="gp-g1", tooltip="Мощность правой рукояти (0..100%, 100% = как в игре; ввод цифрами, ←/→ или мышью).")
+                            yield IntSlider("L", 0, 100, 100, step=5, fill_style="cyan", id="gp-g0")
+                            yield IntSlider("R", 0, 100, 100, step=5, fill_style="cyan", id="gp-g1")
                         with Horizontal(classes="row"):
-                            yield IntSlider("LT", 0, 100, 100, step=5, fill_style="green", id="gp-g2", tooltip="Мощность импульсного левого курка (0..100%, 100% = как в игре; ввод цифрами, ←/→ или мышью).")
-                            yield IntSlider("RT", 0, 100, 100, step=5, fill_style="green", id="gp-g3", tooltip="Мощность импульсного правого курка (0..100%, 100% = как в игре; ввод цифрами, ←/→ или мышью).")
+                            yield IntSlider("LT", 0, 100, 100, step=5, fill_style="green", id="gp-g2")
+                            yield IntSlider("RT", 0, 100, 100, step=5, fill_style="green", id="gp-g3")
 
                         yield Static("Мёртвые зоны (0..50%, на лету, BLE/2.4G/USB) — цифры, ←/→ шаг 5, -/+ шаг 1, мышь:", classes="sub-title")
                         with Horizontal(classes="row"):
-                            yield IntSlider("LS", 0, 50, 0, step=5, fill_style="yellow", id="gp-d0", tooltip="Мёртвая зона левого стика (0..50%). Оставшийся ход линейно растягивается до максимума. Ввод цифрами, ←/→ или мышью.")
-                            yield IntSlider("RS", 0, 50, 0, step=5, fill_style="yellow", id="gp-d1", tooltip="Мёртвая зона правого стика (0..50%). Оставшийся ход линейно растягивается до максимума. Ввод цифрами, ←/→ или мышью.")
+                            yield IntSlider("LS", 0, 50, 0, step=5, fill_style="yellow", id="gp-d0")
+                            yield IntSlider("RS", 0, 50, 0, step=5, fill_style="yellow", id="gp-d1")
                         with Horizontal(classes="row"):
-                            yield IntSlider("LT", 0, 50, 0, step=5, fill_style="yellow", id="gp-d2", tooltip="Мёртвая зона левого курка (0..50%). Учитывается также в режимах вибры 3 и 4. Ввод цифрами, ←/→ или мышью.")
-                            yield IntSlider("RT", 0, 50, 0, step=5, fill_style="yellow", id="gp-d3", tooltip="Мёртвая зона правого курка (0..50%). Учитывается также в режимах вибры 3 и 4. Ввод цифрами, ←/→ или мышью.")
+                            yield IntSlider("LT", 0, 50, 0, step=5, fill_style="yellow", id="gp-d2")
+                            yield IntSlider("RT", 0, 50, 0, step=5, fill_style="yellow", id="gp-d3")
 
                         yield Static("Доп. кнопки и задние лепестки (0 -> независимый P1–P4; ≠ 0 -> аппаратный ремап):", classes="sub-title")
                         with Horizontal(classes="row", id="paddles-top-row"):
@@ -883,9 +891,8 @@ class EightBitDontApp(App):
                                 allow_blank=False,
                                 id="gp-p2",
                                 classes="pad-sel",
-                                tooltip="Левая верхняя доп. кнопка L4 (слот 2). При 0 работает как независимый P3.",
                             )
-                            yield Button("Комбо", id="btn-combo-2", classes="btn-sm", tooltip="Назначить на L4 комбинацию из нескольких кнопок.")
+                            yield Button("Комбо", id="btn-combo-2", classes="btn-sm")
                             yield Label("R4 (P1):", classes="pad-lbl")
                             yield Select(
                                 PADDLE_BASE_OPTIONS,
@@ -893,9 +900,8 @@ class EightBitDontApp(App):
                                 allow_blank=False,
                                 id="gp-p3",
                                 classes="pad-sel",
-                                tooltip="Правая верхняя доп. кнопка R4 (слот 3). При 0 работает как независимый P1.",
                             )
-                            yield Button("Комбо", id="btn-combo-3", classes="btn-sm", tooltip="Назначить на R4 комбинацию из нескольких кнопок.")
+                            yield Button("Комбо", id="btn-combo-3", classes="btn-sm")
                         with Horizontal(classes="row", id="paddles-bot-row"):
                             yield Label("PL (P4):", classes="pad-lbl")
                             yield Select(
@@ -904,9 +910,8 @@ class EightBitDontApp(App):
                                 allow_blank=False,
                                 id="gp-p1",
                                 classes="pad-sel",
-                                tooltip="Левый задний лепесток PL (слот 1). При 0 работает как независимый P4.",
                             )
-                            yield Button("Комбо", id="btn-combo-1", classes="btn-sm", tooltip="Назначить на PL комбинацию из нескольких кнопок.")
+                            yield Button("Комбо", id="btn-combo-1", classes="btn-sm")
                             yield Label("PR (P2):", classes="pad-lbl")
                             yield Select(
                                 PADDLE_BASE_OPTIONS,
@@ -914,21 +919,20 @@ class EightBitDontApp(App):
                                 allow_blank=False,
                                 id="gp-p0",
                                 classes="pad-sel",
-                                tooltip="Правый задний лепесток PR (слот 0). При 0 работает как независимый P2.",
                             )
-                            yield Button("Комбо", id="btn-combo-0", classes="btn-sm", tooltip="Назначить на PR комбинацию из нескольких кнопок.")
+                            yield Button("Комбо", id="btn-combo-0", classes="btn-sm")
 
                         with Horizontal(classes="row"):
                             yield Label("JSON файл:", classes="field-lbl")
                             yield Input("cfg.json", id="gp-json-path")
                             yield Button("Экспорт", id="btn-gp-export")
                             yield Button("Импорт", id="btn-gp-import")
-                        with Horizontal(classes="row-tight"):
+                        with Horizontal(classes="row"):
                             yield Button("Записать", variant="success", id="btn-gp-save")
-                            yield Button("Записать + Ребут (0xA4)", variant="primary", id="btn-gp-save-reboot")
-                            yield Button("Ребут (0xA4)", id="btn-gp-reboot")
-                            yield Button("Сброс (0xA3)", variant="error", id="btn-gp-reset")
-                        yield Static("Подсказка: наведи мышь или перейди Tab на любой параметр, чтобы увидеть подробности.", id="gp-hint", classes="hint-bar")
+                            yield Button("Записать и перезагрузить", variant="primary", id="btn-gp-save-reboot")
+                        with Horizontal(classes="row-tight"):
+                            yield Button("Перезагрузить", id="btn-gp-reboot")
+                            yield Button("Сбросить", variant="error", id="btn-gp-reset")
 
             with TabPane("4: Service", id="tab-service"):
                 with Vertical(classes="panel"):
@@ -936,11 +940,7 @@ class EightBitDontApp(App):
                     with Horizontal(classes="row"):
                         yield Label("Цель:", classes="field-lbl")
                         yield Select(
-                            [
-                                ("🎮 Геймпад USB (2DC8:2066)", "gp_usb"),
-                                ("🎮 Геймпад 2.4G туннель (2DC8:2069)", "gp_24g"),
-                                ("📡 Адаптер 2.4G локально (2069/207D/0B22)", "adapter"),
-                            ],
+                            [("🎮 Геймпад (USB)", "gp_usb"), ("🎮 Геймпад (2.4G)", "gp_24g"), ("📡 Адаптер 2.4G", "adapter")],
                             value="adapter",
                             allow_blank=False,
                             id="svc-target-sel",
@@ -949,14 +949,15 @@ class EightBitDontApp(App):
                         yield Label("Папка дампов:", classes="field-lbl")
                         yield Input("backups", id="svc-out-dir")
                     with Horizontal(classes="row"):
-                        yield Button("Ping (0x77)", id="btn-svc-ping")
-                        yield Button("Info (0xA0)", id="btn-svc-info")
-                        yield Button("MAC (0x1F)", id="btn-svc-mac")
-                        yield Button("Dump DataFlash (4 KB)", variant="primary", id="btn-svc-df")
-                        yield Button("Dump Bootloader (24 KB)", variant="primary", id="btn-svc-boot")
+                        yield Button("Ping", id="btn-svc-ping")
+                        yield Button("Инфо", id="btn-svc-info")
+                        yield Button("MAC-адрес", id="btn-svc-mac")
                     with Horizontal(classes="row"):
-                        yield Button("Soft Reboot (0xA4)", id="btn-svc-reboot")
-                        yield Button("Enter BOOT (0x50)", variant="error", id="btn-svc-enter-boot")
+                        yield Button("Дамп DataFlash", variant="primary", id="btn-svc-df")
+                        yield Button("Дамп Bootloader", variant="primary", id="btn-svc-boot")
+                    with Horizontal(classes="row"):
+                        yield Button("Перезагрузить", id="btn-svc-reboot")
+                        yield Button("Вход в BOOT", variant="error", id="btn-svc-enter-boot")
                     with Horizontal(classes="row-tight"):
                         yield ProgressBar(total=100, show_eta=False, id="svc-progress")
                         yield Static("Готов", id="svc-stage")
@@ -973,9 +974,6 @@ class EightBitDontApp(App):
                 with VerticalScroll():
                     with Vertical(classes="panel"):
                         yield Static(HELP_TEXT)
-
-        yield RichLog(id="event-log", highlight=False, markup=False)
-        yield Footer()
 
     def on_mount(self) -> None:
         dt = self.query_one("#dat-table", DataTable)
@@ -995,20 +993,52 @@ class EightBitDontApp(App):
         self._flash_cancel.set()
         self._build_ctrl.cancel_sync()
 
-    def on_descendant_focus(self, event: DescendantFocus) -> None:
-        tip = event.widget.tooltip
-        if not tip:
+    @staticmethod
+    def _find_hint_id(widget) -> str | None:
+        cur = widget
+        while cur is not None:
+            wid = getattr(cur, "id", None)
+            if wid and wid in HINTS:
+                return wid
+            cur = getattr(cur, "parent", None)
+        return None
+
+    def _apply_hint(self, hint_id: str | None, source: str | None = None) -> None:
+        self._active_hint_id = hint_id
+        self._hint_source = source if hint_id else None
+        bar = self.query_one("#hint-bar", Static)
+        if not hint_id:
+            bar.remove_class("visible")
+            bar.update("")
             return
-        tip_text = f"Подсказка: {tip}"
-        active = self.query_one("#main-tabs", TabbedContent).active
-        hint_map = {
-            "tab-flash": "#flash-hint",
-            "tab-adapter": "#ad-hint",
-            "tab-gamepad": "#gp-hint",
-        }
-        sel = hint_map.get(active)
-        if sel:
-            self._set_static(sel, tip_text)
+        title, body = HINTS[hint_id]
+        bar.update(Text.assemble((f"{title}: ", "bold #22d3ee"), body))
+        bar.add_class("visible")
+
+    def on_descendant_focus(self, event: DescendantFocus) -> None:
+        hid = self._find_hint_id(event.widget)
+        if hid:
+            self._apply_hint(hid, "focus")
+        elif self._hint_source == "focus":
+            self._apply_hint(None)
+
+    def on_descendant_blur(self, event: DescendantBlur) -> None:
+        if self._hint_source == "focus" and self._find_hint_id(event.widget) == self._active_hint_id:
+            self._apply_hint(None)
+
+    def on_mouse_move(self, event: MouseMove) -> None:
+        if any(getattr(s, "expanded", False) for s in self.query(Select)):
+            return
+        hid = self._find_hint_id(event.control)
+        if hid:
+            if hid != self._active_hint_id or self._hint_source != "hover":
+                self._apply_hint(hid, "hover")
+        elif self._active_hint_id is not None:
+            self._apply_hint(None)
+
+    def on_leave(self, event: Leave) -> None:
+        if self._hint_source == "hover":
+            self._apply_hint(None)
 
     def on_key(self, event: Key) -> None:
         if (
@@ -1097,22 +1127,22 @@ class EightBitDontApp(App):
             detailed = list_device_summaries(probe=True)
             self.call_from_thread(self._render_dev_bar, detailed)
         except Exception as exc:
-            self.call_from_thread(self._set_static, "#dev-bar", f"Ошибка опроса HID: {exc}")
+            self.call_from_thread(self._set_device_subtitle, f"HID error: {exc}")
+
+    def _set_device_subtitle(self, text: str) -> None:
+        self.sub_title = f"Device: {text}"
 
     def _render_dev_bar(self, devs: list[DeviceSummary]) -> None:
         if not devs:
-            self._set_static(
-                "#dev-bar",
-                "Устройства: не найдено (если адаптер в Mode 2 045E:0B00 — выключи геймпад для 2DC8:207D)",
-            )
+            self._set_device_subtitle("none (power off gamepad in Mode 2 for 207D)")
             return
-        lines = []
+        parts = []
         for d in devs:
             icon = "🎮" if d.pid in (0x2065, 0x2066) else "📡"
-            tag = "BOOT" if d.role == "boot" else "RUN "
-            tail = f" — {d.detail}" if d.detail else ""
-            lines.append(f"{icon} [{tag}] {d.vid:04X}:{d.pid:04X} ({d.product or d.id_str}){tail}")
-        self._set_static("#dev-bar", "\n".join(lines))
+            tag = "BOOT" if d.role == "boot" else "RUN"
+            label = d.detail or d.product or d.id_str
+            parts.append(f"{icon} [{tag}] {d.vid:04X}:{d.pid:04X} ({label})")
+        self._set_device_subtitle(" | ".join(parts))
 
     @staticmethod
     def _target_cell(img: DatImageInfo) -> Text:
@@ -1453,18 +1483,13 @@ class EightBitDontApp(App):
             cfg = self._read_cfg_from_ui()
         except Exception:
             return
-        raw = cfg.to_bytes()
-        crc = crc16_modbus(raw[:-2])
-        bits = [str(b) for b in (1, 2, 4, 8) if cfg.flags & b]
-        flag_str = f"{'+'.join(bits)}={cfg.flags} (0x{cfg.flags:02X})" if bits else "0 (0x00)"
         needs_reboot = (
             cfg.ble_profile != self._gp_baseline.ble_profile
             or ((cfg.flags & FLAG_SAME_BDADDR) != (self._gp_baseline.flags & FLAG_SAME_BDADDR))
         )
-        badge = "НУЖЕН РЕБУТ (0xA4)" if needs_reboot else "Применится на лету"
         meta = self.query_one("#gp-live-meta", Static)
         meta.set_class(needs_reboot, "reboot")
-        meta.update(f"ConfigV1: 36 Б | CRC=0x{crc:04X} | flags={flag_str} | {badge}")
+        meta.update("Нужна перезагрузка после записи" if needs_reboot else "Изменения применятся сразу")
 
     @on(IntSlider.Changed)
     def _on_slider_changed(self) -> None:

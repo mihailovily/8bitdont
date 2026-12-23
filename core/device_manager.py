@@ -209,7 +209,7 @@ def list_device_summaries(probe: bool = False) -> list[DeviceSummary]:
                         tr.close()
                 except Exception:
                     if vid == BOOT_VID and pid == 0x207D:
-                        summary.detail = "IDLE (готов к 0x50 / 0xA0)"
+                        summary.detail = "IDLE (ready for 0x50 / 0xA0)"
                     elif vid == BOOT_VID and pid == 0x2069:
                         summary.detail = "2.4G Adapter (Stock / XInput)"
                     elif vid == BOOT_VID and pid == 0x2066:
