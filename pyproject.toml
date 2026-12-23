@@ -19,3 +19,11 @@ build-backend = "poetry.core.masonry.api"
 
 [project.scripts]
 8bitdont = "tui:main"
+
+
+[tool.poetry]
+packages = [
+    { include = "tui.py" },
+    { include = "core" },
+    { include = "r79_tool.py" },
+]

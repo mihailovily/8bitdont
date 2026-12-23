@@ -128,6 +128,7 @@ def main() -> int:
         ("Test MultiV2 simulator & oscillograms", [py, "tests/test_v2_sim.py", *q_args]),
         ("Test HID bootloader flasher", [py, "tests/test_flasher.py"]),
         ("Test ConfigV1 <-> MultiV2 integration", [py, "tests/test_config_proto.py"]),
+        ("Test device_manager & TUI", [py, "tests/test_device_manager.py"]),
     ])
     if not args.v2_only and ad_dat is not None:
         steps.append(("Test adapter 0xAE dumper simulator", [py, "tests/test_adapter_sim.py"]))

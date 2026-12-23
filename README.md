@@ -62,7 +62,7 @@ poetry run 8bitdont
 poetry run python tui.py
 ```
 
-Controls: **`F1`–`F5`** (or **`1`–`5`** outside inputs/dropdowns) switch **Flash / Adapter / Gamepad / Service / Build**, arrows/`Tab`/`Enter` navigate, **`F6`** refreshes `.dat` and HID devices, **`F9`** toggles the event log, and **`q`/`Ctrl+Q`** quits.
+Controls: **`F1`–`F6`** (or **`1`–`6`** outside inputs/dropdowns) switch **Flash / Adapter / Gamepad / Service / Build / Help**, arrows/`Tab`/`Enter` navigate, **`F7`** refreshes `.dat` and HID devices, **`F9`** toggles the event log, and **`q`/`Ctrl+Q`** quits. Sliders (`Rumble Gain` / `Deadzone`) support mouse drag, `◀`/`▶` click, `←`/`→` (±5), `-`/`+` (±1), and `Home`/`End`; paddle slots follow physical layout (`L4`/`R4` top, `PL`/`PR` bottom) with **`[Комбо]`** multi-button modals, live `ConfigV1` CRC/flags/`На лету`/`Нужен ребут` metadata, **`[JSON / Hex]`** preview, `MAC (0x1F)`, and context tooltips.
 
 ### Interactive Patcher CLI (`patch_xbox_ble.py`)
 
@@ -97,13 +97,14 @@ python patch_adapter.py -i firmware/Ultimate_3C_Plus_Adapter_r79_V1.02.dat -p v2
 Executes the compiled RV32IMC machine code from both patched images in a local CH585 CPU/memory simulator: all 11 buttons, 16 D-Pad states, 16-bit sticks, trigger stoppers, `View + Menu` Share combo, `P1-P4` smart remap, full `hid_rpt_cb` epilogue to `ret`, and 10 ms `rumble_tick` (`0x000151A4`) oscillograms with PWM driver interception (`0x200051A8`).
 
 ```bash
-python verify.py -q --check-blobs                 # full build, blob-parity, patch & test run (18 steps)
+python verify.py -q --check-blobs                 # full build, blob-parity, patch & test run (19 steps)
 python tests/test_patch_sim.py
 python tests/test_patch_sim.py -q                 # assertions only
 python tests/test_patch_sim.py --csv rumble.csv   # export tick-by-tick PWM samples
 python tests/test_v2_sim.py -q                  # MultiV2 firmware integration
 python tests/test_flasher.py                    # HID bootloader + failure paths
 python tests/test_config_proto.py               # ConfigV1, dumper & 2.4G tunnel integration
+python tests/test_device_manager.py             # device_manager & headless Textual TUI Pilot tests
 python tests/test_adapter_sim.py                # 2.4G adapter dumper, v2 & E2E GP<->AD simulator
 node tests/test_flash_html.mjs                  # flash.html JS/WebHID logic tests
 ```
@@ -225,6 +226,7 @@ For the current v1/MultiV2 memory maps, flash budget, and safety invariants, see
 │   ├── test_v2_sim.py      # MultiV2 simulator, DInput parity, RF rumble, DataFlash & ABI suite
 │   ├── test_flasher.py     # HID bootloader flasher & failure-path tests
 │   ├── test_config_proto.py# ConfigV1, dumper & 2.4G tunnel integration tests
+│   ├── test_device_manager.py # device_manager unit tests & headless Textual TUI Pilot tests
 │   ├── test_adapter_sim.py # Adapter dumper, Adapter v2 & E2E GP<->AD simulator suite
 │   └── test_flash_html.mjs # Node.js tests for flash.html ConfigV1/AdConfigV1/WebHID logic
 ├── tools/                  # See docs/TOOLS.md for full map & diagram

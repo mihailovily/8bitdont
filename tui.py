@@ -1,3 +1,4 @@
+import json
 import threading
 from pathlib import Path
 
@@ -6,8 +7,11 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
-from textual.events import Key
+from textual.events import DescendantFocus, Key, MouseDown, MouseMove, MouseUp
+from textual.message import Message
+from textual.reactive import reactive
 from textual.screen import ModalScreen
+from textual.widget import Widget
 from textual.widgets import (
     Button,
     Checkbox,
@@ -67,6 +71,159 @@ from core.device_manager import (
     smart_flash,
     timestamped_dump_path,
 )
+from core.flasher import crc16_modbus
+
+PADDLE_BASE_OPTIONS: list[tuple[str, int]] = [(k, v) for k, v in PADDLE_BUTTON_BITS.items()]
+PADDLE_COMBO_ITEMS: list[tuple[str, int]] = [(k, v) for k, v in PADDLE_BUTTON_BITS.items() if v != 0]
+PADDLE_KNOWN_MASK = 0
+for _, _m in PADDLE_COMBO_ITEMS:
+    PADDLE_KNOWN_MASK |= _m
+
+HELP_TEXT = """\
+[bold cyan]Хоткеи на геймпаде (MultiV2, BT)[/bold cyan]
+  LB + RB + Menu + A  (1.5 с) -> Профиль 0: DInput Stock (2DC8:2067, 1 мигание, MAC +0)
+  LB + RB + Menu + B  (1.5 с) -> Профиль 1: Xbox Series  (045E:0B13, 2 мигания, MAC +1)
+  LB + RB + Menu + X  (1.5 с) -> Профиль 2: Xbox Elite 2 (045E:0B22, 3 мигания, MAC +2)
+  View + Menu                 -> Share (если SHARE_STAR выкл); при SHARE_STAR -> кнопка Star
+
+[bold cyan]Хоткеи на 2.4G адаптере (Adapter v2)[/bold cyan]
+  LB + RB + Menu + A  (0.8 с) -> Mode 0: Stock XInput (2DC8:2069, 1000 Hz)
+  LB + RB + Menu + B  (0.8 с) -> Mode 1: USB HID Elite 2 (045E:0B22)
+  LB + RB + Menu + X  (0.8 с) -> Mode 2: Native Xbox Elite 2 GIP (045E:0B00, 500/250/125 Hz)
+  Выключить геймпад в Mode 2  -> адаптер падает в IDLE 2DC8:207D (доступен 0xFFA0 и --auto-boot)
+
+[bold cyan]На лету vs Нужен ребут (0xA4)[/bold cyan]
+  На лету:       deadzone, rumble_mode, rumble_gain, paddles, INV_LY, INV_RY, SHARE_STAR, LED_OFF
+  Нужен ребут:   ble_profile, SAME_BDADDR, usb_mode и gip_rate адаптера
+
+[bold cyan]Карта DataFlash и команды USB if1 (Usage Page 0xFFA0)[/bold cyan]
+  Page 0 (0x000):  сток NV (0..31), MultiV2 и Adapter v2 её НЕ стирают
+  0x200..0x3FF:    заводские калибровки стиков/курков и OTA-флаг (сохранять через Dump DataFlash)
+  0x400 / 0x500:   атомарные A/B слоты PersistV2 (64 Б) / AdPersistV2 (20 Б)
+  0x7900..0x7E00:  3 изолированные SNV-пары BLE-бондов (DInput 7E/7D, 0B13 7C/7B, 0B22 7A/79)
+  Команды if1:     0x1F MAC | 0x50 BOOT | 0x77 Ping | 0xA0 Info | 0xA1 Read | 0xA2 Write | 0xA3 Reset | 0xA4 Reboot | 0xAE MemDump
+"""
+
+
+class IntSlider(Widget, can_focus=True):
+    BAR_W = 16
+    BAR_START = 6
+    BAR_END = BAR_START + BAR_W - 1
+
+    DEFAULT_CSS = """
+    IntSlider {
+        height: 1;
+        width: 31;
+        margin-right: 2;
+    }
+    IntSlider:focus {
+        background: #1b2533;
+    }
+    """
+
+    value: reactive[int] = reactive(0)
+
+    class Changed(Message):
+        def __init__(self, slider: "IntSlider", value: int) -> None:
+            super().__init__()
+            self.slider = slider
+            self.value = value
+
+    def __init__(
+        self,
+        label: str,
+        min_val: int,
+        max_val: int,
+        value: int = 0,
+        step: int = 5,
+        unit: str = "%",
+        fill_style: str = "cyan",
+        tooltip: str = "",
+        id: str | None = None,
+    ) -> None:
+        super().__init__(id=id)
+        self._label = label
+        self.min_val = min_val
+        self.max_val = max_val
+        self.step = step
+        self._unit = unit
+        self._fill_style = fill_style
+        self._dragging = False
+        self.value = max(min_val, min(max_val, value))
+        if tooltip:
+            self.tooltip = tooltip
+
+    def render(self) -> Text:
+        span = max(1, self.max_val - self.min_val)
+        pos = round((self.value - self.min_val) * (self.BAR_W - 1) / span)
+        t = Text()
+        t.append(f"{self._label:<3s} ", style="#93a4b8")
+        t.append("◀ ", style="bold #22d3ee" if self.has_focus else "#64748b")
+        if pos > 0:
+            t.append("━" * pos, style=self._fill_style)
+        t.append("●", style="bold white" if self.has_focus else self._fill_style)
+        rem = self.BAR_W - 1 - pos
+        if rem > 0:
+            t.append("─" * rem, style="#30363d")
+        t.append(" ▶ ", style="bold #22d3ee" if self.has_focus else "#64748b")
+        t.append(f"{self.value:3d}{self._unit}", style=f"bold {self._fill_style}")
+        return t
+
+    def _set_user_value(self, new_val: int) -> None:
+        clamped = max(self.min_val, min(self.max_val, new_val))
+        if clamped != self.value:
+            self.value = clamped
+            self.post_message(self.Changed(self, clamped))
+
+    def _value_for_x(self, x: int) -> int:
+        clamped_x = max(self.BAR_START, min(self.BAR_END, x))
+        ratio = (clamped_x - self.BAR_START) / (self.BAR_W - 1)
+        return round(self.min_val + ratio * (self.max_val - self.min_val))
+
+    def on_mouse_down(self, event: MouseDown) -> None:
+        if event.button != 1:
+            return
+        self.focus()
+        if event.x in (3, 4, 5):
+            self._set_user_value(self.value - self.step)
+        elif event.x in (self.BAR_END + 1, self.BAR_END + 2, self.BAR_END + 3):
+            self._set_user_value(self.value + self.step)
+        elif self.BAR_START <= event.x <= self.BAR_END:
+            self._dragging = True
+            self.capture_mouse()
+            self._set_user_value(self._value_for_x(event.x))
+        event.stop()
+
+    def on_mouse_move(self, event: MouseMove) -> None:
+        if self._dragging:
+            self._set_user_value(self._value_for_x(event.x))
+            event.stop()
+
+    def on_mouse_up(self, event: MouseUp) -> None:
+        if self._dragging:
+            self._dragging = False
+            self.release_mouse()
+            event.stop()
+
+    def on_key(self, event: Key) -> None:
+        if event.key == "left":
+            self._set_user_value(self.value - self.step)
+            event.stop()
+        elif event.key == "right":
+            self._set_user_value(self.value + self.step)
+            event.stop()
+        elif event.character in ("-", "["):
+            self._set_user_value(self.value - 1)
+            event.stop()
+        elif event.character in ("+", "=", "]"):
+            self._set_user_value(self.value + 1)
+            event.stop()
+        elif event.key == "home":
+            self._set_user_value(self.min_val)
+            event.stop()
+        elif event.key == "end":
+            self._set_user_value(self.max_val)
+            event.stop()
 
 
 class ConfirmModal(ModalScreen[bool]):
@@ -82,7 +239,7 @@ class ConfirmModal(ModalScreen[bool]):
         background: rgba(0, 0, 0, 0.72);
     }
     #modal-box {
-        width: 68;
+        width: 72;
         height: auto;
         border: solid #22d3ee;
         background: #11161d;
@@ -129,7 +286,177 @@ class ConfirmModal(ModalScreen[bool]):
         self.dismiss(False)
 
 
-PADDLE_BASE_OPTIONS: list[tuple[str, int]] = [(k, v) for k, v in PADDLE_BUTTON_BITS.items()]
+class ComboModal(ModalScreen[int | None]):
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    DEFAULT_CSS = """
+    ComboModal {
+        align: center middle;
+        background: rgba(0, 0, 0, 0.72);
+    }
+    #combo-box {
+        width: 74;
+        height: auto;
+        border: solid #22d3ee;
+        background: #11161d;
+        padding: 1 2;
+    }
+    #combo-title {
+        text-style: bold;
+        color: #22d3ee;
+        margin-bottom: 1;
+    }
+    #combo-mask {
+        color: #10b981;
+        margin-bottom: 1;
+    }
+    .combo-row {
+        height: auto;
+    }
+    .combo-row Checkbox {
+        width: 22;
+    }
+    #combo-buttons {
+        height: auto;
+        align-horizontal: right;
+        margin-top: 1;
+    }
+    #combo-buttons Button {
+        margin-left: 1;
+    }
+    """
+
+    def __init__(self, slot_name: str, p_label: str, mask: int) -> None:
+        super().__init__()
+        self._slot_name = slot_name
+        self._p_label = p_label
+        self._extra_bits = mask & ~PADDLE_KNOWN_MASK
+        self._mask = mask & 0xFFFFFFFF
+
+    def compose(self) -> ComposeResult:
+        with Container(id="combo-box"):
+            yield Static(f"Комбо-маска для {self._slot_name} (при 0 -> независимый {self._p_label})", id="combo-title")
+            yield Static(self._format_mask(), id="combo-mask")
+            for row_start in range(0, len(PADDLE_COMBO_ITEMS), 3):
+                with Horizontal(classes="combo-row"):
+                    for idx in range(row_start, min(row_start + 3, len(PADDLE_COMBO_ITEMS))):
+                        name, bit_mask = PADDLE_COMBO_ITEMS[idx]
+                        yield Checkbox(name, value=bool(self._mask & bit_mask), id=f"cb-bit-{idx}")
+            if self._extra_bits:
+                yield Checkbox(f"Прочие биты (0x{self._extra_bits:08X})", value=True, id="cb-extra")
+            with Horizontal(id="combo-buttons"):
+                yield Button("Очистить (0)", id="btn-combo-clear")
+                yield Button("Отмена [Esc]", id="btn-combo-cancel")
+                yield Button("Применить", variant="primary", id="btn-combo-ok")
+
+    def _format_mask(self) -> str:
+        return f"Текущая маска: {self._mask} (0x{self._mask:08X})"
+
+    def _recalc(self) -> None:
+        mask = 0
+        for idx, (_, bit_mask) in enumerate(PADDLE_COMBO_ITEMS):
+            if self.query_one(f"#cb-bit-{idx}", Checkbox).value:
+                mask |= bit_mask
+        if self._extra_bits and self.query_one("#cb-extra", Checkbox).value:
+            mask |= self._extra_bits
+        self._mask = mask & 0xFFFFFFFF
+        self.query_one("#combo-mask", Static).update(self._format_mask())
+
+    @on(Checkbox.Changed)
+    def _on_cb_changed(self) -> None:
+        self._recalc()
+
+    @on(Button.Pressed, "#btn-combo-clear")
+    def _on_clear(self) -> None:
+        for idx in range(len(PADDLE_COMBO_ITEMS)):
+            self.query_one(f"#cb-bit-{idx}", Checkbox).value = False
+        if self._extra_bits:
+            self.query_one("#cb-extra", Checkbox).value = False
+        self._recalc()
+
+    @on(Button.Pressed, "#btn-combo-cancel")
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    @on(Button.Pressed, "#btn-combo-ok")
+    def _on_ok(self) -> None:
+        self.dismiss(self._mask)
+
+
+class ConfigPreviewModal(ModalScreen[None]):
+    BINDINGS = [Binding("escape", "close", "Close")]
+
+    DEFAULT_CSS = """
+    ConfigPreviewModal {
+        align: center middle;
+        background: rgba(0, 0, 0, 0.72);
+    }
+    #preview-box {
+        width: 78;
+        height: auto;
+        max-height: 90%;
+        border: solid #22d3ee;
+        background: #11161d;
+        padding: 1 2;
+    }
+    #preview-title {
+        text-style: bold;
+        color: #22d3ee;
+        margin-bottom: 1;
+    }
+    #preview-scroll {
+        height: auto;
+        max-height: 24;
+        border: solid #30363d;
+        background: #090d12;
+        padding: 1;
+        margin-bottom: 1;
+    }
+    #preview-buttons {
+        height: auto;
+        align-horizontal: right;
+    }
+    #preview-buttons Button {
+        margin-left: 1;
+    }
+    """
+
+    def __init__(self, cfg: ConfigV1) -> None:
+        super().__init__()
+        self._cfg = cfg
+        self._json_str = json.dumps(cfg.to_dict(), indent=2)
+
+    def compose(self) -> ComposeResult:
+        raw = self._cfg.to_bytes()
+        crc = crc16_modbus(raw[:-2])
+        lines = [
+            f"ConfigV1 (36 B, <H6B4B4B4IHH, CRC-16/MODBUS = 0x{crc:04X}):",
+            f"  [00..03] hdr:     {raw[0:4].hex(' ').upper()}",
+            f"  [04..07] modes:   {raw[4:8].hex(' ').upper()}  (prof={raw[4]}, flags=0x{raw[5]:02X}, rmode={raw[6]}, lmode={raw[7]})",
+            f"  [08..11] gain:    {raw[8:12].hex(' ').upper()}  ({list(self._cfg.rumble_gain)})",
+            f"  [12..15] dz:      {raw[12:16].hex(' ').upper()}  ({list(self._cfg.deadzone)})",
+            f"  [16..31] paddles: {raw[16:32].hex(' ').upper()}  ([PR, PL, L4, R4])",
+            f"  [32..35] rsv/crc: {raw[32:36].hex(' ').upper()}",
+            "",
+            "cfg.json:",
+            self._json_str,
+        ]
+        with Container(id="preview-box"):
+            yield Static("Предпросмотр ConfigV1 (JSON + 36 Б Hex)", id="preview-title")
+            with VerticalScroll(id="preview-scroll"):
+                yield Static("\n".join(lines))
+            with Horizontal(id="preview-buttons"):
+                yield Button("Копировать JSON", id="btn-prev-copy")
+                yield Button("Закрыть [Esc]", variant="primary", id="btn-prev-close")
+
+    @on(Button.Pressed, "#btn-prev-copy")
+    def _on_copy(self) -> None:
+        self.app.copy_to_clipboard(self._json_str)
+        self.dismiss(None)
+
+    @on(Button.Pressed, "#btn-prev-close")
+    def action_close(self) -> None:
+        self.dismiss(None)
 
 
 class EightBitDontApp(App):
@@ -176,6 +503,12 @@ class EightBitDontApp(App):
         text-style: bold;
         margin-bottom: 1;
     }
+    .sub-title {
+        color: #93a4b8;
+        text-style: bold;
+        margin-top: 1;
+        margin-bottom: 0;
+    }
     .row {
         height: auto;
         align-vertical: middle;
@@ -186,28 +519,28 @@ class EightBitDontApp(App):
         align-vertical: middle;
     }
     .field-lbl {
-        width: 18;
+        width: 17;
         color: #93a4b8;
         padding-top: 1;
     }
-    .num-lbl {
-        width: 5;
+    .pad-lbl {
+        width: 11;
         color: #93a4b8;
         padding-top: 1;
         text-align: right;
         margin-right: 1;
     }
-    .num-in {
-        width: 9;
-        margin-right: 1;
-    }
     Select {
-        width: 38;
+        width: 34;
         margin-right: 1;
     }
     .pad-sel {
-        width: 24;
+        width: 22;
         margin-right: 1;
+    }
+    .btn-sm {
+        min-width: 9;
+        margin-right: 2;
     }
     Button {
         margin-right: 1;
@@ -234,7 +567,7 @@ class EightBitDontApp(App):
         padding: 0 1;
     }
     #event-log {
-        height: 6;
+        height: 5;
         border: solid #30363d;
         background: #090d12;
         margin: 0 1;
@@ -251,6 +584,26 @@ class EightBitDontApp(App):
         color: #93a4b8;
         margin-bottom: 1;
     }
+    .hint-bar {
+        color: #f59e0b;
+        background: #0d1219;
+        border: dashed #30363d;
+        padding: 0 1;
+        margin-top: 1;
+        height: auto;
+    }
+    .meta-bar {
+        color: #10b981;
+        background: #0d1219;
+        border: solid #243041;
+        padding: 0 1;
+        margin-bottom: 1;
+        height: auto;
+    }
+    .meta-bar.reboot {
+        color: #f59e0b;
+        border: solid #f59e0b;
+    }
     """
 
     BINDINGS = [
@@ -259,7 +612,8 @@ class EightBitDontApp(App):
         Binding("f3", "switch_tab('tab-gamepad')", "3:Gamepad"),
         Binding("f4", "switch_tab('tab-service')", "4:Service"),
         Binding("f5", "switch_tab('tab-build')", "5:Build"),
-        Binding("f6", "refresh_all", "Refresh"),
+        Binding("f6", "switch_tab('tab-help')", "6:Help"),
+        Binding("f7", "refresh_all", "Refresh"),
         Binding("f9", "toggle_log", "Log"),
         Binding("ctrl+q", "quit", "Quit"),
     ]
@@ -273,6 +627,8 @@ class EightBitDontApp(App):
         self._last_dev_sig: tuple = ()
         self._flash_cancel = threading.Event()
         self._build_ctrl = BuildController()
+        self._gp_baseline = ConfigV1()
+        self._suppress_cfg_sync = False
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -284,10 +640,30 @@ class EightBitDontApp(App):
                 with Vertical(classes="panel"):
                     yield Static("Выберите .dat файл стрелками и нажмите Enter для прошивки.", id="flash-info", classes="status-line")
                     with Horizontal(classes="row"):
-                        yield Checkbox("Auto-boot (0x50)", value=True, id="chk-autoboot")
-                        yield Checkbox("Verify CRC", value=True, id="chk-verify")
-                        yield Checkbox("Force erase", value=False, id="chk-force")
-                        yield Checkbox("Backup .dat", value=True, id="chk-backup")
+                        yield Checkbox(
+                            "Auto-boot (0x50)",
+                            value=True,
+                            id="chk-autoboot",
+                            tooltip="Автоматически отправляет 0x50 для входа в BOOT. Если адаптер в Mode 2 (0B00) — ждёт выключения геймпада и появления 2DC8:207D.",
+                        )
+                        yield Checkbox(
+                            "Verify CRC",
+                            value=True,
+                            id="chk-verify",
+                            tooltip="После записи каждого сектора перепроверяет CRC-16 через загрузчик до отправки OP_FINISH (рекомендуется держать вкл).",
+                        )
+                        yield Checkbox(
+                            "Force erase",
+                            value=False,
+                            id="chk-force",
+                            tooltip="Принудительно стирает и перезаписывает все сектора образа, даже если CRC уже совпадает (дольше, нужно только при отладке).",
+                        )
+                        yield Checkbox(
+                            "Backup .dat",
+                            value=False,
+                            id="chk-backup",
+                            tooltip="Копирует выбранный входной .dat в backups/ с датой перед прошивкой. Это НЕ дамп прошивки с контроллера — для дампа используй 4: Service.",
+                        )
                     with Horizontal(classes="row"):
                         yield Button("Прошить [Enter]", variant="primary", id="btn-flash")
                         yield Button("Отменить ожидание", variant="error", id="btn-flash-cancel", disabled=True)
@@ -295,11 +671,12 @@ class EightBitDontApp(App):
                     with Horizontal(classes="row-tight"):
                         yield ProgressBar(total=100, show_eta=False, id="flash-progress")
                         yield Static("Готов", id="flash-stage")
+                    yield Static("Подсказка: наведи мышь или перейди Tab на любую опцию, чтобы увидеть её описание.", id="flash-hint", classes="hint-bar")
 
             with TabPane("2: Adapter", id="tab-adapter"):
                 with VerticalScroll():
                     with Vertical(classes="panel"):
-                        yield Static("Адаптер 2.4G (локально 0xFFA0 — 2069 / 207D / 0B22)", classes="panel-title")
+                        yield Static("📡 Адаптер 2.4G (локально 0xFFA0 — 2069 / 207D / 0B22)", classes="panel-title")
                         yield Static("Статус: не считан (нажми «Считать»)", id="ad-status", classes="status-line")
                         with Horizontal(classes="row"):
                             yield Label("USB-режим:", classes="field-lbl")
@@ -308,6 +685,7 @@ class EightBitDontApp(App):
                                 value=AD_MODE_GIP,
                                 allow_blank=False,
                                 id="ad-mode-sel",
+                                tooltip="Требует ребут адаптера (0xA4). В Mode 2 (0B00) для повторного доступа по 0xFFA0 выключи геймпад -> 2DC8:207D.",
                             )
                         with Horizontal(classes="row"):
                             yield Label("Частота GIP:", classes="field-lbl")
@@ -316,22 +694,32 @@ class EightBitDontApp(App):
                                 value=500,
                                 allow_blank=False,
                                 id="ad-rate-sel",
+                                tooltip="Аппаратный USB SOF bInterval для Mode 2 (Xbox Elite 2 GIP). Применяется после ребута (0xA4).",
                             )
                         with Horizontal(classes="row"):
                             yield Label("Опции Mode 1:", classes="field-lbl")
-                            yield Checkbox("SHARE_STAR (Star -> Share в 0B22)", value=False, disabled=True, id="ad-share-star")
+                            yield Checkbox(
+                                "SHARE_STAR (Star -> Share в 0B22)",
+                                value=False,
+                                disabled=True,
+                                id="ad-share-star",
+                                tooltip="Работает только в Mode 1 (USB HID 045E:0B22): переносит кнопку Share с View+Menu на отдельную кнопку Star.",
+                            )
                         with Horizontal(classes="row-tight"):
                             yield Button("Считать", id="btn-ad-read")
                             yield Button("Сохранить", variant="success", id="btn-ad-save")
                             yield Button("Сохранить + Ребут (0xA4)", variant="primary", id="btn-ad-save-reboot")
                             yield Button("Ребут (0xA4)", id="btn-ad-reboot")
                             yield Button("Сброс (0xA3)", variant="error", id="btn-ad-reset")
+                        yield Static("Подсказка: смена режима и частоты GIP применяется после ребута адаптера (0xA4).", id="ad-hint", classes="hint-bar")
 
             with TabPane("3: Gamepad", id="tab-gamepad"):
                 with VerticalScroll():
                     with Vertical(classes="panel"):
-                        yield Static("Геймпад MultiV2 (ConfigV1)", classes="panel-title")
-                        yield Static("Статус: не считан", id="gp-status", classes="status-line")
+                        yield Static("🎮 Геймпад MultiV2 (ConfigV1 — 36 Б)", classes="panel-title")
+                        yield Static("Статус: не считан (редактор на дефолтах 0B22)", id="gp-status", classes="status-line")
+                        yield Static("", id="gp-live-meta", classes="meta-bar")
+
                         with Horizontal(classes="row"):
                             yield Label("Транспорт:", classes="field-lbl")
                             yield Select(
@@ -339,76 +727,141 @@ class EightBitDontApp(App):
                                 value="gp_usb",
                                 allow_blank=False,
                                 id="gp-target-sel",
+                                tooltip="USB напрямую — кабель к геймпаду; 2.4G туннель — беспроводная настройка через адаптер в Mode 0 (2DC8:2069) или Mode 1.",
                             )
                             yield Button("Считать", id="btn-gp-read")
+                            yield Button("JSON / Hex", id="btn-gp-preview")
+                            yield Button("Дефолт ред.", id="btn-gp-defaults")
+
                         with Horizontal(classes="row"):
                             yield Label("BLE-профиль:", classes="field-lbl")
                             yield Select(
                                 [
-                                    ("0 — DInput (Stock 2DC8:2067)", PROFILE_DINPUT),
-                                    ("1 — Xbox Series (045E:0B13)", PROFILE_0B13),
-                                    ("2 — Xbox Elite 2 (045E:0B22)", PROFILE_0B22),
+                                    ("0 — DInput (Stock 2DC8:2067, 1× LED)", PROFILE_DINPUT),
+                                    ("1 — Xbox Series (045E:0B13, 2× LED)", PROFILE_0B13),
+                                    ("2 — Xbox Elite 2 (045E:0B22, 3× LED)", PROFILE_0B22),
                                 ],
                                 value=PROFILE_0B22,
                                 allow_blank=False,
                                 id="gp-profile-sel",
+                                tooltip="Кем геймпад притворяется по Bluetooth (USB и 2.4G не затрагиваются). Требует ребут (0xA4).",
                             )
+
                         with Horizontal(classes="row"):
                             yield Label("Вибрация / LED:", classes="field-lbl")
                             yield Select(
                                 [
-                                    ("0 — Нативная 4-кан.", RUMBLE_NATIVE_4CH),
-                                    ("1 — Дубль на курки", RUMBLE_MIRROR_TRIG),
-                                    ("2 — Выкл", RUMBLE_OFF),
-                                    ("3 — Курки при нажатии", RUMBLE_TRIG_ON_PRESS),
-                                    ("4 — Адаптивные курки", RUMBLE_TRIG_PROPORTIONAL),
+                                    ("0 — Нативная 4-кан. (L/R/LT/RT)", RUMBLE_NATIVE_4CH),
+                                    ("1 — Дубль max(L,R) на курки", RUMBLE_MIRROR_TRIG),
+                                    ("2 — Выкл (все 4 мотора)", RUMBLE_OFF),
+                                    ("3 — Курки при нажатии (с DZ)", RUMBLE_TRIG_ON_PRESS),
+                                    ("4 — Адаптивные курки (глубина)", RUMBLE_TRIG_PROPORTIONAL),
                                 ],
                                 value=RUMBLE_NATIVE_4CH,
                                 allow_blank=False,
                                 id="gp-rmode-sel",
+                                tooltip="Режим 4-канального движка вибрации (BLE, 2.4G и USB). Применяется сразу на лету.",
                             )
                             yield Select(
-                                [("0 — Мигнуть + сток", LED_PROFILE_BLINK), ("1 — Сток", LED_STOCK), ("2 — Выкл", LED_OFF)],
+                                [
+                                    ("0 — Мигнуть профилем + сток", LED_PROFILE_BLINK),
+                                    ("1 — Чистый сток LED", LED_STOCK),
+                                    ("2 — Все диоды выкл", LED_OFF),
+                                ],
                                 value=LED_PROFILE_BLINK,
                                 allow_blank=False,
                                 id="gp-lmode-sel",
+                                tooltip="Режим светодиодов PB14/PA8/PA12. Режим 2 (Выкл) и возврат из него применяются сразу; 0 мигает 1/2/3 раза при старте в BT.",
                             )
+
                         with Horizontal(classes="row"):
-                            yield Label("Флаги:", classes="field-lbl")
-                            yield Checkbox("INV_LY", id="gp-flag-ly")
-                            yield Checkbox("INV_RY", id="gp-flag-ry")
-                            yield Checkbox("SHARE_STAR", id="gp-flag-star")
-                            yield Checkbox("SAME_BDADDR", id="gp-flag-mac")
+                            yield Label("Флаги поведения:", classes="field-lbl")
+                            yield Checkbox(
+                                "Инверсия LY (+1)",
+                                id="gp-flag-ly",
+                                tooltip="INV_LY (бит 0, +1, на лету): инвертирует ось Y левого стика в BLE, 2.4G и USB.",
+                            )
+                            yield Checkbox(
+                                "Инверсия RY (+2)",
+                                id="gp-flag-ry",
+                                tooltip="INV_RY (бит 1, +2, на лету): инвертирует ось Y правого стика в BLE, 2.4G и USB.",
+                            )
+                            yield Checkbox(
+                                "Share на Star (+4)",
+                                id="gp-flag-star",
+                                tooltip="SHARE_STAR (бит 2, +4, на лету): переносит кнопку Share с комбо View+Menu на отдельную кнопку Star (★).",
+                            )
+                            yield Checkbox(
+                                "Один MAC (+8)",
+                                id="gp-flag-mac",
+                                tooltip="SAME_BDADDR (бит 3, +8, нужен ребут): не сдвигать Bluetooth MAC-адрес по номеру профиля. Обычно лучше оставить выключенным.",
+                            )
+
+                        yield Static("Усиление вибрации (0..100%, на лету) — ←/→ шаг 5, -/+ шаг 1, мышь:", classes="sub-title")
                         with Horizontal(classes="row"):
-                            yield Label("Rumble Gain %:", classes="field-lbl")
-                            yield Label("L:", classes="num-lbl")
-                            yield Input("100", id="gp-g0", classes="num-in")
-                            yield Label("R:", classes="num-lbl")
-                            yield Input("100", id="gp-g1", classes="num-in")
-                            yield Label("LT:", classes="num-lbl")
-                            yield Input("100", id="gp-g2", classes="num-in")
-                            yield Label("RT:", classes="num-lbl")
-                            yield Input("100", id="gp-g3", classes="num-in")
+                            yield Button("100% все", id="btn-gain-100")
+                            yield Button("Мягкие курки 100/40", id="btn-gain-soft")
+                            yield Button("Только рукояти", id="btn-gain-grips")
+                            yield Button("Тихий 60%", id="btn-gain-60")
                         with Horizontal(classes="row"):
-                            yield Label("Deadzone %:", classes="field-lbl")
-                            yield Label("LS:", classes="num-lbl")
-                            yield Input("0", id="gp-d0", classes="num-in")
-                            yield Label("RS:", classes="num-lbl")
-                            yield Input("0", id="gp-d1", classes="num-in")
-                            yield Label("LT:", classes="num-lbl")
-                            yield Input("0", id="gp-d2", classes="num-in")
-                            yield Label("RT:", classes="num-lbl")
-                            yield Input("0", id="gp-d3", classes="num-in")
+                            yield IntSlider("L", 0, 100, 100, step=5, fill_style="cyan", id="gp-g0", tooltip="Усиление левой рукояти (0..100%). ←/→ шаг 5, -/+ шаг 1, клик/перетаскивание.")
+                            yield IntSlider("R", 0, 100, 100, step=5, fill_style="cyan", id="gp-g1", tooltip="Усиление правой рукояти (0..100%). ←/→ шаг 5, -/+ шаг 1, клик/перетаскивание.")
                         with Horizontal(classes="row"):
-                            yield Label("Лепестки (PR/PL):", classes="field-lbl")
-                            for i in (0, 1):
-                                yield Label(f"{PADDLE_SLOTS[i]}:", classes="num-lbl")
-                                yield Select(PADDLE_BASE_OPTIONS, value=0, allow_blank=False, id=f"gp-p{i}", classes="pad-sel")
+                            yield IntSlider("LT", 0, 100, 100, step=5, fill_style="green", id="gp-g2", tooltip="Усиление импульсного левого курка (0..100%). ←/→ шаг 5, -/+ шаг 1.")
+                            yield IntSlider("RT", 0, 100, 100, step=5, fill_style="green", id="gp-g3", tooltip="Усиление импульсного правого курка (0..100%). ←/→ шаг 5, -/+ шаг 1.")
+
+                        yield Static("Мёртвые зоны (0..50%, на лету, BLE/2.4G/USB) — с линейным растяжением:", classes="sub-title")
                         with Horizontal(classes="row"):
-                            yield Label("Лепестки (L4/R4):", classes="field-lbl")
-                            for i in (2, 3):
-                                yield Label(f"{PADDLE_SLOTS[i]}:", classes="num-lbl")
-                                yield Select(PADDLE_BASE_OPTIONS, value=0, allow_blank=False, id=f"gp-p{i}", classes="pad-sel")
+                            yield IntSlider("LS", 0, 50, 0, step=5, fill_style="yellow", id="gp-d0", tooltip="Мёртвая зона левого стика (0..50%). Оставшийся ход линейно растягивается до максимума.")
+                            yield IntSlider("RS", 0, 50, 0, step=5, fill_style="yellow", id="gp-d1", tooltip="Мёртвая зона правого стика (0..50%). Оставшийся ход линейно растягивается до максимума.")
+                        with Horizontal(classes="row"):
+                            yield IntSlider("LT", 0, 50, 0, step=5, fill_style="yellow", id="gp-d2", tooltip="Мёртвая зона левого курка (0..50%). Учитывается также в режимах вибры 3 и 4.")
+                            yield IntSlider("RT", 0, 50, 0, step=5, fill_style="yellow", id="gp-d3", tooltip="Мёртвая зона правого курка (0..50%). Учитывается также в режимах вибры 3 и 4.")
+
+                        yield Static("Доп. кнопки и задние лепестки (0 -> независимый P1–P4; ≠ 0 -> аппаратный ремап):", classes="sub-title")
+                        with Horizontal(classes="row", id="paddles-top-row"):
+                            yield Label("L4 (P3):", classes="pad-lbl")
+                            yield Select(
+                                PADDLE_BASE_OPTIONS,
+                                value=0,
+                                allow_blank=False,
+                                id="gp-p2",
+                                classes="pad-sel",
+                                tooltip="Левая верхняя доп. кнопка L4 (слот 2). При 0 работает как независимый P3.",
+                            )
+                            yield Button("Комбо", id="btn-combo-2", classes="btn-sm", tooltip="Назначить на L4 комбинацию из нескольких кнопок.")
+                            yield Label("R4 (P1):", classes="pad-lbl")
+                            yield Select(
+                                PADDLE_BASE_OPTIONS,
+                                value=0,
+                                allow_blank=False,
+                                id="gp-p3",
+                                classes="pad-sel",
+                                tooltip="Правая верхняя доп. кнопка R4 (слот 3). При 0 работает как независимый P1.",
+                            )
+                            yield Button("Комбо", id="btn-combo-3", classes="btn-sm", tooltip="Назначить на R4 комбинацию из нескольких кнопок.")
+                        with Horizontal(classes="row", id="paddles-bot-row"):
+                            yield Label("PL (P4):", classes="pad-lbl")
+                            yield Select(
+                                PADDLE_BASE_OPTIONS,
+                                value=0,
+                                allow_blank=False,
+                                id="gp-p1",
+                                classes="pad-sel",
+                                tooltip="Левый задний лепесток PL (слот 1). При 0 работает как независимый P4.",
+                            )
+                            yield Button("Комбо", id="btn-combo-1", classes="btn-sm", tooltip="Назначить на PL комбинацию из нескольких кнопок.")
+                            yield Label("PR (P2):", classes="pad-lbl")
+                            yield Select(
+                                PADDLE_BASE_OPTIONS,
+                                value=0,
+                                allow_blank=False,
+                                id="gp-p0",
+                                classes="pad-sel",
+                                tooltip="Правый задний лепесток PR (слот 0). При 0 работает как независимый P2.",
+                            )
+                            yield Button("Комбо", id="btn-combo-0", classes="btn-sm", tooltip="Назначить на PR комбинацию из нескольких кнопок.")
+
                         with Horizontal(classes="row"):
                             yield Label("JSON файл:", classes="field-lbl")
                             yield Input("cfg.json", id="gp-json-path")
@@ -419,6 +872,7 @@ class EightBitDontApp(App):
                             yield Button("Записать + Ребут (0xA4)", variant="primary", id="btn-gp-save-reboot")
                             yield Button("Ребут (0xA4)", id="btn-gp-reboot")
                             yield Button("Сброс (0xA3)", variant="error", id="btn-gp-reset")
+                        yield Static("Подсказка: наведи мышь или перейди Tab на любой параметр, чтобы увидеть подробности.", id="gp-hint", classes="hint-bar")
 
             with TabPane("4: Service", id="tab-service"):
                 with Vertical(classes="panel"):
@@ -427,9 +881,9 @@ class EightBitDontApp(App):
                         yield Label("Цель:", classes="field-lbl")
                         yield Select(
                             [
-                                ("Геймпад USB (2DC8:2066)", "gp_usb"),
-                                ("Геймпад 2.4G туннель (2DC8:2069)", "gp_24g"),
-                                ("Адаптер 2.4G локально (2069/207D/0B22)", "adapter"),
+                                ("🎮 Геймпад USB (2DC8:2066)", "gp_usb"),
+                                ("🎮 Геймпад 2.4G туннель (2DC8:2069)", "gp_24g"),
+                                ("📡 Адаптер 2.4G локально (2069/207D/0B22)", "adapter"),
                             ],
                             value="adapter",
                             allow_blank=False,
@@ -441,6 +895,7 @@ class EightBitDontApp(App):
                     with Horizontal(classes="row"):
                         yield Button("Ping (0x77)", id="btn-svc-ping")
                         yield Button("Info (0xA0)", id="btn-svc-info")
+                        yield Button("MAC (0x1F)", id="btn-svc-mac")
                         yield Button("Dump DataFlash (4 KB)", variant="primary", id="btn-svc-df")
                         yield Button("Dump Bootloader (24 KB)", variant="primary", id="btn-svc-boot")
                     with Horizontal(classes="row"):
@@ -458,6 +913,11 @@ class EightBitDontApp(App):
                     yield Button("Очистить лог", id="btn-build-clear")
                 yield RichLog(id="build-log", highlight=False, markup=False)
 
+            with TabPane("6: Help", id="tab-help"):
+                with VerticalScroll():
+                    with Vertical(classes="panel"):
+                        yield Static(HELP_TEXT)
+
         yield RichLog(id="event-log", highlight=False, markup=False)
         yield Footer()
 
@@ -471,6 +931,7 @@ class EightBitDontApp(App):
             bt.add_row(p.name, p.desc, key=p.key)
 
         self._refresh_dat_table()
+        self._update_cfg_summary()
         self._poll_devices(force_probe=True)
         self.set_interval(2.0, self._device_timer)
 
@@ -478,11 +939,26 @@ class EightBitDontApp(App):
         self._flash_cancel.set()
         self._build_ctrl.cancel_sync()
 
+    def on_descendant_focus(self, event: DescendantFocus) -> None:
+        tip = event.widget.tooltip
+        if not tip:
+            return
+        tip_text = f"Подсказка: {tip}"
+        active = self.query_one("#main-tabs", TabbedContent).active
+        hint_map = {
+            "tab-flash": "#flash-hint",
+            "tab-adapter": "#ad-hint",
+            "tab-gamepad": "#gp-hint",
+        }
+        sel = hint_map.get(active)
+        if sel:
+            self._set_static(sel, tip_text)
+
     def on_key(self, event: Key) -> None:
         if (
             isinstance(self.focused, Input)
             or len(self.screen_stack) > 1
-            or any(sel.expanded for sel in self.query(Select))
+            or any(getattr(sel, "expanded", False) for sel in self.query(Select))
         ):
             return
         tab_map = {
@@ -491,6 +967,7 @@ class EightBitDontApp(App):
             "3": "tab-gamepad",
             "4": "tab-service",
             "5": "tab-build",
+            "6": "tab-help",
         }
         if event.character in tab_map:
             self.action_switch_tab(tab_map[event.character])
@@ -572,10 +1049,21 @@ class EightBitDontApp(App):
             return
         lines = []
         for d in devs:
+            icon = "🎮" if d.pid in (0x2065, 0x2066) else "📡"
             tag = "BOOT" if d.role == "boot" else "RUN "
             tail = f" — {d.detail}" if d.detail else ""
-            lines.append(f"[{tag}] {d.vid:04X}:{d.pid:04X} ({d.product or d.id_str}){tail}")
+            lines.append(f"{icon} [{tag}] {d.vid:04X}:{d.pid:04X} ({d.product or d.id_str}){tail}")
         self._set_static("#dev-bar", "\n".join(lines))
+
+    @staticmethod
+    def _target_cell(img: DatImageInfo) -> Text:
+        if not img.valid:
+            return Text("⛔ ERR", style="bold red")
+        if img.target == "GP":
+            return Text("🎮 GP", style="bold cyan")
+        if img.target == "AD":
+            return Text("📡 AD", style="bold green")
+        return Text(f"❓ {img.target}", style="bold yellow")
 
     def _refresh_dat_table(self) -> None:
         self._dat_images = scan_dat_files(ROOT)
@@ -584,8 +1072,8 @@ class EightBitDontApp(App):
         for idx, img in enumerate(self._dat_images):
             ver = f"v{img.version / 100:.2f} r{img.rev}" if img.valid else "-"
             sz = f"{img.size} B ({img.sectors}s)" if img.valid else f"{img.size} B"
-            st = "OK" if img.valid else f"ERR: {img.error[:36]}"
-            dt.add_row(img.target, img.rel_path, ver, sz, st, key=str(idx))
+            st = Text("OK", style="green") if img.valid else Text(f"ERR: {img.error[:36]}", style="red")
+            dt.add_row(self._target_cell(img), img.rel_path, ver, sz, st, key=str(idx))
         if self._dat_images:
             self._select_dat_index(0)
         else:
@@ -597,12 +1085,13 @@ class EightBitDontApp(App):
             img = self._dat_images[idx]
             self._selected_dat = img
             if img.valid:
+                icon = "🎮 Геймпад" if img.target == "GP" else ("📡 Адаптер 2.4G" if img.target == "AD" else img.target)
                 txt = (
-                    f"Выбран: {img.rel_path} | Target={img.target} (PID=0x{img.pid:04X}) | "
+                    f"{icon} | {img.rel_path} | PID=0x{img.pid:04X} | "
                     f"{img.size} B ({img.sectors} сект.) | CS1={img.cs1:08X} CS2={img.cs2:08X}"
                 )
             else:
-                txt = f"Битый образ: {img.rel_path} — {img.error}"
+                txt = f"⛔ Битый образ: {img.rel_path} — {img.error}"
             self._set_static("#flash-info", txt)
 
     @on(DataTable.RowHighlighted, "#dat-table")
@@ -644,10 +1133,11 @@ class EightBitDontApp(App):
         force = self.query_one("#chk-force", Checkbox).value
         verify = self.query_one("#chk-verify", Checkbox).value
         backup_dir = (ROOT / "backups") if self.query_one("#chk-backup", Checkbox).value else None
+        icon = "🎮 Геймпад" if img.target == "GP" else ("📡 Адаптер 2.4G" if img.target == "AD" else img.target)
 
         body = (
             f"Файл:   {img.rel_path}\n"
-            f"Цель:   {img.target} (PID=0x{img.pid:04X}, {img.sectors} сект., {img.size} B)\n"
+            f"Цель:   {icon} (PID=0x{img.pid:04X}, {img.sectors} сект., {img.size} B)\n"
             f"CS1/2:  {img.cs1:08X} / {img.cs2:08X} [OK]\n"
             f"Опции:  auto_boot={auto_boot}, force={force}, verify={verify}, backup={backup_dir is not None}"
         )
@@ -776,7 +1266,8 @@ class EightBitDontApp(App):
                 finally:
                     tr.close()
             hz = GIP_RATE_HZ[(flags & AD_FLAG_GIP_RATE_MASK) >> AD_FLAG_GIP_RATE_SHIFT]
-            st = f"Active: {info.profile_name} | Saved: {AD_MODE_NAMES.get(saved_mode)} | {hz} Hz | flags=0x{flags:02X}"
+            dirty = " | НУЖЕН РЕБУТ (0xA4)" if saved_mode != info.active_profile else ""
+            st = f"Active: {info.profile_name} | Saved: {AD_MODE_NAMES.get(saved_mode)} | {hz} Hz | flags=0x{flags:02X}{dirty}"
             self.call_from_thread(self._apply_adapter_ui, saved_mode, hz, flags, st)
         except Exception as exc:
             self.call_from_thread(self._set_static, "#ad-status", f"Ошибка: {exc}")
@@ -801,7 +1292,7 @@ class EightBitDontApp(App):
                         cli.reboot()
                 finally:
                     tr.close()
-            msg = f"Сохранено: {AD_MODE_NAMES[mode]}, {hz} Hz, flags=0x{flags:02X}" + (" + ребут 0xA4" if reboot else "")
+            msg = f"Сохранено: {AD_MODE_NAMES[mode]}, {hz} Hz, flags=0x{flags:02X}" + (" + ребут 0xA4" if reboot else " (нужен ребут 0xA4)")
             self.call_from_thread(self._set_static, "#ad-status", msg)
             self.call_from_thread(self.log_event, f"[OK] {msg}")
         except Exception as exc:
@@ -834,25 +1325,42 @@ class EightBitDontApp(App):
         finally:
             self.call_from_thread(self._end_task, True)
 
-    def _apply_cfg_to_ui(self, cfg: ConfigV1, status_text: str) -> None:
-        self.query_one("#gp-profile-sel", Select).value = cfg.ble_profile
-        self.query_one("#gp-rmode-sel", Select).value = cfg.rumble_mode
-        self.query_one("#gp-lmode-sel", Select).value = cfg.led_mode
-        self.query_one("#gp-flag-ly", Checkbox).value = bool(cfg.flags & FLAG_INV_LY)
-        self.query_one("#gp-flag-ry", Checkbox).value = bool(cfg.flags & FLAG_INV_RY)
-        self.query_one("#gp-flag-star", Checkbox).value = bool(cfg.flags & FLAG_SHARE_STAR)
-        self.query_one("#gp-flag-mac", Checkbox).value = bool(cfg.flags & FLAG_SAME_BDADDR)
-        for i in range(4):
-            self.query_one(f"#gp-g{i}", Input).value = str(cfg.rumble_gain[i])
-            self.query_one(f"#gp-d{i}", Input).value = str(cfg.deadzone[i])
-            sel = self.query_one(f"#gp-p{i}", Select)
-            mask = cfg.paddles[i]
-            opts = list(PADDLE_BASE_OPTIONS)
-            if mask not in PADDLE_BUTTON_BITS.values():
-                opts.append((f"Combo (0x{mask:08X})", mask))
-            sel.set_options(opts)
-            sel.value = mask
-        self._set_static("#gp-status", status_text)
+    def _set_paddle_select_mask(self, slot_idx: int, mask: int) -> None:
+        sel = self.query_one(f"#gp-p{slot_idx}", Select)
+        opts = list(PADDLE_BASE_OPTIONS)
+        if mask not in PADDLE_BUTTON_BITS.values():
+            opts.append((f"Combo (0x{mask:08X})", mask))
+        sel.set_options(opts)
+        sel.value = mask
+
+    def _apply_cfg_to_ui(self, cfg: ConfigV1, status_text: str, active_profile: int | None = None) -> None:
+        self._suppress_cfg_sync = True
+        try:
+            self.query_one("#gp-profile-sel", Select).value = cfg.ble_profile
+            self.query_one("#gp-rmode-sel", Select).value = cfg.rumble_mode
+            self.query_one("#gp-lmode-sel", Select).value = cfg.led_mode
+            self.query_one("#gp-flag-ly", Checkbox).value = bool(cfg.flags & FLAG_INV_LY)
+            self.query_one("#gp-flag-ry", Checkbox).value = bool(cfg.flags & FLAG_INV_RY)
+            self.query_one("#gp-flag-star", Checkbox).value = bool(cfg.flags & FLAG_SHARE_STAR)
+            self.query_one("#gp-flag-mac", Checkbox).value = bool(cfg.flags & FLAG_SAME_BDADDR)
+            for i in range(4):
+                self.query_one(f"#gp-g{i}", IntSlider).value = cfg.rumble_gain[i]
+                self.query_one(f"#gp-d{i}", IntSlider).value = cfg.deadzone[i]
+                self._set_paddle_select_mask(i, cfg.paddles[i])
+            if active_profile is not None:
+                self._gp_baseline = ConfigV1(
+                    ble_profile=active_profile,
+                    flags=cfg.flags,
+                    rumble_mode=cfg.rumble_mode,
+                    led_mode=cfg.led_mode,
+                    rumble_gain=cfg.rumble_gain,
+                    deadzone=cfg.deadzone,
+                    paddles=cfg.paddles,
+                )
+            self._set_static("#gp-status", status_text)
+        finally:
+            self._suppress_cfg_sync = False
+        self._update_cfg_summary()
 
     def _read_cfg_from_ui(self) -> ConfigV1:
         flags = 0
@@ -864,8 +1372,8 @@ class EightBitDontApp(App):
             flags |= FLAG_SHARE_STAR
         if self.query_one("#gp-flag-mac", Checkbox).value:
             flags |= FLAG_SAME_BDADDR
-        gains = tuple(int(self.query_one(f"#gp-g{i}", Input).value.strip()) for i in range(4))
-        dz = tuple(int(self.query_one(f"#gp-d{i}", Input).value.strip()) for i in range(4))
+        gains = tuple(self.query_one(f"#gp-g{i}", IntSlider).value for i in range(4))
+        dz = tuple(self.query_one(f"#gp-d{i}", IntSlider).value for i in range(4))
         pads = tuple(int(self.query_one(f"#gp-p{i}", Select).value) for i in range(4))
         cfg = ConfigV1(
             ble_profile=int(self.query_one("#gp-profile-sel", Select).value),
@@ -878,6 +1386,101 @@ class EightBitDontApp(App):
         )
         cfg.validate()
         return cfg
+
+    def _update_cfg_summary(self) -> None:
+        if self._suppress_cfg_sync:
+            return
+        try:
+            cfg = self._read_cfg_from_ui()
+        except Exception:
+            return
+        raw = cfg.to_bytes()
+        crc = crc16_modbus(raw[:-2])
+        bits = [str(b) for b in (1, 2, 4, 8) if cfg.flags & b]
+        flag_str = f"{'+'.join(bits)}={cfg.flags} (0x{cfg.flags:02X})" if bits else "0 (0x00)"
+        needs_reboot = (
+            cfg.ble_profile != self._gp_baseline.ble_profile
+            or ((cfg.flags & FLAG_SAME_BDADDR) != (self._gp_baseline.flags & FLAG_SAME_BDADDR))
+        )
+        badge = "НУЖЕН РЕБУТ (0xA4)" if needs_reboot else "Применится на лету"
+        meta = self.query_one("#gp-live-meta", Static)
+        meta.set_class(needs_reboot, "reboot")
+        meta.update(f"ConfigV1: 36 Б | CRC=0x{crc:04X} | flags={flag_str} | {badge}")
+
+    @on(IntSlider.Changed)
+    def _on_slider_changed(self) -> None:
+        self._update_cfg_summary()
+
+    @on(Checkbox.Changed, "#gp-flag-ly, #gp-flag-ry, #gp-flag-star, #gp-flag-mac")
+    def _on_gp_flag_changed(self) -> None:
+        self._update_cfg_summary()
+
+    @on(Select.Changed, "#gp-profile-sel, #gp-rmode-sel, #gp-lmode-sel, #gp-p0, #gp-p1, #gp-p2, #gp-p3")
+    def _on_gp_select_changed(self) -> None:
+        self._update_cfg_summary()
+
+    def _apply_gain_preset(self, vals: tuple[int, int, int, int]) -> None:
+        self._suppress_cfg_sync = True
+        try:
+            for i, v in enumerate(vals):
+                self.query_one(f"#gp-g{i}", IntSlider).value = v
+        finally:
+            self._suppress_cfg_sync = False
+        self._update_cfg_summary()
+
+    @on(Button.Pressed, "#btn-gain-100")
+    def _on_gain_100(self) -> None:
+        self._apply_gain_preset((100, 100, 100, 100))
+
+    @on(Button.Pressed, "#btn-gain-soft")
+    def _on_gain_soft(self) -> None:
+        self._apply_gain_preset((100, 100, 40, 40))
+
+    @on(Button.Pressed, "#btn-gain-grips")
+    def _on_gain_grips(self) -> None:
+        self._apply_gain_preset((100, 100, 0, 0))
+
+    @on(Button.Pressed, "#btn-gain-60")
+    def _on_gain_60(self) -> None:
+        self._apply_gain_preset((60, 60, 60, 60))
+
+    def _open_combo_for_slot(self, slot_idx: int) -> None:
+        p_labels = ("P2", "P4", "P3", "P1")
+        cur_mask = int(self.query_one(f"#gp-p{slot_idx}", Select).value)
+
+        def after_combo(new_mask: int | None) -> None:
+            if new_mask is not None:
+                self._set_paddle_select_mask(slot_idx, new_mask)
+                self._update_cfg_summary()
+
+        self.push_screen(ComboModal(PADDLE_SLOTS[slot_idx], p_labels[slot_idx], cur_mask), after_combo)
+
+    @on(Button.Pressed, "#btn-combo-0")
+    def _on_combo_0(self) -> None:
+        self._open_combo_for_slot(0)
+
+    @on(Button.Pressed, "#btn-combo-1")
+    def _on_combo_1(self) -> None:
+        self._open_combo_for_slot(1)
+
+    @on(Button.Pressed, "#btn-combo-2")
+    def _on_combo_2(self) -> None:
+        self._open_combo_for_slot(2)
+
+    @on(Button.Pressed, "#btn-combo-3")
+    def _on_combo_3(self) -> None:
+        self._open_combo_for_slot(3)
+
+    @on(Button.Pressed, "#btn-gp-preview")
+    def _on_gp_preview(self) -> None:
+        try:
+            self.push_screen(ConfigPreviewModal(self._read_cfg_from_ui()))
+        except Exception as exc:
+            self.log_event(f"[FAIL] Предпросмотр ConfigV1: {exc}")
+
+    @on(Button.Pressed, "#btn-gp-defaults")
+    def _on_gp_defaults(self) -> None:
+        self._apply_cfg_to_ui(ConfigV1(), "Редактор сброшен к дефолтам (не записано на геймпад)")
 
     @on(Button.Pressed, "#btn-gp-read")
     def _on_gp_read(self) -> None:
@@ -960,7 +1563,7 @@ class EightBitDontApp(App):
                 finally:
                     tr.close()
             st = f"MultiV2 v{info.version} | Active: {info.profile_name} | target={target}"
-            self.call_from_thread(self._apply_cfg_to_ui, cfg, st)
+            self.call_from_thread(self._apply_cfg_to_ui, cfg, st, info.active_profile)
             self.call_from_thread(self.log_event, f"[OK] {st}")
         except Exception as exc:
             self.call_from_thread(self._set_static, "#gp-status", f"Ошибка: {exc}")
@@ -1003,7 +1606,7 @@ class EightBitDontApp(App):
                     if action == "reset":
                         cli.reset_config()
                         cfg = cli.read_config()
-                        self.call_from_thread(self._apply_cfg_to_ui, cfg, "ConfigV1 сброшен к дефолтам")
+                        self.call_from_thread(self._apply_cfg_to_ui, cfg, "ConfigV1 сброшен к дефолтам", info.active_profile)
                         msg = "ConfigV1 сброшен (0xA3)."
                     else:
                         cli.reboot()
@@ -1034,6 +1637,10 @@ class EightBitDontApp(App):
     @on(Button.Pressed, "#btn-svc-info")
     def _on_svc_info(self) -> None:
         self._start_service_op("info")
+
+    @on(Button.Pressed, "#btn-svc-mac")
+    def _on_svc_mac(self) -> None:
+        self._start_service_op("mac")
 
     @on(Button.Pressed, "#btn-svc-df")
     def _on_svc_df(self) -> None:
@@ -1073,6 +1680,10 @@ class EightBitDontApp(App):
                     elif op == "info":
                         info = cli.get_info()
                         msg = f"0xA0: ver={info.version}, profile={info.profile_name}, cfg={info.cfg_size}B, feat=0x{info.features:02X}"
+                    elif op == "mac":
+                        bd = cli.read_bd_addr()
+                        mac_s = ":".join(f"{b:02X}" for b in reversed(bd))
+                        msg = f"0x1F BD_ADDR: {mac_s}"
                     elif op == "dump_df":
                         data = cli.dump_dataflash(0x1000, on_progress=on_prog)
                         out_dir.mkdir(parents=True, exist_ok=True)
