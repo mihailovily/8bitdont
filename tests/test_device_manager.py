@@ -269,6 +269,10 @@ async def _run_tui_pilot():
             dz_ls.focus()
             await pilot.press("right", "right", "+")
             assert dz_ls.value == 11
+            await pilot.press("2", "5", "enter")
+            assert dz_ls.value == 25 and app.query_one("#main-tabs", TabbedContent).active == "tab-gamepad"
+            await pilot.press("backspace", "enter")
+            assert dz_ls.value == 2
             app.query_one("#gp-flag-ly", Checkbox).value = True
             app.query_one("#gp-profile-sel", Select).value = PROFILE_0B13
             await pilot.pause()
@@ -276,7 +280,7 @@ async def _run_tui_pilot():
             cfg = app._read_cfg_from_ui()
             assert cfg.ble_profile == PROFILE_0B13
             assert cfg.flags == FLAG_INV_LY
-            assert cfg.deadzone[0] == 11
+            assert cfg.deadzone[0] == 2
             assert cfg.paddles == (
                 PADDLE_BUTTON_BITS["Y"],
                 PADDLE_BUTTON_BITS["X"],

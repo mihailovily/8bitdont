@@ -149,9 +149,23 @@ class IntSlider(Widget, can_focus=True):
         self._unit = unit
         self._fill_style = fill_style
         self._dragging = False
+        self._buf = ""
+        self._buf_timer = None
         self.value = max(min_val, min(max_val, value))
+        self._pre_edit = self.value
         if tooltip:
             self.tooltip = tooltip
+
+    def _clear_buf(self) -> None:
+        if self._buf_timer is not None:
+            self._buf_timer.stop()
+            self._buf_timer = None
+        if self._buf:
+            self._buf = ""
+            self.refresh()
+
+    def on_blur(self) -> None:
+        self._clear_buf()
 
     def render(self) -> Text:
         span = max(1, self.max_val - self.min_val)
@@ -166,7 +180,8 @@ class IntSlider(Widget, can_focus=True):
         if rem > 0:
             t.append("─" * rem, style="#30363d")
         t.append(" ▶ ", style="bold #22d3ee" if self.has_focus else "#64748b")
-        t.append(f"{self.value:3d}{self._unit}", style=f"bold {self._fill_style}")
+        val_style = "bold yellow underline" if self._buf else f"bold {self._fill_style}"
+        t.append(f"{self.value:3d}{self._unit}", style=val_style)
         return t
 
     def _set_user_value(self, new_val: int) -> None:
@@ -183,6 +198,7 @@ class IntSlider(Widget, can_focus=True):
     def on_mouse_down(self, event: MouseDown) -> None:
         if event.button != 1:
             return
+        self._clear_buf()
         self.focus()
         if event.x in (3, 4, 5):
             self._set_user_value(self.value - self.step)
@@ -206,6 +222,45 @@ class IntSlider(Widget, can_focus=True):
             event.stop()
 
     def on_key(self, event: Key) -> None:
+        if event.character and event.character.isdigit():
+            if not self._buf:
+                self._pre_edit = self.value
+            cand = (self._buf + event.character)[-3:]
+            num = min(self.max_val, int(cand))
+            self._buf = str(num)
+            self._set_user_value(num)
+            if self._buf_timer is not None:
+                self._buf_timer.stop()
+            self._buf_timer = self.set_timer(1.2, self._clear_buf)
+            self.refresh()
+            event.stop()
+            return
+        if event.key == "backspace":
+            if not self._buf:
+                self._pre_edit = self.value
+                cand = str(self.value)[:-1]
+            else:
+                cand = self._buf[:-1]
+            self._buf = cand
+            self._set_user_value(int(cand) if cand else self.min_val)
+            if self._buf_timer is not None:
+                self._buf_timer.stop()
+            self._buf_timer = self.set_timer(1.2, self._clear_buf) if cand else None
+            self.refresh()
+            event.stop()
+            return
+        if event.key == "enter" and self._buf:
+            self._clear_buf()
+            event.stop()
+            return
+        if event.key == "escape" and self._buf:
+            prev = self._pre_edit
+            self._clear_buf()
+            self._set_user_value(prev)
+            event.stop()
+            return
+
+        self._clear_buf()
         if event.key == "left":
             self._set_user_value(self.value - self.step)
             event.stop()
@@ -504,10 +559,11 @@ class EightBitDontApp(App):
         margin-bottom: 1;
     }
     .sub-title {
-        color: #93a4b8;
+        color: #22d3ee;
         text-style: bold;
-        margin-top: 1;
-        margin-bottom: 0;
+        border-top: solid #243041;
+        padding-top: 1;
+        margin: 1 0 1 0;
     }
     .row {
         height: auto;
@@ -797,26 +853,26 @@ class EightBitDontApp(App):
                                 tooltip="SAME_BDADDR (бит 3, +8, нужен ребут): не сдвигать Bluetooth MAC-адрес по номеру профиля. Обычно лучше оставить выключенным.",
                             )
 
-                        yield Static("Усиление вибрации (0..100%, на лету) — ←/→ шаг 5, -/+ шаг 1, мышь:", classes="sub-title")
+                        yield Static("Мощность вибрации (0..100%, 100% = сток, на лету) — цифры, ←/→ шаг 5, -/+ шаг 1, мышь:", classes="sub-title")
                         with Horizontal(classes="row"):
                             yield Button("100% все", id="btn-gain-100")
                             yield Button("Мягкие курки 100/40", id="btn-gain-soft")
                             yield Button("Только рукояти", id="btn-gain-grips")
                             yield Button("Тихий 60%", id="btn-gain-60")
                         with Horizontal(classes="row"):
-                            yield IntSlider("L", 0, 100, 100, step=5, fill_style="cyan", id="gp-g0", tooltip="Усиление левой рукояти (0..100%). ←/→ шаг 5, -/+ шаг 1, клик/перетаскивание.")
-                            yield IntSlider("R", 0, 100, 100, step=5, fill_style="cyan", id="gp-g1", tooltip="Усиление правой рукояти (0..100%). ←/→ шаг 5, -/+ шаг 1, клик/перетаскивание.")
+                            yield IntSlider("L", 0, 100, 100, step=5, fill_style="cyan", id="gp-g0", tooltip="Мощность левой рукояти (0..100%, 100% = как в игре; ввод цифрами, ←/→ или мышью).")
+                            yield IntSlider("R", 0, 100, 100, step=5, fill_style="cyan", id="gp-g1", tooltip="Мощность правой рукояти (0..100%, 100% = как в игре; ввод цифрами, ←/→ или мышью).")
                         with Horizontal(classes="row"):
-                            yield IntSlider("LT", 0, 100, 100, step=5, fill_style="green", id="gp-g2", tooltip="Усиление импульсного левого курка (0..100%). ←/→ шаг 5, -/+ шаг 1.")
-                            yield IntSlider("RT", 0, 100, 100, step=5, fill_style="green", id="gp-g3", tooltip="Усиление импульсного правого курка (0..100%). ←/→ шаг 5, -/+ шаг 1.")
+                            yield IntSlider("LT", 0, 100, 100, step=5, fill_style="green", id="gp-g2", tooltip="Мощность импульсного левого курка (0..100%, 100% = как в игре; ввод цифрами, ←/→ или мышью).")
+                            yield IntSlider("RT", 0, 100, 100, step=5, fill_style="green", id="gp-g3", tooltip="Мощность импульсного правого курка (0..100%, 100% = как в игре; ввод цифрами, ←/→ или мышью).")
 
-                        yield Static("Мёртвые зоны (0..50%, на лету, BLE/2.4G/USB) — с линейным растяжением:", classes="sub-title")
+                        yield Static("Мёртвые зоны (0..50%, на лету, BLE/2.4G/USB) — цифры, ←/→ шаг 5, -/+ шаг 1, мышь:", classes="sub-title")
                         with Horizontal(classes="row"):
-                            yield IntSlider("LS", 0, 50, 0, step=5, fill_style="yellow", id="gp-d0", tooltip="Мёртвая зона левого стика (0..50%). Оставшийся ход линейно растягивается до максимума.")
-                            yield IntSlider("RS", 0, 50, 0, step=5, fill_style="yellow", id="gp-d1", tooltip="Мёртвая зона правого стика (0..50%). Оставшийся ход линейно растягивается до максимума.")
+                            yield IntSlider("LS", 0, 50, 0, step=5, fill_style="yellow", id="gp-d0", tooltip="Мёртвая зона левого стика (0..50%). Оставшийся ход линейно растягивается до максимума. Ввод цифрами, ←/→ или мышью.")
+                            yield IntSlider("RS", 0, 50, 0, step=5, fill_style="yellow", id="gp-d1", tooltip="Мёртвая зона правого стика (0..50%). Оставшийся ход линейно растягивается до максимума. Ввод цифрами, ←/→ или мышью.")
                         with Horizontal(classes="row"):
-                            yield IntSlider("LT", 0, 50, 0, step=5, fill_style="yellow", id="gp-d2", tooltip="Мёртвая зона левого курка (0..50%). Учитывается также в режимах вибры 3 и 4.")
-                            yield IntSlider("RT", 0, 50, 0, step=5, fill_style="yellow", id="gp-d3", tooltip="Мёртвая зона правого курка (0..50%). Учитывается также в режимах вибры 3 и 4.")
+                            yield IntSlider("LT", 0, 50, 0, step=5, fill_style="yellow", id="gp-d2", tooltip="Мёртвая зона левого курка (0..50%). Учитывается также в режимах вибры 3 и 4. Ввод цифрами, ←/→ или мышью.")
+                            yield IntSlider("RT", 0, 50, 0, step=5, fill_style="yellow", id="gp-d3", tooltip="Мёртвая зона правого курка (0..50%). Учитывается также в режимах вибры 3 и 4. Ввод цифрами, ←/→ или мышью.")
 
                         yield Static("Доп. кнопки и задние лепестки (0 -> независимый P1–P4; ≠ 0 -> аппаратный ремап):", classes="sub-title")
                         with Horizontal(classes="row", id="paddles-top-row"):
@@ -969,7 +1025,7 @@ class EightBitDontApp(App):
             "5": "tab-build",
             "6": "tab-help",
         }
-        if event.character in tab_map:
+        if event.character in tab_map and not isinstance(self.focused, IntSlider):
             self.action_switch_tab(tab_map[event.character])
             event.stop()
         elif event.character == "q":
@@ -1011,7 +1067,10 @@ class EightBitDontApp(App):
         self.query_one("#build-log", RichLog).write(Text.from_ansi(line))
 
     def action_switch_tab(self, tab_id: str) -> None:
-        self.query_one("#main-tabs", TabbedContent).active = tab_id
+        tabs = self.query_one("#main-tabs", TabbedContent)
+        if self.focused is not None and tabs in self.focused.ancestors:
+            self.set_focus(None)
+        tabs.active = tab_id
 
     def action_toggle_log(self) -> None:
         self.query_one("#event-log", RichLog).toggle_class("hidden")
