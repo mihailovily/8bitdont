@@ -66,7 +66,7 @@ jobs:
           PY
       - name: Cache xPack RISC-V GCC
         id: cache-gcc
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/xpack-riscv-gcc
           key: xpack-riscv-none-elf-gcc-${{ steps.xpack.outputs.tag }}-linux-x64
