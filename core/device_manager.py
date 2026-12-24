@@ -45,6 +45,7 @@ from core.flasher import (
     validate_dat_sections,
     verify_dat_section,
 )
+from core.i18n import t
 from r79_tool import load_seed_table
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
@@ -230,11 +231,11 @@ def patch_stock_dat(dat_path: Path, profile: str, output_dir: Path | None = None
 
 def _short_probe_reason(exc: Exception) -> str:
     if isinstance(exc, TimeoutError):
-        return "таймаут"
+        return t("probe.reason.timeout")
     if isinstance(exc, ValueError):
-        return "ошибка данных/CRC"
+        return t("probe.reason.data_crc")
     if isinstance(exc, OSError):
-        return "ошибка HID"
+        return t("probe.reason.hid_error")
     return type(exc).__name__
 
 
@@ -275,13 +276,13 @@ def list_device_summaries(probe: bool = False) -> list[DeviceSummary]:
                 except Exception as exc:
                     summary.probe_ok = False
                     summary.probe_error = str(exc)
-                    summary.detail = f"версия не подтверждена ({_short_probe_reason(exc)})"
+                    summary.detail = t("probe.unconfirmed", reason=_short_probe_reason(exc))
                 finally:
                     HID_LOCK.release()
             else:
                 summary.probe_ok = False
                 summary.probe_error = "HID busy"
-                summary.detail = "версия не подтверждена (занято)"
+                summary.detail = t("probe.unconfirmed_busy")
         elif role == "boot":
             summary.detail = "Gamepad BOOT" if pid == 0x2065 else "Adapter BOOT"
         out.append(summary)
@@ -383,7 +384,7 @@ def smart_flash(
         nonlocal bkp_path
         if backup_dir is not None and bkp_path is None:
             bkp_path = plan.write_backup(backup_dir)
-            status(f"Бэкап .dat сохранён: {bkp_path.name}")
+            status(t("flash.backup_saved", name=bkp_path.name))
 
     phase("waiting")
     try:
@@ -394,10 +395,10 @@ def smart_flash(
 
             while dev is None:
                 if cancel_event and cancel_event.is_set():
-                    raise InterruptedError("Прошивка отменена пользователем")
+                    raise InterruptedError(t("flash.cancelled"))
                 now = time.monotonic()
                 if now >= deadline:
-                    raise TimeoutError(f"Устройство / загрузчик {boot_label} не найдено")
+                    raise TimeoutError(t("flash.not_found", boot_label=boot_label))
 
                 all_devs = enumerate_devices()
                 pre_boot_paths = frozenset(_device_path(d) for d in all_devs if d["role"] == "boot")
@@ -421,13 +422,13 @@ def smart_flash(
                             rem = deadline - time.monotonic()
                             if rem <= 0:
                                 raise TimeoutError(
-                                    f"Не удалось открыть устройство runtime 0x{target_pid:04X} до таймаута"
+                                    t("flash.open_runtime_timeout", target_pid=target_pid)
                                 )
                             time.sleep(min(0.25, rem))
                             continue
 
                         ensure_backup()
-                        status(f"Отправляю 0x50 (BOOT) на {rt_dev['vendor_id']:04X}:{rt_dev['product_id']:04X}...")
+                        status(t("flash.sending_boot", vid=rt_dev["vendor_id"], pid=rt_dev["product_id"]))
                         try:
                             reboot_to_bootloader(tr_rt)
                         except OSError:
@@ -444,7 +445,7 @@ def smart_flash(
                         boot_deadline = min(time.monotonic() + boot_wait_s, deadline)
                         while True:
                             if cancel_event and cancel_event.is_set():
-                                raise InterruptedError("Прошивка отменена пользователем")
+                                raise InterruptedError(t("flash.cancelled"))
                             found = match_bound_bootloader(
                                 enumerate_devices(),
                                 binding,
@@ -457,43 +458,38 @@ def smart_flash(
                             if rem_boot <= 0:
                                 ser_note = f" (serial={boot_sel!r})" if boot_sel else ""
                                 raise TimeoutError(
-                                    f"Выбранное устройство{ser_note} не появилось в BOOT ({boot_label}); "
-                                    f"чужие загрузчики проигнорированы"
+                                    t("flash.boot_missing", ser_note=ser_note, boot_label=boot_label)
                                 )
                             time.sleep(min(0.15, rem_boot))
                         break
 
                 rem = deadline - time.monotonic()
                 if rem <= 0:
-                    raise TimeoutError(f"Устройство / загрузчик {boot_label} не найдено")
+                    raise TimeoutError(t("flash.not_found", boot_label=boot_label))
 
                 if not notified_wait:
                     if target_pid == 0x2069:
-                        status(
-                            f"Адаптер не виден по 0xFFA0 (Mode 2?). Выключи геймпад — жду 2DC8:207D или BOOT {boot_label}..."
-                        )
+                        status(t("flash.wait_adapter", boot_label=boot_label))
                     else:
-                        status(
-                            f"Подключи геймпад по USB или войди в BOOT (LB+RB) — жду 2DC8:2066 / {boot_label}..."
-                        )
+                        status(t("flash.wait_gamepad", boot_label=boot_label))
                     notified_wait = True
                 time.sleep(min(0.25, rem))
 
             if cancel_event and cancel_event.is_set():
-                raise InterruptedError("Прошивка отменена пользователем")
+                raise InterruptedError(t("flash.cancelled"))
 
-            status(f"Подключаюсь к загрузчику {boot_label}...")
+            status(t("flash.connecting_boot", boot_label=boot_label))
             tr = open_transport(dev, trace=trace)
             try:
                 client = BootloaderClient(tr)
                 info = client.query_info()
                 if cancel_event and cancel_event.is_set():
-                    raise InterruptedError("Прошивка отменена пользователем")
+                    raise InterruptedError(t("flash.cancelled"))
                 info_hex = info.rstrip(b"\x00").hex()
                 phase("flashing")
                 if cancel_event and cancel_event.is_set():
-                    raise InterruptedError("Прошивка отменена пользователем")
-                status(f"BOOT готов ({info_hex[:24]}...), прошиваю...")
+                    raise InterruptedError(t("flash.cancelled"))
+                status(t("flash.boot_ready", info_hex=info_hex[:24]))
                 stats = client.flash_sections(
                     plan.sections,
                     on_progress=safe_progress,
@@ -513,7 +509,7 @@ def smart_flash(
 def open_client_for_target(target: str) -> tuple[object, VendorHidClient]:
     if target == "gp_usb":
         devs = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2066]
-        chosen = select_device(devs, None, "геймпад USB (2DC8:2066)")
+        chosen = select_device(devs, None, t("target.gp_usb"))
         tr = open_transport(chosen)
         try:
             setattr(tr, "device_id", device_id(chosen))
@@ -528,7 +524,7 @@ def open_client_for_target(target: str) -> tuple[object, VendorHidClient]:
                 or (d["vendor_id"] == 0x045E and d["product_id"] == 0x0B22)
             )
         ]
-        chosen = select_device(devs, None, "адаптер 2.4G (2DC8:2069 или 045E:0B22)")
+        chosen = select_device(devs, None, t("target.gp_24g"))
         tr = open_transport(chosen)
         try:
             setattr(tr, "device_id", device_id(chosen))
@@ -543,7 +539,7 @@ def open_client_for_target(target: str) -> tuple[object, VendorHidClient]:
                 or (d["vendor_id"] == 0x045E and d["product_id"] == 0x0B22)
             )
         ]
-        chosen = select_device(devs, None, "адаптер 2.4G локально (2DC8:2069/207D или 045E:0B22)")
+        chosen = select_device(devs, None, t("target.adapter"))
         tr = open_transport(chosen)
         try:
             setattr(tr, "device_id", device_id(chosen))
@@ -572,7 +568,7 @@ def _find_stock_dat(filename: str, checkout: Path) -> str:
     ):
         if cand.is_file():
             return str(cand)
-    raise FileNotFoundError(f"Не найден стоковый файл {filename} в firmware/ или корне репы")
+    raise FileNotFoundError(t("build.stock_missing", filename=filename))
 
 
 @dataclass(frozen=True)
@@ -589,16 +585,14 @@ BUILD_PRESETS: tuple[BuildPreset, ...] = (
     BuildPreset("gp_dumper", "Build + Patch: Gamepad 0xAE Dumper", "csrc/build_dumper.py -> patch_xbox_ble.py -p dumper"),
     BuildPreset("gp_v1", "Build + Patch: Gamepad v1 (0B13 + 0B22)", "csrc/build.py -> patch_xbox_ble.py -p 0b13 & 0b22"),
     BuildPreset("test_ad", "Test: Adapter Simulator", "tests/test_adapter_sim.py"),
-    BuildPreset("verify", "Full Verify (--check-blobs)", "verify.py -q --check-blobs (все сборки и тесты)"),
+    BuildPreset("verify", "Full Verify (--check-blobs)", "verify.py -q --check-blobs (all builds and tests)"),
 )
 
 
 def build_commands_for_preset(key: str, checkout_root: Path | None = None) -> list[tuple[str, list[str]]]:
     checkout = checkout_root if checkout_root is not None else find_checkout_root()
     if checkout is None:
-        raise RuntimeError(
-            "Сборка и тесты доступны только из исходного репозитория 8bitdont (не найдены csrc/ и patch_xbox_ble.py)"
-        )
+        raise RuntimeError(t("build.checkout_only"))
     py = sys.executable
     if key == "ad_v2":
         ad = _find_stock_dat("Ultimate_3C_Plus_Adapter_r79_V1.02.dat", checkout)
@@ -717,9 +711,7 @@ def run_build_preset(
     ctrl = controller or BuildController()
     checkout = checkout_root if checkout_root is not None else find_checkout_root()
     if checkout is None:
-        raise RuntimeError(
-            "Сборка и тесты доступны только из исходного репозитория 8bitdont (не найдены csrc/ и patch_xbox_ble.py)"
-        )
+        raise RuntimeError(t("build.checkout_only"))
     steps = build_commands_for_preset(key, checkout_root=checkout)
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
@@ -750,17 +742,17 @@ def run_build_preset(
         for idx, (title, cmd) in enumerate(steps, 1):
             if ctrl.cancel_event.is_set():
                 restore_blobs = True
-                _emit_safe("[-] Отменено пользователем.")
+                _emit_safe(t("build.cancelled"))
                 return False
             on_line(f"=== [{idx}/{len(steps)}] {title} ===")
             if ctrl.cancel_event.is_set():
                 restore_blobs = True
-                _emit_safe("[-] Отменено пользователем.")
+                _emit_safe(t("build.cancelled"))
                 return False
             on_line(f"$ {' '.join(cmd)}")
             if ctrl.cancel_event.is_set():
                 restore_blobs = True
-                _emit_safe("[-] Отменено пользователем.")
+                _emit_safe(t("build.cancelled"))
                 return False
 
             popen_kwargs: dict = {
@@ -787,7 +779,7 @@ def run_build_preset(
                 except subprocess.TimeoutExpired:
                     _kill_process_tree(proc)
                     proc.wait()
-                _emit_safe("[-] Отменено пользователем.")
+                _emit_safe(t("build.cancelled"))
                 return False
 
             rc = -1
@@ -816,12 +808,12 @@ def run_build_preset(
 
             if ctrl.cancel_event.is_set():
                 restore_blobs = True
-                _emit_safe("[-] Прервано пользователем.")
+                _emit_safe(t("build.aborted"))
                 return False
             if rc != 0:
-                on_line(f"[FAIL] Шаг завершился с кодом {rc}")
+                on_line(t("build.step_failed", rc=rc))
                 return False
-        on_line("[OK] Все шаги успешно завершены.")
+        on_line(t("build.all_done"))
         return True
     finally:
         if blob_snapshot is not None and (restore_blobs or ctrl.cancel_event.is_set()):
@@ -830,4 +822,4 @@ def run_build_preset(
                     path.unlink(missing_ok=True)
                 else:
                     path.write_bytes(raw)
-            _emit_safe("[INFO] Состояние patches/*.json восстановлено после отмены verify.")
+            _emit_safe(t("build.blobs_restored"))

@@ -361,14 +361,14 @@ async def _run_tui_pilot():
             await pilot.hover("#chk-backup")
             await pilot.pause()
             assert hb.has_class("visible")
-            assert "Копия .dat" in str(hb.render())
+            assert "Backup .dat" in str(hb.render())
             await pilot.hover("#main-tabs")
             await pilot.pause()
             assert not hb.has_class("visible")
             app.query_one("#chk-autoboot").focus()
             await pilot.pause()
             assert hb.has_class("visible")
-            assert "Авто-вход в BOOT" in str(hb.render())
+            assert "Auto-enter BOOT" in str(hb.render())
             app.set_focus(None)
             await pilot.pause()
             assert not hb.has_class("visible")
@@ -381,10 +381,10 @@ async def _run_tui_pilot():
             # Hover fix: moving mouse over empty area must NOT erase keyboard-focus hint
             app.query_one("#chk-autoboot").focus()
             await pilot.pause()
-            assert hb.has_class("visible") and "Авто-вход в BOOT" in str(hb.render())
+            assert hb.has_class("visible") and "Auto-enter BOOT" in str(hb.render())
             await pilot.hover("#main-tabs")
             await pilot.pause()
-            assert hb.has_class("visible") and "Авто-вход в BOOT" in str(hb.render())
+            assert hb.has_class("visible") and "Auto-enter BOOT" in str(hb.render())
             app.set_focus(None)
             await pilot.pause()
 
@@ -539,7 +539,7 @@ async def _run_tui_pilot():
 
             # L1 in TUI: unconfirmed probe retries after delay without reconnect
             app.PROBE_RETRY_DELAY = 0.0
-            unconf = dm.DeviceSummary("runtime", 0x2DC8, 0x2066, "S1", "gp/1", "3C+", "версия не подтверждена (таймаут)", probe_ok=False)
+            unconf = dm.DeviceSummary("runtime", 0x2DC8, 0x2066, "S1", "gp/1", "3C+", "unconfirmed (timeout)", probe_ok=False)
             conf = dm.DeviceSummary("runtime", 0x2DC8, 0x2066, "S1", "gp/1", "3C+", "MultiV2 v1: Xbox Elite 2", probe_ok=True)
             poll_seq = [unconf, conf]
             def fake_list_l1(probe=False):
@@ -550,7 +550,7 @@ async def _run_tui_pilot():
             app._poll_devices(force_probe=True)
             await app.workers.wait_for_complete()
             await pilot.pause()
-            assert "не подтверждена" in app.sub_title and app._last_probe_ok is False
+            assert "unconfirmed" in app.sub_title and app._last_probe_ok is False
             app._poll_devices(force_probe=False)
             await app.workers.wait_for_complete()
             await pilot.pause()
@@ -840,7 +840,7 @@ def test_stage3_m12_l1():
 
         dm.open_transport = open_l1
         s1 = dm.list_device_summaries(probe=True)
-        assert len(s1) == 1 and not s1[0].probe_ok and "не подтверждена" in s1[0].detail
+        assert len(s1) == 1 and not s1[0].probe_ok and "unconfirmed" in s1[0].detail
         s2 = dm.list_device_summaries(probe=True)
         assert len(s2) == 1 and s2[0].probe_ok and "MultiV2" in s2[0].detail
     finally:

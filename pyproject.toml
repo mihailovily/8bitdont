@@ -35,4 +35,5 @@ packages = [
 include = [
     { path = "r79_masks.json", format = ["sdist", "wheel"] },
     { path = "patches/*.json", format = ["sdist", "wheel"] },
+    { path = "core/locales/*.json", format = ["sdist", "wheel"] },
 ]

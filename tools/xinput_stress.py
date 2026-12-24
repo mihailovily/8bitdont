@@ -172,12 +172,12 @@ class WgiGamepad:
                         break
                 release_vec(vec)
             if not prompted:
-                print("Ожидаю WGI-геймпад (нажми любую кнопку на геймпаде)...")
+                print("Waiting for WGI gamepad (press any button on the gamepad)...")
                 prompted = True
             time.sleep(0.05)
 
         if not self.gamepad:
-            raise RuntimeError(f"WGI-геймпад [{index}] не найден (убедись, что адаптер в Mode 2 / 045E:0B00)")
+            raise RuntimeError(f"WGI gamepad [{index}] not found (ensure adapter is in Mode 2 / 045E:0B00)")
 
         self._put_vib = vtbl_fn(self.gamepad, 7, ctypes.c_long, ctypes.POINTER(GamepadVibration))
         self._release_gp = vtbl_fn(self.gamepad, 2, wt.ULONG)
@@ -225,10 +225,10 @@ def find_xinput_slots(get_state_fn=None):
 def select_xinput_slot(explicit_slot=None, get_state_fn=None):
     active = find_xinput_slots(get_state_fn)
     if not active:
-        raise SystemExit("XInput-геймпад не найден ни на одном слоте (0..3)")
+        raise SystemExit("No XInput gamepad found on any slot (0..3)")
     if explicit_slot is not None:
         if explicit_slot not in active:
-            raise SystemExit(f"XInput слот {explicit_slot} не активен (доступны: {active})")
+            raise SystemExit(f"XInput slot {explicit_slot} is not active (available: {active})")
         return explicit_slot, active
     return active[0], active
 
@@ -267,7 +267,7 @@ def summarize(
     if ambiguous_note:
         print(f"  [WARN / AMBIGUOUS] {ambiguous_note}")
     if not dts:
-        print(f"  [{label}] Нет данных")
+        print(f"  [{label}] No data")
         return
     pauses = [x for x in dts if x > 20.0]
     active = [x for x in dts if x <= 20.0]
@@ -289,14 +289,14 @@ def summarize(
             f"loss_vs_{int(hz)}={loss:.2f}%  pauses(>20ms)={len(pauses)}"
         )
     else:
-        print(f"  Только паузы (>20ms): {len(pauses)}")
+        print(f"  Only pauses (>20ms): {len(pauses)}")
     print(f"  final triggers: LT={st.Gamepad.bLeftTrigger}, RT={st.Gamepad.bRightTrigger}")
     if xi_vib_fails:
         print(f"  [WARN] XInputSetState errors: {xi_vib_fails} (last err={last_xi_err})")
     if wgi_fails:
         print(f"  [WARN] WGI put_Vibration errors: {wgi_fails} (last hr=0x{last_hr:08X})")
     if not focused:
-        print("  [WARN] Окно WGI потеряло фокус — Windows могла заглушить WGI-вибру")
+        print("  [WARN] WGI window lost focus — Windows may suppress WGI vibration")
 
 
 def run_vib_check(wgi, win):
@@ -306,7 +306,7 @@ def run_vib_check(wgi, win):
         ("LT trig", (0.0, 0.0, 0.80, 0.0)),
         ("RT trig", (0.0, 0.0, 0.0, 0.80)),
     ]
-    print("\n[WGI 4-CH CHECK] Проверка каналов по очереди (держи фокус на окне WGI)...")
+    print("\n[WGI 4-CH CHECK] Testing channels one by one (keep WGI window focused)...")
     for name, vals in steps:
         win.set_title(f"8bitdont WGI — {name}")
         win.pump()
@@ -339,11 +339,11 @@ def measure(
     st = XINPUT_STATE()
     init_rc = int(get_state(slot, ctypes.byref(st)))
     if init_rc != 0:
-        raise RuntimeError(f"XInput-геймпад на слоте {slot} недоступен (err={init_rc})")
+        raise RuntimeError(f"XInput gamepad on slot {slot} is unavailable (err={init_rc})")
     if win:
         win.set_title(f"8bitdont — {label}")
         win.pump()
-    print(f"\n[{label}] Крути стики и жми/отпускай курки ({seconds:.0f} с)...")
+    print(f"\n[{label}] Move sticks and press/release triggers ({seconds:.0f} s)...")
     t0 = now_ns()
     t_end = t0 + int(seconds * 1e9)
     period_ns = int(1e9 / vib_hz)
@@ -465,7 +465,7 @@ def main():
     wgi = None
     ambiguous_reasons = []
     if len(active_slots) > 1:
-        ambiguous_reasons.append(f"обнаружено {len(active_slots)} XInput-устройств ({active_slots})")
+        ambiguous_reasons.append(f"detected {len(active_slots)} XInput devices ({active_slots})")
 
     any_invalid = False
     try:
@@ -473,28 +473,28 @@ def main():
             wgi = WgiGamepad(timeout_s=8.0, pump_fn=win.pump, index=args.wgi_index)
             print(f"WGI 4-ch vibration: OK (index={args.wgi_index}, count={wgi.device_count}, focus={win.is_foreground()})")
             if wgi.device_count > 1:
-                ambiguous_reasons.append(f"обнаружено {wgi.device_count} WGI-устройств (XInput и WGI могут указывать на разные геймпады)")
+                ambiguous_reasons.append(f"detected {wgi.device_count} WGI devices (XInput and WGI may refer to different gamepads)")
         except Exception as exc:
-            print(f"WGI недоступен ({exc}) — пропущу 4-кан. фазу.")
+            print(f"WGI unavailable ({exc}) — skipping 4-ch phase.")
 
         ambiguous_note = "; ".join(ambiguous_reasons)
         if ambiguous_note:
-            print(f"[WARN] Измерение неоднозначно: {ambiguous_note}")
+            print(f"[WARN] Measurement is ambiguous: {ambiguous_note}")
 
         if args.vib_check:
             if not wgi:
-                raise SystemExit("WGI недоступен для --vib-check")
+                raise SystemExit("WGI unavailable for --vib-check")
             run_vib_check(wgi, win)
             return
 
         phases = [
-            ("БЕЗ ВИБРЫ", "none", 50),
+            ("NO RUMBLE", "none", 50),
         ]
         if not args.wgi_only:
-            phases.append(("XINPUT 2-КАН. 50 Гц", "xi2", 50))
+            phases.append(("XINPUT 2-CH 50 Hz", "xi2", 50))
         if wgi:
-            phases.append(("WGI 4-КАН. (L+R+LT+RT) 50 Гц", "wgi4", 50))
-            phases.append(("WGI 4-КАН. (L+R+LT+RT) 100 Гц", "wgi4", 100))
+            phases.append(("WGI 4-CH (L+R+LT+RT) 50 Hz", "wgi4", 50))
+            phases.append(("WGI 4-CH (L+R+LT+RT) 100 Hz", "wgi4", 100))
 
         for title, mode, vib_hz in phases:
             res = measure(

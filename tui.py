@@ -1,3 +1,4 @@
+import argparse
 import json
 import threading
 import time
@@ -75,6 +76,7 @@ from core.device_manager import (
     timestamped_dump_path,
 )
 from core.flasher import FlashPlan, REBOOT_CONFIRMED, build_flash_plan, crc16_modbus
+from core.i18n import SUPPORTED_LANGS, set_lang, t
 
 PADDLE_BASE_OPTIONS: list[tuple[str, int]] = [(k, v) for k, v in PADDLE_BUTTON_BITS.items()]
 PADDLE_COMBO_ITEMS: list[tuple[str, int]] = [(k, v) for k, v in PADDLE_BUTTON_BITS.items() if v != 0]
@@ -82,12 +84,10 @@ PADDLE_KNOWN_MASK = 0
 for _, _m in PADDLE_COMBO_ITEMS:
     PADDLE_KNOWN_MASK |= _m
 
-GP_TARGET_LABELS = {
-    "gp_usb": "USB кабель",
-    "gp_24g": "Беспроводной 2.4G",
-    "import": "Импорт JSON",
-    "defaults": "Дефолт редактора",
-}
+def _gp_target_label(key: str | None) -> str:
+    if key in ("gp_usb", "gp_24g", "import", "defaults"):
+        return t(f"gp.src.{key}")
+    return key or t("gp.src.unread")
 
 
 @dataclass
@@ -99,77 +99,52 @@ class GpTargetSync:
     synced: bool = False
 
 
-HINTS: dict[str, tuple[str, str]] = {
-    "chk-autoboot": ("Авто-вход в BOOT", "Сам переведёт устройство в режим прошивки. Если адаптер в режиме Xbox Elite 2 — дождётся выключения геймпада."),
-    "chk-verify": ("Проверка записи", "Перепроверяет записанные данные после прошивки (лучше держать включённым)."),
-    "chk-force": ("Полная перезапись", "Перезаписывает прошивку целиком, даже если часть уже совпадает (дольше)."),
-    "chk-backup": ("Копия .dat", "Сохраняет копию выбранного .dat файла в папку backups/ перед прошивкой (не дамп с устройства)."),
-    "btn-flash": ("Прошить", "Запускает прошивку выбранного .dat файла после подтверждения."),
-    "btn-flash-cancel": ("Отмена ожидания", "Прерывает ожидание подключения устройства или перехода в режим прошивки."),
-    "ad-mode-sel": ("USB-режим адаптера", "Выбирает режим работы 2.4G адаптера. Применяется после перезагрузки."),
-    "ad-rate-sel": ("Частота GIP", "Частота опроса в режиме Xbox Elite 2 (500 / 250 / 125 Гц). Применяется после перезагрузки."),
-    "ad-share-star": ("Кнопка Star как Share", "Работает только в режиме USB HID Elite 2: назначает Share на кнопку Star."),
-    "btn-ad-save": ("Сохранить", "Записывает настройки адаптера без перезагрузки."),
-    "btn-ad-save-reboot": ("Сохранить и перезагрузить", "Записывает настройки и сразу перезагружает адаптер для применения режима."),
-    "btn-ad-reset": ("Сбросить", "Возвращает настройки адаптера к заводскому режиму Stock XInput."),
-    "gp-target-sel": ("Транспорт", "Кабель USB к геймпаду или беспроводная настройка через 2.4G адаптер."),
-    "gp-profile-sel": ("BLE-профиль", "Как геймпад определяется по Bluetooth (USB и 2.4G не меняются). Нужна перезагрузка."),
-    "gp-rmode-sel": ("Режим вибрации", "Режим работы вибромоторов (рукояти и курки). Применяется сразу."),
-    "gp-lmode-sel": ("Режим LED", "Поведение светодиода на геймпаде. Выключение применяется сразу."),
-    "gp-flag-ly": ("Инверсия LY", "Инвертировать ось Y левого стика (во всех режимах). Применяется сразу."),
-    "gp-flag-ry": ("Инверсия RY", "Инвертировать ось Y правого стика (во всех режимах). Применяется сразу."),
-    "gp-flag-star": ("Share на Star", "Перенести кнопку Share с View+Menu на отдельную кнопку Star. Применяется сразу."),
-    "gp-flag-mac": ("Один MAC", "Использовать один Bluetooth MAC для всех профилей (обычно лучше выключить). Нужна перезагрузка."),
-    "gp-g0": ("Вибрация: L", "Мощность левой рукояти (0..100%, 100% = как в игре). Цифры, ←/→ или мышь."),
-    "gp-g1": ("Вибрация: R", "Мощность правой рукояти (0..100%, 100% = как в игре). Цифры, ←/→ или мышь."),
-    "gp-g2": ("Вибрация: LT", "Мощность левого курка (0..100%, 100% = как в игре). Цифры, ←/→ или мышь."),
-    "gp-g3": ("Вибрация: RT", "Мощность правого курка (0..100%, 100% = как в игре). Цифры, ←/→ или мышь."),
-    "gp-d0": ("Мёртвая зона: LS", "Левый стик (0..50%). Оставшийся ход линейно растягивается до максимума."),
-    "gp-d1": ("Мёртвая зона: RS", "Правый стик (0..50%). Оставшийся ход линейно растягивается до максимума."),
-    "gp-d2": ("Мёртвая зона: LT", "Левый курок (0..50%). Учитывается также в режимах вибрации курков."),
-    "gp-d3": ("Мёртвая зона: RT", "Правый курок (0..50%). Учитывается также в режимах вибрации курков."),
-    "gp-p2": ("Кнопка L4", "Левая верхняя доп. кнопка. Если не выбрано — независимый P3."),
-    "gp-p3": ("Кнопка R4", "Правая верхняя доп. кнопка. Если не выбрано — независимый P1."),
-    "gp-p1": ("Лепесток PL", "Левый задний лепесток. Если не выбрано — независимый P4."),
-    "gp-p0": ("Лепесток PR", "Правый задний лепесток. Если не выбрано — независимый P2."),
-    "btn-combo-2": ("Комбо для L4", "Назначить комбинацию из нескольких кнопок на L4."),
-    "btn-combo-3": ("Комбо для R4", "Назначить комбинацию из нескольких кнопок на R4."),
-    "btn-combo-1": ("Комбо для PL", "Назначить комбинацию из нескольких кнопок на PL."),
-    "btn-combo-0": ("Комбо для PR", "Назначить комбинацию из нескольких кнопок на PR."),
-    "btn-gp-preview": ("JSON / Hex", "Показать готовый конфиг в JSON и разбор 36 байт ConfigV1."),
-    "btn-gp-defaults": ("Дефолт ред.", "Сбросить поля только в редакторе (на геймпад ничего не записывается)."),
-    "btn-gp-save": ("Записать", "Сохранить текущие настройки на геймпад без перезагрузки."),
-    "btn-gp-save-reboot": ("Записать и перезагрузить", "Сохранить настройки и сразу перезагрузить геймпад."),
-    "btn-gp-reset": ("Сбросить", "Сбросить настройки геймпада к значениям по умолчанию."),
-    "btn-svc-df": ("Дамп DataFlash", "Сохраняет 4 КБ внутренней памяти настроек и калибровок в папку дампов."),
-    "btn-svc-boot": ("Дамп Bootloader", "Сохраняет 24 КБ загрузчика устройства в папку дампов."),
-    "btn-svc-enter-boot": ("Вход в BOOT", "Переводит устройство в режим загрузчика (недоступно по 2.4G-туннелю)."),
-}
-
-HELP_TEXT = """\
-[bold cyan]Хоткеи на геймпаде (MultiV2, BT)[/bold cyan]
-  LB + RB + Menu + A  (1.5 с) -> Профиль 0: DInput Stock (2DC8:2067, 1 мигание, MAC +0)
-  LB + RB + Menu + B  (1.5 с) -> Профиль 1: Xbox Series  (045E:0B13, 2 мигания, MAC +1)
-  LB + RB + Menu + X  (1.5 с) -> Профиль 2: Xbox Elite 2 (045E:0B22, 3 мигания, MAC +2)
-  View + Menu                 -> Share (если SHARE_STAR выкл); при SHARE_STAR -> кнопка Star
-
-[bold cyan]Хоткеи на 2.4G адаптере (Adapter v2)[/bold cyan]
-  LB + RB + Menu + A  (0.8 с) -> Mode 0: Stock XInput (2DC8:2069, 1000 Hz)
-  LB + RB + Menu + B  (0.8 с) -> Mode 1: USB HID Elite 2 (045E:0B22)
-  LB + RB + Menu + X  (0.8 с) -> Mode 2: Native Xbox Elite 2 GIP (045E:0B00, 500/250/125 Hz)
-  Выключить геймпад в Mode 2  -> адаптер падает в IDLE 2DC8:207D (доступен 0xFFA0 и --auto-boot)
-
-[bold cyan]На лету vs Нужен ребут (0xA4)[/bold cyan]
-  На лету:       deadzone, rumble_mode, rumble_gain, paddles, INV_LY, INV_RY, SHARE_STAR, LED_OFF
-  Нужен ребут:   ble_profile, SAME_BDADDR, usb_mode и gip_rate адаптера
-
-[bold cyan]Карта DataFlash и команды USB if1 (Usage Page 0xFFA0)[/bold cyan]
-  Page 0 (0x000):  сток NV (0..31), MultiV2 и Adapter v2 её НЕ стирают
-  0x200..0x3FF:    заводские калибровки стиков/курков и OTA-флаг (сохранять через Dump DataFlash)
-  0x400 / 0x500:   атомарные A/B слоты PersistV2 (64 Б) / AdPersistV2 (20 Б)
-  0x7900..0x7E00:  3 изолированные SNV-пары BLE-бондов (DInput 7E/7D, 0B13 7C/7B, 0B22 7A/79)
-  Команды if1:     0x1F MAC | 0x50 BOOT | 0x77 Ping | 0xA0 Info | 0xA1 Read | 0xA2 Write | 0xA3 Reset | 0xA4 Reboot | 0xAE MemDump
-"""
+HINT_IDS: frozenset[str] = frozenset({
+    "chk-autoboot",
+    "chk-verify",
+    "chk-force",
+    "chk-backup",
+    "btn-flash",
+    "btn-flash-cancel",
+    "ad-mode-sel",
+    "ad-rate-sel",
+    "ad-share-star",
+    "btn-ad-save",
+    "btn-ad-save-reboot",
+    "btn-ad-reset",
+    "gp-target-sel",
+    "gp-profile-sel",
+    "gp-rmode-sel",
+    "gp-lmode-sel",
+    "gp-flag-ly",
+    "gp-flag-ry",
+    "gp-flag-star",
+    "gp-flag-mac",
+    "gp-g0",
+    "gp-g1",
+    "gp-g2",
+    "gp-g3",
+    "gp-d0",
+    "gp-d1",
+    "gp-d2",
+    "gp-d3",
+    "gp-p2",
+    "gp-p3",
+    "gp-p1",
+    "gp-p0",
+    "btn-combo-2",
+    "btn-combo-3",
+    "btn-combo-1",
+    "btn-combo-0",
+    "btn-gp-preview",
+    "btn-gp-defaults",
+    "btn-gp-save",
+    "btn-gp-save-reboot",
+    "btn-gp-reset",
+    "btn-svc-df",
+    "btn-svc-boot",
+    "btn-svc-enter-boot",
+})
 
 
 class IntSlider(Widget, can_focus=True):
@@ -385,18 +360,18 @@ class ConfirmModal(ModalScreen[bool]):
     }
     """
 
-    def __init__(self, title: str, body: str, confirm_label: str = "Подтвердить [Y]") -> None:
+    def __init__(self, title: str, body: str, confirm_label: str | None = None) -> None:
         super().__init__()
         self._title = title
         self._body = body
-        self._confirm_label = confirm_label
+        self._confirm_label = confirm_label if confirm_label is not None else t("modal.confirm_yes")
 
     def compose(self) -> ComposeResult:
         with Container(id="modal-box"):
             yield Static(self._title, id="modal-title")
             yield Static(self._body, id="modal-body")
             with Horizontal(id="modal-buttons"):
-                yield Button("Отмена [N]", id="btn-no")
+                yield Button(t("modal.confirm_no"), id="btn-no")
                 yield Button(self._confirm_label, variant="primary", id="btn-yes")
 
     @on(Button.Pressed, "#btn-yes")
@@ -457,7 +432,7 @@ class ComboModal(ModalScreen[int | None]):
 
     def compose(self) -> ComposeResult:
         with Container(id="combo-box"):
-            yield Static(f"Комбо-маска для {self._slot_name} (при 0 -> независимый {self._p_label})", id="combo-title")
+            yield Static(t("modal.combo_title", slot_name=self._slot_name, p_label=self._p_label), id="combo-title")
             yield Static(self._format_mask(), id="combo-mask")
             for row_start in range(0, len(PADDLE_COMBO_ITEMS), 3):
                 with Horizontal(classes="combo-row"):
@@ -465,14 +440,14 @@ class ComboModal(ModalScreen[int | None]):
                         name, bit_mask = PADDLE_COMBO_ITEMS[idx]
                         yield Checkbox(name, value=bool(self._mask & bit_mask), id=f"cb-bit-{idx}")
             if self._extra_bits:
-                yield Checkbox(f"Прочие биты (0x{self._extra_bits:08X})", value=True, id="cb-extra")
+                yield Checkbox(t("modal.combo_extra", bits=self._extra_bits), value=True, id="cb-extra")
             with Horizontal(id="combo-buttons"):
-                yield Button("Очистить (0)", id="btn-combo-clear")
-                yield Button("Отмена [Esc]", id="btn-combo-cancel")
-                yield Button("Применить", variant="primary", id="btn-combo-ok")
+                yield Button(t("modal.combo_clear"), id="btn-combo-clear")
+                yield Button(t("modal.combo_cancel"), id="btn-combo-cancel")
+                yield Button(t("modal.combo_ok"), variant="primary", id="btn-combo-ok")
 
     def _format_mask(self) -> str:
-        return f"Текущая маска: {self._mask} (0x{self._mask:08X})"
+        return t("modal.combo_mask", mask=self._mask)
 
     def _recalc(self) -> None:
         mask = 0
@@ -564,12 +539,12 @@ class ConfigPreviewModal(ModalScreen[None]):
             self._json_str,
         ]
         with Container(id="preview-box"):
-            yield Static("Предпросмотр ConfigV1 (JSON + 36 Б Hex)", id="preview-title")
+            yield Static(t("modal.preview_title"), id="preview-title")
             with VerticalScroll(id="preview-scroll"):
                 yield Static("\n".join(lines))
             with Horizontal(id="preview-buttons"):
-                yield Button("Копировать JSON", id="btn-prev-copy")
-                yield Button("Закрыть [Esc]", variant="primary", id="btn-prev-close")
+                yield Button(t("modal.preview_copy"), id="btn-prev-copy")
+                yield Button(t("modal.preview_close"), variant="primary", id="btn-prev-close")
 
     @on(Button.Pressed, "#btn-prev-copy")
     def _on_copy(self) -> None:
@@ -782,126 +757,142 @@ class EightBitDontApp(App):
             with TabPane("1: Flash", id="tab-flash"):
                 yield DataTable(id="dat-table", cursor_type="row")
                 with Vertical(classes="panel"):
-                    yield Static("Сканирование .dat файлов...", id="flash-info", classes="status-line")
+                    yield Static(t("flash.ui.scanning"), id="flash-info", classes="status-line")
                     with Horizontal(classes="row"):
-                        yield Checkbox("Авто-вход в BOOT", value=True, id="chk-autoboot")
-                        yield Checkbox("Проверка записи", value=True, id="chk-verify")
+                        yield Checkbox(t("flash.ui.chk_autoboot"), value=True, id="chk-autoboot")
+                        yield Checkbox(t("flash.ui.chk_verify"), value=True, id="chk-verify")
                     with Horizontal(classes="row"):
-                        yield Checkbox("Полная перезапись", value=False, id="chk-force")
-                        yield Checkbox("Копия .dat", value=False, id="chk-backup")
+                        yield Checkbox(t("flash.ui.chk_force"), value=False, id="chk-force")
+                        yield Checkbox(t("flash.ui.chk_backup"), value=False, id="chk-backup")
                     with Horizontal(classes="row"):
-                        yield Button("Прошить [Enter]", variant="primary", id="btn-flash")
-                        yield Button("Отменить ожидание", variant="error", id="btn-flash-cancel", disabled=True)
-                        yield Button("Обновить список", id="btn-flash-rescan")
+                        yield Button(t("flash.ui.btn_flash"), variant="primary", id="btn-flash")
+                        yield Button(t("flash.ui.btn_cancel"), variant="error", id="btn-flash-cancel", disabled=True)
+                        yield Button(t("flash.ui.btn_rescan"), id="btn-flash-rescan")
                     with Horizontal(classes="row-tight"):
                         yield ProgressBar(total=100, show_eta=False, id="flash-progress")
-                        yield Static("Готов", id="flash-stage")
+                        yield Static(t("app.ready"), id="flash-stage")
 
             with TabPane("2: Adapter", id="tab-adapter"):
                 with VerticalScroll():
                     with Vertical(classes="panel"):
-                        yield Static("📡 Адаптер 2.4G", classes="panel-title")
-                        yield Static("Статус: не считан (нажми «Считать»)", id="ad-status", classes="status-line")
+                        yield Static(t("ad.ui.title"), classes="panel-title")
+                        yield Static(t("ad.ui.status_unread"), id="ad-status", classes="status-line")
                         with Horizontal(classes="row"):
-                            yield Label("USB-режим:", classes="field-lbl")
+                            yield Label(t("ad.ui.lbl_mode"), classes="field-lbl")
                             yield Select(
-                                [("Stock XInput (1000 Гц)", AD_MODE_XINPUT), ("USB HID Elite 2", AD_MODE_HID0B22), ("Xbox Elite 2", AD_MODE_GIP)],
+                                [
+                                    (t("ad.ui.mode_xinput"), AD_MODE_XINPUT),
+                                    (t("ad.ui.mode_0b22"), AD_MODE_HID0B22),
+                                    (t("ad.ui.mode_gip"), AD_MODE_GIP),
+                                ],
                                 value=AD_MODE_GIP,
                                 allow_blank=False,
                                 id="ad-mode-sel",
                             )
                         with Horizontal(classes="row"):
-                            yield Label("Частота GIP:", classes="field-lbl")
+                            yield Label(t("ad.ui.lbl_rate"), classes="field-lbl")
                             yield Select(
-                                [("500 Гц", 500), ("250 Гц", 250), ("125 Гц", 125)],
+                                [
+                                    (t("ad.ui.rate_hz", hz=500), 500),
+                                    (t("ad.ui.rate_hz", hz=250), 250),
+                                    (t("ad.ui.rate_hz", hz=125), 125),
+                                ],
                                 value=500,
                                 allow_blank=False,
                                 id="ad-rate-sel",
                             )
                         with Horizontal(classes="row"):
-                            yield Label("Опции Mode 1:", classes="field-lbl")
+                            yield Label(t("ad.ui.lbl_mode1_opts"), classes="field-lbl")
                             yield Checkbox(
-                                "Кнопка Star как Share",
+                                t("ad.ui.chk_share_star"),
                                 value=False,
                                 disabled=True,
                                 id="ad-share-star",
                             )
                         with Horizontal(classes="row"):
-                            yield Button("Считать", id="btn-ad-read")
-                            yield Button("Сохранить", variant="success", id="btn-ad-save")
-                            yield Button("Сохранить и перезагрузить", variant="primary", id="btn-ad-save-reboot")
+                            yield Button(t("ad.ui.btn_read"), id="btn-ad-read")
+                            yield Button(t("ad.ui.btn_save"), variant="success", id="btn-ad-save")
+                            yield Button(t("ad.ui.btn_save_reboot"), variant="primary", id="btn-ad-save-reboot")
                         with Horizontal(classes="row-tight"):
-                            yield Button("Перезагрузить", id="btn-ad-reboot")
-                            yield Button("Сбросить", variant="error", id="btn-ad-reset")
+                            yield Button(t("ad.ui.btn_reboot"), id="btn-ad-reboot")
+                            yield Button(t("ad.ui.btn_reset"), variant="error", id="btn-ad-reset")
 
             with TabPane("3: Gamepad", id="tab-gamepad"):
                 with VerticalScroll():
                     with Vertical(classes="panel"):
-                        yield Static("🎮 Геймпад", classes="panel-title")
-                        yield Static("Статус: не считан", id="gp-status", classes="status-line")
+                        yield Static(t("gp.ui.title"), classes="panel-title")
+                        yield Static(t("gp.ui.status_unread"), id="gp-status", classes="status-line")
                         yield Static("", id="gp-live-meta", classes="meta-bar")
 
                         with Horizontal(classes="row"):
-                            yield Label("Транспорт:", classes="field-lbl")
+                            yield Label(t("gp.ui.lbl_transport"), classes="field-lbl")
                             yield Select(
-                                [("USB кабель", "gp_usb"), ("Беспроводной 2.4G", "gp_24g")],
+                                [(t("gp.src.gp_usb"), "gp_usb"), (t("gp.src.gp_24g"), "gp_24g")],
                                 value="gp_usb",
                                 allow_blank=False,
                                 id="gp-target-sel",
                             )
-                            yield Button("Считать", id="btn-gp-read")
+                            yield Button(t("gp.ui.btn_read"), id="btn-gp-read")
                         with Horizontal(classes="row"):
                             yield Label("", classes="field-lbl")
-                            yield Button("JSON / Hex", id="btn-gp-preview")
-                            yield Button("Дефолт ред.", id="btn-gp-defaults")
+                            yield Button(t("gp.ui.btn_preview"), id="btn-gp-preview")
+                            yield Button(t("gp.ui.btn_defaults"), id="btn-gp-defaults")
 
                         with Horizontal(classes="row"):
-                            yield Label("BLE-профиль:", classes="field-lbl")
+                            yield Label(t("gp.ui.lbl_profile"), classes="field-lbl")
                             yield Select(
-                                [("DInput (Сток)", PROFILE_DINPUT), ("Xbox Series", PROFILE_0B13), ("Xbox Elite 2", PROFILE_0B22)],
+                                [
+                                    (t("gp.ui.profile_dinput"), PROFILE_DINPUT),
+                                    (t("gp.ui.profile_0b13"), PROFILE_0B13),
+                                    (t("gp.ui.profile_0b22"), PROFILE_0B22),
+                                ],
                                 value=PROFILE_0B22,
                                 allow_blank=False,
                                 id="gp-profile-sel",
                             )
 
                         with Horizontal(classes="row"):
-                            yield Label("Вибрация:", classes="field-lbl")
+                            yield Label(t("gp.ui.lbl_rumble"), classes="field-lbl")
                             yield Select(
                                 [
-                                    ("Нативная 4-кан.", RUMBLE_NATIVE_4CH),
-                                    ("Дубль на курки", RUMBLE_MIRROR_TRIG),
-                                    ("Выкл", RUMBLE_OFF),
-                                    ("Курки при нажатии", RUMBLE_TRIG_ON_PRESS),
-                                    ("Адаптивные курки", RUMBLE_TRIG_PROPORTIONAL),
+                                    (t("gp.ui.rmode_native"), RUMBLE_NATIVE_4CH),
+                                    (t("gp.ui.rmode_mirror"), RUMBLE_MIRROR_TRIG),
+                                    (t("gp.ui.rmode_off"), RUMBLE_OFF),
+                                    (t("gp.ui.rmode_trig_press"), RUMBLE_TRIG_ON_PRESS),
+                                    (t("gp.ui.rmode_trig_prop"), RUMBLE_TRIG_PROPORTIONAL),
                                 ],
                                 value=RUMBLE_NATIVE_4CH,
                                 allow_blank=False,
                                 id="gp-rmode-sel",
                             )
                         with Horizontal(classes="row"):
-                            yield Label("LED:", classes="field-lbl")
+                            yield Label(t("gp.ui.lbl_led"), classes="field-lbl")
                             yield Select(
-                                [("Мигнуть профилем", LED_PROFILE_BLINK), ("Сток", LED_STOCK), ("Выкл", LED_OFF)],
+                                [
+                                    (t("gp.ui.lmode_blink"), LED_PROFILE_BLINK),
+                                    (t("gp.ui.lmode_stock"), LED_STOCK),
+                                    (t("gp.ui.lmode_off"), LED_OFF),
+                                ],
                                 value=LED_PROFILE_BLINK,
                                 allow_blank=False,
                                 id="gp-lmode-sel",
                             )
 
                         with Horizontal(classes="row"):
-                            yield Label("Флаги:", classes="field-lbl")
-                            yield Checkbox("Инверсия LY", id="gp-flag-ly")
-                            yield Checkbox("Инверсия RY", id="gp-flag-ry")
+                            yield Label(t("gp.ui.lbl_flags"), classes="field-lbl")
+                            yield Checkbox(t("gp.ui.flag_ly"), id="gp-flag-ly")
+                            yield Checkbox(t("gp.ui.flag_ry"), id="gp-flag-ry")
                         with Horizontal(classes="row"):
                             yield Label("", classes="field-lbl")
-                            yield Checkbox("Share на Star", id="gp-flag-star")
-                            yield Checkbox("Один MAC", id="gp-flag-mac")
+                            yield Checkbox(t("gp.ui.flag_star"), id="gp-flag-star")
+                            yield Checkbox(t("gp.ui.flag_mac"), id="gp-flag-mac")
 
-                        yield Static("Мощность вибрации (0..100%, 100% = сток, на лету) — цифры, ←/→ шаг 5, -/+ шаг 1, мышь:", classes="sub-title")
+                        yield Static(t("gp.ui.sec_gain"), classes="sub-title")
                         with Horizontal(classes="row"):
-                            yield Button("100% все", id="btn-gain-100")
-                            yield Button("Мягкие курки 100/40", id="btn-gain-soft")
-                            yield Button("Только рукояти", id="btn-gain-grips")
-                            yield Button("Тихий 60%", id="btn-gain-60")
+                            yield Button(t("gp.ui.btn_gain_100"), id="btn-gain-100")
+                            yield Button(t("gp.ui.btn_gain_soft"), id="btn-gain-soft")
+                            yield Button(t("gp.ui.btn_gain_grips"), id="btn-gain-grips")
+                            yield Button(t("gp.ui.btn_gain_60"), id="btn-gain-60")
                         with Horizontal(classes="row"):
                             yield IntSlider("L", 0, 100, 100, step=5, fill_style="cyan", id="gp-g0")
                             yield IntSlider("R", 0, 100, 100, step=5, fill_style="cyan", id="gp-g1")
@@ -909,7 +900,7 @@ class EightBitDontApp(App):
                             yield IntSlider("LT", 0, 100, 100, step=5, fill_style="green", id="gp-g2")
                             yield IntSlider("RT", 0, 100, 100, step=5, fill_style="green", id="gp-g3")
 
-                        yield Static("Мёртвые зоны (0..50%, на лету, BLE/2.4G/USB) — цифры, ←/→ шаг 5, -/+ шаг 1, мышь:", classes="sub-title")
+                        yield Static(t("gp.ui.sec_dz"), classes="sub-title")
                         with Horizontal(classes="row"):
                             yield IntSlider("LS", 0, 50, 0, step=5, fill_style="yellow", id="gp-d0")
                             yield IntSlider("RS", 0, 50, 0, step=5, fill_style="yellow", id="gp-d1")
@@ -917,7 +908,7 @@ class EightBitDontApp(App):
                             yield IntSlider("LT", 0, 50, 0, step=5, fill_style="yellow", id="gp-d2")
                             yield IntSlider("RT", 0, 50, 0, step=5, fill_style="yellow", id="gp-d3")
 
-                        yield Static("Доп. кнопки и задние лепестки (0 -> независимый P1–P4; ≠ 0 -> аппаратный ремап):", classes="sub-title")
+                        yield Static(t("gp.ui.sec_paddles"), classes="sub-title")
                         with Horizontal(classes="row", id="paddles-top-row"):
                             yield Label("L4 (P3):", classes="pad-lbl")
                             yield Select(
@@ -927,7 +918,7 @@ class EightBitDontApp(App):
                                 id="gp-p2",
                                 classes="pad-sel",
                             )
-                            yield Button("Комбо", id="btn-combo-2", classes="btn-sm")
+                            yield Button(t("gp.ui.btn_combo"), id="btn-combo-2", classes="btn-sm")
                             yield Label("R4 (P1):", classes="pad-lbl")
                             yield Select(
                                 PADDLE_BASE_OPTIONS,
@@ -936,7 +927,7 @@ class EightBitDontApp(App):
                                 id="gp-p3",
                                 classes="pad-sel",
                             )
-                            yield Button("Комбо", id="btn-combo-3", classes="btn-sm")
+                            yield Button(t("gp.ui.btn_combo"), id="btn-combo-3", classes="btn-sm")
                         with Horizontal(classes="row", id="paddles-bot-row"):
                             yield Label("PL (P4):", classes="pad-lbl")
                             yield Select(
@@ -946,7 +937,7 @@ class EightBitDontApp(App):
                                 id="gp-p1",
                                 classes="pad-sel",
                             )
-                            yield Button("Комбо", id="btn-combo-1", classes="btn-sm")
+                            yield Button(t("gp.ui.btn_combo"), id="btn-combo-1", classes="btn-sm")
                             yield Label("PR (P2):", classes="pad-lbl")
                             yield Select(
                                 PADDLE_BASE_OPTIONS,
@@ -955,68 +946,78 @@ class EightBitDontApp(App):
                                 id="gp-p0",
                                 classes="pad-sel",
                             )
-                            yield Button("Комбо", id="btn-combo-0", classes="btn-sm")
+                            yield Button(t("gp.ui.btn_combo"), id="btn-combo-0", classes="btn-sm")
 
                         with Horizontal(classes="row"):
-                            yield Label("JSON файл:", classes="field-lbl")
+                            yield Label(t("gp.ui.lbl_json"), classes="field-lbl")
                             yield Input("cfg.json", id="gp-json-path")
-                            yield Button("Экспорт", id="btn-gp-export")
-                            yield Button("Импорт", id="btn-gp-import")
+                            yield Button(t("gp.ui.btn_export"), id="btn-gp-export")
+                            yield Button(t("gp.ui.btn_import"), id="btn-gp-import")
                         with Horizontal(classes="row"):
-                            yield Button("Записать", variant="success", id="btn-gp-save")
-                            yield Button("Записать и перезагрузить", variant="primary", id="btn-gp-save-reboot")
+                            yield Button(t("gp.ui.btn_save"), variant="success", id="btn-gp-save")
+                            yield Button(t("gp.ui.btn_save_reboot"), variant="primary", id="btn-gp-save-reboot")
                         with Horizontal(classes="row-tight"):
-                            yield Button("Перезагрузить", id="btn-gp-reboot")
-                            yield Button("Сбросить", variant="error", id="btn-gp-reset")
+                            yield Button(t("gp.ui.btn_reboot"), id="btn-gp-reboot")
+                            yield Button(t("gp.ui.btn_reset"), variant="error", id="btn-gp-reset")
 
             with TabPane("4: Service", id="tab-service"):
                 with Vertical(classes="panel"):
-                    yield Static("Сервис 0xAE (дампы) и управление питанием / BOOT", classes="panel-title")
+                    yield Static(t("svc.ui.title"), classes="panel-title")
                     with Horizontal(classes="row"):
-                        yield Label("Цель:", classes="field-lbl")
+                        yield Label(t("svc.ui.lbl_target"), classes="field-lbl")
                         yield Select(
-                            [("🎮 Геймпад (USB)", "gp_usb"), ("🎮 Геймпад (2.4G)", "gp_24g"), ("📡 Адаптер 2.4G", "adapter")],
+                            [
+                                (t("svc.ui.tgt_gp_usb"), "gp_usb"),
+                                (t("svc.ui.tgt_gp_24g"), "gp_24g"),
+                                (t("svc.ui.tgt_adapter"), "adapter"),
+                            ],
                             value="adapter",
                             allow_blank=False,
                             id="svc-target-sel",
                         )
                     with Horizontal(classes="row"):
-                        yield Label("Папка дампов:", classes="field-lbl")
+                        yield Label(t("svc.ui.lbl_out_dir"), classes="field-lbl")
                         yield Input("backups", id="svc-out-dir")
                     with Horizontal(classes="row"):
-                        yield Button("Ping", id="btn-svc-ping")
-                        yield Button("Инфо", id="btn-svc-info")
-                        yield Button("MAC-адрес", id="btn-svc-mac")
+                        yield Button(t("svc.ui.btn_ping"), id="btn-svc-ping")
+                        yield Button(t("svc.ui.btn_info"), id="btn-svc-info")
+                        yield Button(t("svc.ui.btn_mac"), id="btn-svc-mac")
                     with Horizontal(classes="row"):
-                        yield Button("Дамп DataFlash", variant="primary", id="btn-svc-df")
-                        yield Button("Дамп Bootloader", variant="primary", id="btn-svc-boot")
-                        yield Button("Отмена", variant="error", id="btn-svc-cancel", disabled=True)
+                        yield Button(t("svc.ui.btn_df"), variant="primary", id="btn-svc-df")
+                        yield Button(t("svc.ui.btn_boot"), variant="primary", id="btn-svc-boot")
+                        yield Button(t("svc.ui.btn_cancel"), variant="error", id="btn-svc-cancel", disabled=True)
                     with Horizontal(classes="row"):
-                        yield Button("Перезагрузить", id="btn-svc-reboot")
-                        yield Button("Вход в BOOT", variant="error", id="btn-svc-enter-boot")
+                        yield Button(t("svc.ui.btn_reboot"), id="btn-svc-reboot")
+                        yield Button(t("svc.ui.btn_enter_boot"), variant="error", id="btn-svc-enter-boot")
                     with Horizontal(classes="row-tight"):
                         yield ProgressBar(total=100, show_eta=False, id="svc-progress")
-                        yield Static("Готов", id="svc-stage")
+                        yield Static(t("app.ready"), id="svc-stage")
 
             with TabPane("5: Build / Patch", id="tab-build"):
                 yield DataTable(id="build-table", cursor_type="row")
                 with Horizontal(classes="row"):
-                    yield Button("Запустить [Enter]", variant="primary", id="btn-build-run")
-                    yield Button("Остановить", variant="error", id="btn-build-stop", disabled=True)
-                    yield Button("Очистить лог", id="btn-build-clear")
+                    yield Button(t("build.ui.btn_run"), variant="primary", id="btn-build-run")
+                    yield Button(t("build.ui.btn_stop"), variant="error", id="btn-build-stop", disabled=True)
+                    yield Button(t("build.ui.btn_clear"), id="btn-build-clear")
                 yield RichLog(id="build-log", highlight=False, markup=False)
 
             with TabPane("6: Help", id="tab-help"):
                 with VerticalScroll():
                     with Vertical(classes="panel"):
-                        yield Static(HELP_TEXT)
+                        yield Static(t("help.body"))
 
     def on_mount(self) -> None:
         dt = self.query_one("#dat-table", DataTable)
-        dt.add_columns("Target", "Файл", "Ver", "Размер", "Статус")
+        dt.add_columns(
+            t("flash.ui.col_target"),
+            t("flash.ui.col_file"),
+            t("flash.ui.col_ver"),
+            t("flash.ui.col_size"),
+            t("flash.ui.col_status"),
+        )
 
         bt = self.query_one("#build-table", DataTable)
-        bt.add_columns("Задача", "Команды")
+        bt.add_columns(t("build.ui.col_task"), t("build.ui.col_cmds"))
         for p in BUILD_PRESETS:
             bt.add_row(p.name, p.desc, key=p.key)
 
@@ -1042,8 +1043,8 @@ class EightBitDontApp(App):
                 self._svc_cancel.set()
                 defer = False
         if defer:
-            self.log_event("[WARN] Идёт запись во флеш — выход отложен до завершения прошивки.")
-            self._set_static("#flash-stage", "Запись во флеш... Выход после завершения.")
+            self.log_event(t("app.quit_deferred_log"))
+            self._set_static("#flash-stage", t("app.quit_deferred_stage"))
             return
         self._build_ctrl.cancel()
         self.exit()
@@ -1053,7 +1054,7 @@ class EightBitDontApp(App):
         cur = widget
         while cur is not None:
             wid = getattr(cur, "id", None)
-            if wid and wid in HINTS:
+            if wid and wid in HINT_IDS:
                 return wid
             cur = getattr(cur, "parent", None)
         return None
@@ -1066,7 +1067,8 @@ class EightBitDontApp(App):
             bar.remove_class("visible")
             bar.update("")
             return
-        title, body = HINTS[hint_id]
+        title = t(f"hint.{hint_id}.title")
+        body = t(f"hint.{hint_id}.body")
         bar.update(Text.assemble((f"{title}: ", "bold #22d3ee"), body))
         bar.add_class("visible")
 
@@ -1119,7 +1121,7 @@ class EightBitDontApp(App):
 
     def _begin_task(self) -> bool:
         if self._task_active.is_set():
-            self.log_event("[WARN] Дождись завершения текущей операции.")
+            self.log_event(t("app.task_busy"))
             return False
         self._task_active.set()
         return True
@@ -1166,7 +1168,7 @@ class EightBitDontApp(App):
     def action_refresh_all(self) -> None:
         self._refresh_dat_table()
         self._poll_devices(force_probe=True)
-        self.log_event("[INFO] Обновлены списки .dat и HID-устройств.")
+        self.log_event(t("app.refreshed"))
 
     def _device_timer(self) -> None:
         if not self._task_active.is_set():
@@ -1194,14 +1196,14 @@ class EightBitDontApp(App):
             self._last_probe_ok = False
             self._next_retry_mono = time.monotonic() + self.PROBE_RETRY_DELAY
             if self.is_running:
-                self.call_from_thread(self._set_device_subtitle, f"HID error: {exc}")
+                self.call_from_thread(self._set_device_subtitle, t("app.hid_error", err=exc))
 
     def _set_device_subtitle(self, text: str) -> None:
-        self.sub_title = f"Device: {text}"
+        self.sub_title = t("app.subtitle", text=text)
 
     def _render_dev_bar(self, devs: list[DeviceSummary]) -> None:
         if not devs:
-            self._set_device_subtitle("none (power off gamepad in Mode 2 for 207D)")
+            self._set_device_subtitle(t("app.dev_none"))
             return
         parts = []
         for d in devs:
@@ -1236,8 +1238,8 @@ class EightBitDontApp(App):
         self._dat_images = []
         self._selected_dat = None
         self.query_one("#dat-table", DataTable).clear()
-        self._set_static("#flash-info", f"Ошибка сканирования .dat: {err}")
-        self.log_event(f"[FAIL] Сканирование .dat: {err}")
+        self._set_static("#flash-info", t("flash.ui.scan_error", err=err))
+        self.log_event(t("flash.ui.scan_error_log", err=err))
 
     def _apply_dat_images(self, images: list[DatImageInfo]) -> None:
         prev_path = self._selected_dat.path if self._selected_dat is not None else None
@@ -1257,20 +1259,30 @@ class EightBitDontApp(App):
             self._select_dat_index(keep_idx)
         else:
             self._selected_dat = None
-            self._set_static("#flash-info", "Файлы .dat не найдены в firmware/ и backups/.")
+            self._set_static("#flash-info", t("flash.ui.none_found"))
 
     def _select_dat_index(self, idx: int) -> None:
         if 0 <= idx < len(self._dat_images):
             img = self._dat_images[idx]
             self._selected_dat = img
             if img.valid:
-                icon = "🎮 Геймпад" if img.target == "GP" else ("📡 Адаптер 2.4G" if img.target == "AD" else img.target)
-                txt = (
-                    f"{icon} | {img.rel_path} | PID=0x{img.pid:04X} | "
-                    f"{img.size} B ({img.sectors} сект.) | CS1={img.cs1:08X} CS2={img.cs2:08X}"
+                icon = (
+                    t("flash.ui.kind_gp")
+                    if img.target == "GP"
+                    else (t("flash.ui.kind_ad") if img.target == "AD" else img.target)
+                )
+                txt = t(
+                    "flash.ui.info_valid",
+                    icon=icon,
+                    rel_path=img.rel_path,
+                    pid=img.pid,
+                    size=img.size,
+                    sectors=img.sectors,
+                    cs1=img.cs1,
+                    cs2=img.cs2,
                 )
             else:
-                txt = f"⛔ Битый образ: {img.rel_path} — {img.error}"
+                txt = t("flash.ui.info_broken", rel_path=img.rel_path, error=img.error)
             self._set_static("#flash-info", txt)
 
     @on(DataTable.RowHighlighted, "#dat-table")
@@ -1301,25 +1313,25 @@ class EightBitDontApp(App):
                 self._flash_cancel.set()
                 blocked = False
         if blocked:
-            self.log_event("[WARN] Отмена невозможна: идёт запись во флеш.")
+            self.log_event(t("flash.ui.cancel_blocked"))
             return
-        self.log_event("[WARN] Запрошена отмена ожидания устройства...")
+        self.log_event(t("flash.ui.cancel_requested"))
 
     def _confirm_and_flash(self) -> None:
         if self._task_active.is_set():
-            self.log_event("[WARN] Дождись завершения текущей операции.")
+            self.log_event(t("app.task_busy"))
             return
         img = self._selected_dat
         if img is None:
-            self.log_event("[ERR] Сначала выбери .dat файл.")
+            self.log_event(t("flash.ui.select_first"))
             return
         if not img.valid:
-            self.log_event(f"[ERR] Образ не прошёл проверку: {img.error}")
+            self.log_event(t("flash.ui.invalid_image", error=img.error))
             return
         try:
             plan = build_flash_plan(img.path, expected_sha256=img.sha256 or None)
         except Exception as exc:
-            self.log_event(f"[WARN] Файл изменился или повреждён после сканирования: {exc}. Список обновлён.")
+            self.log_event(t("flash.ui.file_changed", err=exc))
             self._refresh_dat_table()
             return
 
@@ -1327,15 +1339,27 @@ class EightBitDontApp(App):
         force = self.query_one("#chk-force", Checkbox).value
         verify = self.query_one("#chk-verify", Checkbox).value
         backup_dir = (self._work_dir / "backups") if self.query_one("#chk-backup", Checkbox).value else None
-        icon = "🎮 Геймпад" if img.target == "GP" else ("📡 Адаптер 2.4G" if img.target == "AD" else img.target)
+        icon = (
+            t("flash.ui.kind_gp")
+            if img.target == "GP"
+            else (t("flash.ui.kind_ad") if img.target == "AD" else img.target)
+        )
         chk0 = plan.section_checks[0]
 
-        body = (
-            f"Файл:   {img.rel_path}\n"
-            f"Цель:   {icon} (PID=0x{plan.target_pid:04X}, {plan.sectors} сект., {plan.total_bytes} B)\n"
-            f"CS1/2:  {chk0['cs1']:08X} / {chk0['cs2']:08X} [OK]\n"
-            f"SHA256: {plan.sha256[:16]}...\n"
-            f"Опции:  auto_boot={auto_boot}, force={force}, verify={verify}, backup={backup_dir is not None}"
+        body = t(
+            "flash.ui.confirm_body",
+            rel_path=img.rel_path,
+            icon=icon,
+            pid=plan.target_pid,
+            sectors=plan.sectors,
+            total_bytes=plan.total_bytes,
+            cs1=chk0["cs1"],
+            cs2=chk0["cs2"],
+            sha256=plan.sha256[:16],
+            auto_boot=auto_boot,
+            force=force,
+            verify=verify,
+            backup=backup_dir is not None,
         )
 
         def after_modal(ok: bool | None) -> None:
@@ -1345,10 +1369,13 @@ class EightBitDontApp(App):
                     self._flash_critical.clear()
                     self._quit_pending.clear()
                 self._set_flash_buttons(True)
-                self._set_progress("#flash-progress", "#flash-stage", 100, 0, "Подготовка...")
+                self._set_progress("#flash-progress", "#flash-stage", 100, 0, t("flash.ui.preparing"))
                 self._run_flash(plan, auto_boot, force, verify, backup_dir)
 
-        self.push_screen(ConfirmModal("Подтверждение прошивки", body, "Прошить [Y]"), after_modal)
+        self.push_screen(
+            ConfirmModal(t("flash.ui.confirm_title"), body, t("flash.ui.confirm_btn")),
+            after_modal,
+        )
 
     def _finish_flash_ui(self) -> None:
         self._set_flash_buttons(False)
@@ -1419,10 +1446,13 @@ class EightBitDontApp(App):
                 on_progress=on_progress,
                 on_phase=on_phase,
             )
-            fin_note = "" if stats.get("finish_status") == REBOOT_CONFIRMED else " [рестарт без ACK]"
-            msg = (
-                f"Готово: {stats['total_bytes']} B "
-                f"(written={stats['written_sectors']}, skipped={stats['skipped_sectors']}){fin_note}"
+            fin_note = "" if stats.get("finish_status") == REBOOT_CONFIRMED else t("flash.ui.no_ack")
+            msg = t(
+                "flash.ui.done",
+                total_bytes=stats["total_bytes"],
+                written=stats["written_sectors"],
+                skipped=stats["skipped_sectors"],
+                fin_note=fin_note,
             )
             if self.is_running:
                 try:
@@ -1435,8 +1465,8 @@ class EightBitDontApp(App):
         except Exception as exc:
             if self.is_running:
                 try:
-                    self.call_from_thread(self._set_static, "#flash-stage", f"Ошибка: {exc}")
-                    self.call_from_thread(self.log_event, f"[FAIL] Прошивка: {exc}")
+                    self.call_from_thread(self._set_static, "#flash-stage", t("app.error", err=exc))
+                    self.call_from_thread(self.log_event, t("flash.ui.log_fail", err=exc))
                 except Exception:
                     pass
         finally:
@@ -1481,17 +1511,16 @@ class EightBitDontApp(App):
         hz = int(self.query_one("#ad-rate-sel", Select).value)
         share_star = 1 if self._ad_share_star else 0
         if self._ad_form_stale:
-            body = (
-                "После сброса не удалось перечитать настройки с адаптера (0xA1).\n"
-                "Поля формы могут быть устаревшими.\n\n"
-                f"Всё равно записать {AD_MODE_NAMES.get(mode, mode)} ({hz} Гц)?"
-            )
+            body = t("ad.ui.stale_body", mode=AD_MODE_NAMES.get(mode, mode), hz=hz)
 
             def after_modal(ok: bool | None) -> None:
                 if ok and self._begin_task():
                     self._adapter_write_worker(mode, hz, share_star, reboot)
 
-            self.push_screen(ConfirmModal("Устаревшие поля адаптера", body, "Записать [Y]"), after_modal)
+            self.push_screen(
+                ConfirmModal(t("ad.ui.stale_title"), body, t("ad.ui.stale_btn")),
+                after_modal,
+            )
             return
         if self._begin_task():
             self._adapter_write_worker(mode, hz, share_star, reboot)
@@ -1508,7 +1537,7 @@ class EightBitDontApp(App):
                 self._adapter_cmd_worker("reset")
 
         self.push_screen(
-            ConfirmModal("Сброс адаптера", "Сбросить AdConfigV1 адаптера к Stock XInput (0xA3)?"),
+            ConfirmModal(t("ad.ui.reset_title"), t("ad.ui.reset_body")),
             after_modal,
         )
 
@@ -1525,7 +1554,7 @@ class EightBitDontApp(App):
             cb.disabled = not is_0b22
             cb.value = self._ad_share_star if is_0b22 else False
         self._set_static("#ad-status", status_text)
-        self.log_event(f"[OK] Адаптер: {status_text}")
+        self.log_event(t("ad.ui.log_ok", text=status_text))
 
     def _apply_adapter_write_ok(self, msg: str) -> None:
         self._ad_form_stale = False
@@ -1545,17 +1574,24 @@ class EightBitDontApp(App):
                 try:
                     info = cli.get_info()
                     if not info.is_adapter_v2:
-                        raise RuntimeError(f"Подключённый адаптер не на Adapter v2 ({info.profile_name})")
+                        raise RuntimeError(t("ad.ui.err_not_v2_read", profile=info.profile_name))
                     saved_mode, flags = cli.read_adapter_config()
                 finally:
                     tr.close()
             hz = GIP_RATE_HZ[(flags & AD_FLAG_GIP_RATE_MASK) >> AD_FLAG_GIP_RATE_SHIFT]
-            dirty = " | НУЖЕН РЕБУТ (0xA4)" if saved_mode != info.active_profile else ""
-            st = f"Active: {info.profile_name} | Saved: {AD_MODE_NAMES.get(saved_mode)} | {hz} Hz | flags=0x{flags:02X}{dirty}"
+            dirty = t("ad.ui.dirty_reboot") if saved_mode != info.active_profile else ""
+            st = t(
+                "ad.ui.read_status",
+                active=info.profile_name,
+                saved=AD_MODE_NAMES.get(saved_mode),
+                hz=hz,
+                flags=flags,
+                dirty=dirty,
+            )
             self.call_from_thread(self._apply_adapter_ui, saved_mode, hz, flags, st)
         except Exception as exc:
-            self.call_from_thread(self._set_static, "#ad-status", f"Ошибка: {exc}")
-            self.call_from_thread(self.log_event, f"[FAIL] Адаптер: {exc}")
+            self.call_from_thread(self._set_static, "#ad-status", t("app.error", err=exc))
+            self.call_from_thread(self.log_event, t("ad.ui.log_fail", err=exc))
         finally:
             self.call_from_thread(self._end_task, False)
 
@@ -1569,21 +1605,27 @@ class EightBitDontApp(App):
                 try:
                     info = cli.get_info()
                     if not info.is_adapter_v2:
-                        raise RuntimeError("Адаптер не на прошивке Adapter v2")
+                        raise RuntimeError(t("ad.ui.err_not_v2"))
                     cli.set_adapter_mode(mode, flags)
                     if reboot:
                         reb_status = cli.reboot()
                 finally:
                     tr.close()
             if reboot:
-                reb_tail = " + ребут 0xA4" if reb_status == REBOOT_CONFIRMED else " + ребут 0xA4 (связь прервалась до ACK)"
+                reb_tail = t("ad.ui.reb_confirmed") if reb_status == REBOOT_CONFIRMED else t("ad.ui.reb_no_ack")
             else:
-                reb_tail = " (нужен ребут 0xA4)"
-            msg = f"Сохранено: {AD_MODE_NAMES[mode]}, {hz} Hz, flags=0x{flags:02X}{reb_tail}"
+                reb_tail = t("ad.ui.reb_needed")
+            msg = t(
+                "ad.ui.saved_status",
+                mode=AD_MODE_NAMES[mode],
+                hz=hz,
+                flags=flags,
+                reb_tail=reb_tail,
+            )
             self.call_from_thread(self._apply_adapter_write_ok, msg)
         except Exception as exc:
-            self.call_from_thread(self._set_static, "#ad-status", f"Ошибка: {exc}")
-            self.call_from_thread(self.log_event, f"[FAIL] Адаптер: {exc}")
+            self.call_from_thread(self._set_static, "#ad-status", t("app.error", err=exc))
+            self.call_from_thread(self.log_event, t("ad.ui.log_fail", err=exc))
         finally:
             self.call_from_thread(self._end_task, reboot)
 
@@ -1595,7 +1637,7 @@ class EightBitDontApp(App):
                 try:
                     info = cli.get_info()
                     if not info.is_adapter_v2:
-                        raise RuntimeError(f"Операция '{action}' требует Adapter v2 (получено: {info.profile_name})")
+                        raise RuntimeError(t("ad.ui.err_not_v2_op", action=action, profile=info.profile_name))
                     if action == "reset":
                         cli.reset_config()
                         try:
@@ -1603,29 +1645,33 @@ class EightBitDontApp(App):
                         except Exception as read_exc:
                             self.call_from_thread(
                                 self._mark_adapter_stale,
-                                f"Сброс 0xA3 выполнен, но перечитать 0xA1 не удалось ({read_exc}) — поля формы устарели, нажми «Считать».",
+                                t("ad.ui.reset_stale", err=read_exc),
                             )
                             return
                         hz = GIP_RATE_HZ[(flags & AD_FLAG_GIP_RATE_MASK) >> AD_FLAG_GIP_RATE_SHIFT]
-                        dirty = " | НУЖЕН РЕБУТ (0xA4)" if saved_mode != info.active_profile else ""
-                        st = (
-                            f"Сброшен (0xA3) | Active: {info.profile_name} | "
-                            f"Saved: {AD_MODE_NAMES.get(saved_mode)} | {hz} Hz | flags=0x{flags:02X}{dirty}"
+                        dirty = t("ad.ui.dirty_reboot") if saved_mode != info.active_profile else ""
+                        st = t(
+                            "ad.ui.reset_status",
+                            active=info.profile_name,
+                            saved=AD_MODE_NAMES.get(saved_mode),
+                            hz=hz,
+                            flags=flags,
+                            dirty=dirty,
                         )
                         self.call_from_thread(self._apply_adapter_ui, saved_mode, hz, flags, st)
                         return
                     reb_status = cli.reboot()
                     msg = (
-                        "Софт-ребут адаптера (0xA4) подтверждён."
+                        t("ad.ui.reboot_confirmed")
                         if reb_status == REBOOT_CONFIRMED
-                        else "Софт-ребут адаптера (0xA4) отправлен, связь прервалась до ACK."
+                        else t("ad.ui.reboot_no_ack")
                     )
                 finally:
                     tr.close()
             self.call_from_thread(self._set_static, "#ad-status", msg)
             self.call_from_thread(self.log_event, f"[OK] {msg}")
         except Exception as exc:
-            self.call_from_thread(self.log_event, f"[FAIL] Адаптер {action}: {exc}")
+            self.call_from_thread(self.log_event, t("ad.ui.log_cmd_fail", action=action, err=exc))
         finally:
             self.call_from_thread(self._end_task, True)
 
@@ -1633,7 +1679,7 @@ class EightBitDontApp(App):
         sel = self.query_one(f"#gp-p{slot_idx}", Select)
         opts = list(PADDLE_BASE_OPTIONS)
         if mask not in PADDLE_BUTTON_BITS.values():
-            opts.append((f"Combo (0x{mask:08X})", mask))
+            opts.append((t("gp.ui.combo_opt", mask=mask), mask))
         with sel.prevent(Select.Changed):
             sel.set_options(opts)
             sel.value = mask
@@ -1727,16 +1773,16 @@ class EightBitDontApp(App):
         meta = self.query_one("#gp-live-meta", Static)
 
         if self._gp_source_target is not None and self._gp_source_target != target:
-            src_lbl = GP_TARGET_LABELS.get(self._gp_source_target, self._gp_source_target)
-            tgt_lbl = GP_TARGET_LABELS.get(target, target)
+            src_lbl = _gp_target_label(self._gp_source_target)
+            tgt_lbl = _gp_target_label(target)
             meta.set_class(True, "reboot")
-            meta.update(f"Черновик (источник: {src_lbl}) не синхронизирован с «{tgt_lbl}» — при записи потребуется подтверждение")
+            meta.update(t("gp.ui.meta_unsynced", src=src_lbl, tgt=tgt_lbl))
             return
 
         sync = self._gp_target_sync.get(target)
         if sync is not None and sync.synced and sync.active_profile is None:
             meta.set_class(True, "reboot")
-            meta.update("Активный профиль после ребута не подтверждён — нажми «Считать»")
+            meta.update(t("gp.ui.meta_unconfirmed"))
             return
 
         if sync is not None and sync.synced:
@@ -1750,7 +1796,7 @@ class EightBitDontApp(App):
             needs_reboot = (cfg.ble_profile != PROFILE_0B22) or bool(cfg.flags & FLAG_SAME_BDADDR)
 
         meta.set_class(needs_reboot, "reboot")
-        meta.update("Нужна перезагрузка после записи" if needs_reboot else "Изменения применятся сразу")
+        meta.update(t("gp.ui.meta_needs_reboot") if needs_reboot else t("gp.ui.meta_live"))
 
     @on(Select.Changed, "#gp-target-sel")
     def _on_gp_target_changed(self, event: Select.Changed) -> None:
@@ -1833,13 +1879,13 @@ class EightBitDontApp(App):
         try:
             self.push_screen(ConfigPreviewModal(self._read_cfg_from_ui()))
         except Exception as exc:
-            self.log_event(f"[FAIL] Предпросмотр ConfigV1: {exc}")
+            self.log_event(t("gp.ui.log_preview_fail", err=exc))
 
     @on(Button.Pressed, "#btn-gp-defaults")
     def _on_gp_defaults(self) -> None:
         self._apply_cfg_to_ui(
             ConfigV1(),
-            "Редактор сброшен к дефолтам (не записано на геймпад)",
+            t("gp.ui.status_defaults"),
             source_target="defaults",
         )
 
@@ -1861,24 +1907,22 @@ class EightBitDontApp(App):
         try:
             cfg = self._read_cfg_from_ui()
         except Exception as exc:
-            self.log_event(f"[FAIL] Валидация ConfigV1: {exc}")
+            self.log_event(t("gp.ui.log_validate_fail", err=exc))
             return
         target = str(self.query_one("#gp-target-sel", Select).value)
         if self._gp_source_target != target:
-            src_lbl = GP_TARGET_LABELS.get(self._gp_source_target or "", "не считан с устройства")
-            tgt_lbl = GP_TARGET_LABELS.get(target, target)
-            body = (
-                f"Источник формы: {src_lbl}\n"
-                f"Цель записи:    {tgt_lbl}\n\n"
-                "Форма не синхронизирована с выбранным транспортом.\n"
-                "Перенести и записать текущие значения на выбранный геймпад?"
-            )
+            src_lbl = _gp_target_label(self._gp_source_target)
+            tgt_lbl = _gp_target_label(target)
+            body = t("gp.ui.xfer_body", src=src_lbl, tgt=tgt_lbl)
 
             def after_modal(ok: bool | None) -> None:
                 if ok and self._begin_task():
                     self._gp_write_worker(target, cfg, reboot)
 
-            self.push_screen(ConfirmModal("Перенос ConfigV1", body, "Записать [Y]"), after_modal)
+            self.push_screen(
+                ConfirmModal(t("gp.ui.xfer_title"), body, t("gp.ui.xfer_btn")),
+                after_modal,
+            )
             return
 
         if self._begin_task():
@@ -1899,7 +1943,7 @@ class EightBitDontApp(App):
                 self._gp_cmd_worker(target, "reset")
 
         self.push_screen(
-            ConfirmModal("Сброс геймпада", "Сбросить ConfigV1 на геймпаде к дефолтам (0xA3)?"),
+            ConfirmModal(t("gp.ui.reset_title"), t("gp.ui.reset_body")),
             after_modal,
         )
 
@@ -1912,9 +1956,9 @@ class EightBitDontApp(App):
                 p = self._work_dir / p
             p.parent.mkdir(parents=True, exist_ok=True)
             cfg.save_json(p)
-            self.log_event(f"[OK] Конфиг экспортирован в {p}")
+            self.log_event(t("gp.ui.log_exported", path=p))
         except Exception as exc:
-            self.log_event(f"[FAIL] Экспорт JSON: {exc}")
+            self.log_event(t("gp.ui.log_export_fail", err=exc))
 
     @on(Button.Pressed, "#btn-gp-import")
     def _on_gp_import(self) -> None:
@@ -1923,10 +1967,10 @@ class EightBitDontApp(App):
             if not p.is_absolute():
                 p = self._work_dir / p
             cfg = ConfigV1.load_json(p)
-            self._apply_cfg_to_ui(cfg, f"Загружен из {p.name} (не записан на геймпад)", source_target="import")
-            self.log_event(f"[OK] Конфиг загружен из {p}")
+            self._apply_cfg_to_ui(cfg, t("gp.ui.status_imported", name=p.name), source_target="import")
+            self.log_event(t("gp.ui.log_imported", path=p))
         except Exception as exc:
-            self.log_event(f"[FAIL] Импорт JSON: {exc}")
+            self.log_event(t("gp.ui.log_import_fail", err=exc))
 
     def _poll_gp_post_reboot(self, target: str) -> tuple[int | None, ConfigV1 | None, str]:
         for attempt in range(self.REBOOT_POLL_ATTEMPTS):
@@ -2045,16 +2089,16 @@ class EightBitDontApp(App):
                     dev_id = getattr(tr, "device_id", "")
                     info = cli.get_info()
                     if info.is_dumper or info.is_adapter_v2:
-                        raise RuntimeError(f"Нужен геймпад MultiV2 (получено: {info.profile_name})")
+                        raise RuntimeError(t("gp.ui.err_need_multiv2", profile=info.profile_name))
                     cfg = cli.read_config()
                 finally:
                     tr.close()
-            st = f"MultiV2 v{info.version} | Active: {info.profile_name} | target={target}"
+            st = t("gp.ui.read_status", ver=info.version, profile=info.profile_name, target=target)
             self.call_from_thread(self._apply_cfg_to_ui, cfg, st, info.active_profile, target, dev_id)
             self.call_from_thread(self.log_event, f"[OK] {st}")
         except Exception as exc:
-            self.call_from_thread(self._set_static, "#gp-status", f"Ошибка: {exc}")
-            self.call_from_thread(self.log_event, f"[FAIL] Чтение ConfigV1: {exc}")
+            self.call_from_thread(self._set_static, "#gp-status", t("app.error", err=exc))
+            self.call_from_thread(self.log_event, t("gp.ui.log_read_fail", err=exc))
         finally:
             self.call_from_thread(self._end_task, False)
 
@@ -2069,7 +2113,7 @@ class EightBitDontApp(App):
                     dev_id = getattr(tr, "device_id", "")
                     info = cli.get_info()
                     if info.is_dumper or info.is_adapter_v2:
-                        raise RuntimeError(f"Запись ConfigV1 требует MultiV2 (получено: {info.profile_name})")
+                        raise RuntimeError(t("gp.ui.err_need_multiv2_write", profile=info.profile_name))
                     active_before = info.active_profile
                     if not reboot:
                         try:
@@ -2090,13 +2134,17 @@ class EightBitDontApp(App):
                 new_active = polled_prof
                 if polled_dev:
                     dev_id = polled_dev
-                ack_note = "" if reb_status == REBOOT_CONFIRMED else " (связь прервалась до ACK)"
+                ack_note = "" if reb_status == REBOOT_CONFIRMED else t("gp.ui.ack_lost")
                 if new_active is not None:
-                    msg = f"ConfigV1 записан + ребут 0xA4{ack_note} | Active: {PROFILE_NAMES.get(new_active, new_active)}"
+                    msg = t(
+                        "gp.ui.wrote_reboot_ok",
+                        ack_note=ack_note,
+                        profile=PROFILE_NAMES.get(new_active, new_active),
+                    )
                 else:
-                    msg = f"ConfigV1 записан + ребут 0xA4{ack_note} (активный профиль не подтверждён)"
+                    msg = t("gp.ui.wrote_reboot_unconf", ack_note=ack_note)
             else:
-                msg = "ConfigV1 записан в DataFlash"
+                msg = t("gp.ui.wrote_ok")
             self.call_from_thread(
                 self._apply_gp_post_write,
                 target,
@@ -2109,8 +2157,8 @@ class EightBitDontApp(App):
                 msg,
             )
         except Exception as exc:
-            self.call_from_thread(self._set_static, "#gp-status", f"Ошибка: {exc}")
-            self.call_from_thread(self.log_event, f"[FAIL] Запись ConfigV1: {exc}")
+            self.call_from_thread(self._set_static, "#gp-status", t("app.error", err=exc))
+            self.call_from_thread(self.log_event, t("gp.ui.log_write_fail", err=exc))
         finally:
             self.call_from_thread(self._end_task, reboot)
 
@@ -2123,33 +2171,37 @@ class EightBitDontApp(App):
                     dev_id = getattr(tr, "device_id", "")
                     info = cli.get_info()
                     if info.is_dumper or info.is_adapter_v2:
-                        raise RuntimeError(f"Команда '{action}' требует MultiV2 (получено: {info.profile_name})")
+                        raise RuntimeError(t("gp.ui.err_need_multiv2_cmd", action=action, profile=info.profile_name))
                     if action == "reset":
                         cli.reset_config()
                         cfg = cli.read_config()
                         self.call_from_thread(
                             self._apply_cfg_to_ui,
                             cfg,
-                            "ConfigV1 сброшен к дефолтам",
+                            t("gp.ui.reset_status"),
                             info.active_profile,
                             target,
                             dev_id,
                         )
-                        self.call_from_thread(self.log_event, "[OK] ConfigV1 сброшен (0xA3).")
+                        self.call_from_thread(self.log_event, t("gp.ui.reset_log"))
                         return
                     reb_status = cli.reboot()
                 finally:
                     tr.close()
 
             polled_prof, polled_cfg, polled_dev = self._poll_gp_post_reboot(target)
-            ack_note = "подтверждён" if reb_status == REBOOT_CONFIRMED else "отправлен (связь прервалась до ACK)"
+            ack_note = t("gp.ui.reb_confirmed") if reb_status == REBOOT_CONFIRMED else t("gp.ui.reb_no_ack")
             if polled_prof is not None:
-                msg = f"Софт-ребут (0xA4) {ack_note} | Active: {PROFILE_NAMES.get(polled_prof, polled_prof)}"
+                msg = t(
+                    "gp.ui.reb_status_prof",
+                    ack_note=ack_note,
+                    profile=PROFILE_NAMES.get(polled_prof, polled_prof),
+                )
             else:
-                msg = f"Софт-ребут (0xA4) {ack_note}"
+                msg = t("gp.ui.reb_status", ack_note=ack_note)
             self.call_from_thread(self._apply_gp_post_reboot, target, polled_prof, polled_cfg, polled_dev or dev_id, msg)
         except Exception as exc:
-            self.call_from_thread(self.log_event, f"[FAIL] Геймпад {action}: {exc}")
+            self.call_from_thread(self.log_event, t("gp.ui.log_cmd_fail", action=action, err=exc))
         finally:
             self.call_from_thread(self._end_task, action == "reboot")
 
@@ -2168,7 +2220,7 @@ class EightBitDontApp(App):
     @on(Button.Pressed, "#btn-svc-cancel")
     def _on_svc_cancel(self) -> None:
         self._svc_cancel.set()
-        self.log_event("[WARN] Запрошена отмена дампа 0xAE...")
+        self.log_event(t("svc.ui.cancel_log"))
 
     def _start_service_op(self, op: str) -> None:
         target = str(self.query_one("#svc-target-sel", Select).value)
@@ -2178,10 +2230,10 @@ class EightBitDontApp(App):
             self._svc_cancel.clear()
             if op == "dump_df":
                 self._set_svc_cancel_enabled(True)
-                self._set_progress("#svc-progress", "#svc-stage", 0x1000, 0, "Чтение DataFlash...")
+                self._set_progress("#svc-progress", "#svc-stage", 0x1000, 0, t("svc.ui.reading_df"))
             elif op == "dump_boot":
                 self._set_svc_cancel_enabled(True)
-                self._set_progress("#svc-progress", "#svc-stage", 0x6000, 0, "Чтение Bootloader...")
+                self._set_progress("#svc-progress", "#svc-stage", 0x6000, 0, t("svc.ui.reading_boot"))
             self._service_worker(target, op, out_dir)
 
     @on(Button.Pressed, "#btn-svc-ping")
@@ -2212,10 +2264,10 @@ class EightBitDontApp(App):
     def _on_svc_enter_boot(self) -> None:
         target = str(self.query_one("#svc-target-sel", Select).value)
         if target == "gp_24g":
-            self.log_event("[ERR] Вход в BOOT (0x50) запрещён по 2.4G-туннелю.")
+            self.log_event(t("svc.ui.boot_blocked_24g"))
             return
         self.push_screen(
-            ConfirmModal("Вход в BOOT (0x50)", f"Перевести устройство ({target}) в режим загрузчика BOOT?"),
+            ConfirmModal(t("svc.ui.boot_title"), t("svc.ui.boot_body", target=target)),
             lambda ok: self._start_service_op("enter_boot") if ok else None,
         )
 
@@ -2247,28 +2299,28 @@ class EightBitDontApp(App):
                         out_dir.mkdir(parents=True, exist_ok=True)
                         dst = timestamped_dump_path(out_dir, "dataflash_ad" if target == "adapter" else "dataflash_gp")
                         dst.write_bytes(data)
-                        msg = f"Дамп сохранён: {dst.name} ({len(data)} B, sha256={sha256_bytes(data)[:16]}...)"
+                        msg = t("svc.ui.dump_saved", name=dst.name, size=len(data), sha=sha256_bytes(data)[:16])
                     elif op == "dump_boot":
                         data = cli.dump_bootloader(on_progress=on_prog, cancel_event=self._svc_cancel)
                         out_dir.mkdir(parents=True, exist_ok=True)
                         dst = timestamped_dump_path(out_dir, "bootloader_ad" if target == "adapter" else "bootloader_gp")
                         dst.write_bytes(data)
-                        msg = f"Дамп сохранён: {dst.name} ({len(data)} B, sha256={sha256_bytes(data)[:16]}...)"
+                        msg = t("svc.ui.dump_saved", name=dst.name, size=len(data), sha=sha256_bytes(data)[:16])
                     elif op == "reboot":
                         info = cli.get_info()
                         if info.is_dumper:
-                            raise RuntimeError("Ребут 0xA4 не поддерживается на Service Dumper")
+                            raise RuntimeError(t("svc.ui.err_dumper_reboot"))
                         reb_status = cli.reboot()
                         msg = (
-                            "Soft reboot (0xA4) подтверждён."
+                            t("svc.ui.reboot_confirmed")
                             if reb_status == REBOOT_CONFIRMED
-                            else "Soft reboot (0xA4) отправлен, но связь прервалась до ACK."
+                            else t("svc.ui.reboot_no_ack")
                         )
                     elif op == "enter_boot":
                         cli.enter_bootloader()
-                        msg = "Команда входа в BOOT (0x50) отправлена."
+                        msg = t("svc.ui.boot_sent")
                     else:
-                        msg = f"Неизвестная операция: {op}"
+                        msg = t("svc.ui.unknown_op", op=op)
                 finally:
                     tr.close()
             if self.is_running:
@@ -2276,12 +2328,12 @@ class EightBitDontApp(App):
                 self.call_from_thread(self.log_event, f"[OK] {msg}")
         except InterruptedError:
             if self.is_running:
-                self.call_from_thread(self._set_static, "#svc-stage", "Дамп отменён")
-                self.call_from_thread(self.log_event, "[WARN] Дамп 0xAE отменён пользователем.")
+                self.call_from_thread(self._set_static, "#svc-stage", t("svc.ui.dump_cancelled"))
+                self.call_from_thread(self.log_event, t("svc.ui.dump_cancelled_log"))
         except Exception as exc:
             if self.is_running:
-                self.call_from_thread(self._set_static, "#svc-stage", f"Ошибка: {exc}")
-                self.call_from_thread(self.log_event, f"[FAIL] Service {op}: {exc}")
+                self.call_from_thread(self._set_static, "#svc-stage", t("app.error", err=exc))
+                self.call_from_thread(self.log_event, t("svc.ui.log_fail", op=op, err=exc))
         finally:
             if self.is_running:
                 try:
@@ -2320,7 +2372,7 @@ class EightBitDontApp(App):
             return
         self._build_ctrl.reset()
         self._set_build_buttons(True)
-        self.log_event(f"[BUILD] Запуск задачи: {key}")
+        self.log_event(t("build.ui.log_start", key=key))
         self._run_build_worker(key)
 
     @work(thread=True)
@@ -2334,13 +2386,13 @@ class EightBitDontApp(App):
             if self.is_running:
                 if ok:
                     self.call_from_thread(self._refresh_dat_table)
-                    self.call_from_thread(self.log_event, f"[OK] Задача {key} завершена, список .dat обновлён.")
+                    self.call_from_thread(self.log_event, t("build.ui.log_ok", key=key))
                 else:
-                    self.call_from_thread(self.log_event, f"[FAIL] Задача {key} завершилась с ошибкой или отменена.")
+                    self.call_from_thread(self.log_event, t("build.ui.log_fail", key=key))
         except Exception as exc:
             if self.is_running:
                 emit(f"[ERROR] {exc}")
-                self.call_from_thread(self.log_event, f"[FAIL] Build {key}: {exc}")
+                self.call_from_thread(self.log_event, t("build.ui.log_err", key=key, err=exc))
         finally:
             if self.is_running:
                 self.call_from_thread(self._set_build_buttons, False)
@@ -2350,7 +2402,13 @@ class EightBitDontApp(App):
 
 
 def main() -> None:
-    EightBitDontApp().run()
+    parser = argparse.ArgumentParser(description="8bitdont TUI — 8BitDo Ultimate 3C+ flasher & configurator")
+    parser.add_argument("--lang", choices=SUPPORTED_LANGS, help="UI language (default: en or EIGHTBITDONT_LANG)")
+    parser.add_argument("--work-dir", type=Path, help="Working directory for firmware/ and backups/")
+    args = parser.parse_args()
+    if args.lang:
+        set_lang(args.lang)
+    EightBitDontApp(work_dir=args.work_dir).run()
 
 
 if __name__ == "__main__":

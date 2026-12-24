@@ -131,7 +131,7 @@ def test_m7_installed_empty_cwd():
                 dm.build_commands_for_preset("gp_v2")
                 raise AssertionError("Expected RuntimeError when outside checkout")
             except RuntimeError as exc:
-                assert "исходного репозитория" in str(exc)
+                assert "source repository" in str(exc)
         finally:
             os.chdir(orig_cwd)
             dm.PACKAGE_DIR = orig_pkg
@@ -257,12 +257,96 @@ def test_l5_parse_elf_no_global_mutation():
     print("[PASS] L5 parse_elf explicit allowed_sections without global mutation")
 
 
+def test_i18n_catalogs_and_fallback():
+    import asyncio
+    import string
+    import core.i18n as i18n
+
+    en_cat = i18n.load_catalog("en")
+    ru_cat = i18n.load_catalog("ru")
+    assert set(en_cat.keys()) == set(ru_cat.keys()), (
+        f"Locale key mismatch: only_en={sorted(set(en_cat) - set(ru_cat))}, "
+        f"only_ru={sorted(set(ru_cat) - set(en_cat))}"
+    )
+
+    fmt = string.Formatter()
+    for key in sorted(en_cat):
+        en_fields = {f for _, f, _, _ in fmt.parse(en_cat[key]) if f is not None}
+        ru_fields = {f for _, f, _, _ in fmt.parse(ru_cat[key]) if f is not None}
+        assert en_fields == ru_fields, f"Placeholder mismatch for {key}: en={en_fields}, ru={ru_fields}"
+
+    pyproject_txt = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "core/locales/*.json" in pyproject_txt
+
+    orig_env = os.environ.get("EIGHTBITDONT_LANG")
+    try:
+        os.environ.pop("EIGHTBITDONT_LANG", None)
+        i18n.set_lang(None)
+        assert i18n.get_lang() == "en"
+        assert i18n.normalize_lang("ru_RU") == "ru"
+        assert i18n.normalize_lang("en-US") == "en"
+        assert i18n.normalize_lang("fr_FR") == "en"
+        assert i18n.t("flash.ui.chk_backup") == "Backup .dat"
+
+        os.environ["EIGHTBITDONT_LANG"] = "ru_RU"
+        assert i18n.get_lang() == "ru"
+        assert i18n.t("flash.ui.chk_backup") == "Копия .dat"
+
+        assert i18n.set_lang("en") == "en"
+        assert i18n.t("flash.ui.chk_backup") == "Backup .dat"
+        assert i18n.set_lang("ru") == "ru"
+        assert i18n.t("flash.ui.chk_backup") == "Копия .dat"
+        assert i18n.t("__missing.key__") == "__missing.key__"
+
+        require_textual = "--require-textual" in sys.argv or os.environ.get("EIGHTBITDONT_STRICT") == "1"
+        try:
+            import textual  # noqa: F401
+        except ImportError:
+            if require_textual:
+                raise RuntimeError("textual is not installed (--require-textual / EIGHTBITDONT_STRICT=1)")
+            print("[SKIP] i18n Textual Pilot check (textual not installed)")
+        else:
+            import tui
+            from textual.widgets import Static
+
+            for hid in tui.HINT_IDS:
+                assert f"hint.{hid}.title" in en_cat and f"hint.{hid}.body" in en_cat, f"Missing hint key for {hid}"
+
+            async def _check_ru_hint():
+                orig_list = tui.list_device_summaries
+                orig_scan = tui.scan_dat_files
+                tui.list_device_summaries = lambda probe=False: []
+                tui.scan_dat_files = lambda root=ROOT: []
+                try:
+                    app = tui.EightBitDontApp()
+                    async with app.run_test(size=(110, 42)) as pilot:
+                        await pilot.pause()
+                        await app.workers.wait_for_complete()
+                        app.query_one("#chk-autoboot").focus()
+                        await pilot.pause()
+                        hb = app.query_one("#hint-bar", Static)
+                        assert hb.has_class("visible") and "Авто-вход в BOOT" in str(hb.render())
+                finally:
+                    tui.list_device_summaries = orig_list
+                    tui.scan_dat_files = orig_scan
+
+            asyncio.run(_check_ru_hint())
+    finally:
+        i18n.set_lang(None)
+        if orig_env is None:
+            os.environ.pop("EIGHTBITDONT_LANG", None)
+        else:
+            os.environ["EIGHTBITDONT_LANG"] = orig_env
+    print("[PASS] i18n catalogs, placeholder parity, fallback, pyproject include & RU Pilot hint")
+
+
 def run_all():
     test_m6_atomic_publish_and_preserve()
     test_m7_installed_empty_cwd()
     test_m11_external_dat_and_strict()
     test_l4_xinput_stress_guards()
     test_l5_parse_elf_no_global_mutation()
+    test_i18n_catalogs_and_fallback()
     print("\nALL RELEASE CHECKS PASSED")
 
 
