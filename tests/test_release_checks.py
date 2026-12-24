@@ -306,6 +306,10 @@ def test_i18n_catalogs_and_fallback():
         assert i18n.set_lang("ru") == "ru"
         assert i18n.t("flash.ui.chk_backup") == "Копия .dat"
         assert i18n.t("__missing.key__") == "__missing.key__"
+        assert i18n.t("build.ui.log_start", key="ad_v2") == "[BUILD] Запуск задачи: ad_v2"
+        assert i18n.set_lang("en") == "en"
+        assert i18n.t("build.ui.log_err", key="ad_v2", err="boom") == "[FAIL] Build ad_v2: boom"
+        assert i18n.set_lang("ru") == "ru"
 
         require_textual = "--require-textual" in sys.argv or os.environ.get("EIGHTBITDONT_STRICT") == "1"
         try:

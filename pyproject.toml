@@ -1,6 +1,6 @@
 [project]
 name = "8bitdont"
-version = "1.0.0"
+version = "1.0.1"
 description = "Open-source firmware patcher, HID flasher, and configurator for the 8BitDo Ultimate 3C+ gamepad and 2.4G adapter"
 license = "GPL-3.0-or-later"
 authors = [

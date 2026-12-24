@@ -39,7 +39,7 @@ def load_catalog(lang: str) -> dict[str, str]:
     return cat
 
 
-def t(key: str, **kwargs) -> str:
+def t(key: str, /, **kwargs) -> str:
     lang = get_lang()
     text = load_catalog(lang).get(key)
     if text is None and lang != DEFAULT_LANG:
