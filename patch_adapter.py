@@ -1,11 +1,12 @@
 import argparse
 import hashlib
 import json
+import os
 import struct
 import sys
 from pathlib import Path
 
-from patch_xbox_ble import _write_chunks, calc_checksums
+from patch_xbox_ble import _write_chunks, calc_checksums, publish_verified_pair
 from r79_tool import decrypt_dat, encrypt_dat, fix_checksums, load_seed_table
 
 ROOT = Path(__file__).resolve().parent
@@ -101,9 +102,10 @@ def apply_adapter_v2(orig_bin: bytes, blob_path: Path = AD_V2_BLOB) -> bytes:
     return fix_checksums(bytes(buf))
 
 
-def find_adapter_dat(explicit: str | None) -> Path:
-    if explicit:
-        p = Path(explicit)
+def find_adapter_dat(explicit: str | None = None) -> Path:
+    val = explicit or os.environ.get("EIGHTBITDONT_AD_DAT")
+    if val:
+        p = Path(val)
         if not p.is_absolute():
             p = Path.cwd() / p
         if not p.is_file():
@@ -115,13 +117,11 @@ def find_adapter_dat(explicit: str | None) -> Path:
     raise FileNotFoundError(f"{DEFAULT_AD_DAT} not found in firmware/ or repo root")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ 2.4G Adapter Patcher")
-    parser.add_argument("-i", "--input", help="Path to stock adapter .dat")
-    parser.add_argument("-p", "--profile", choices=("dumper", "v2"), default="v2")
-    args = parser.parse_args()
-
-    dat_path = find_adapter_dat(args.input)
+def patch_adapter_file(
+    dat_path: Path,
+    profile: str = "v2",
+    output_dir: Path | None = None,
+) -> Path:
     raw_in = dat_path.read_bytes()
     if len(raw_in) < 28:
         raise ValueError("Truncated adapter .dat header")
@@ -138,7 +138,7 @@ def main() -> None:
     if cs1_s != cs1_c or cs2_s != cs2_c:
         raise ValueError("Corrupt input adapter checksums")
 
-    if args.profile == "v2":
+    if profile == "v2":
         patched = apply_adapter_v2(orig_bin)
         suffix = "_Switchable0B22"
     else:
@@ -156,24 +156,36 @@ def main() -> None:
         struct.pack_into("<I", out_hdr, 8, len(patched))
     out_hdr = bytes(out_hdr)
 
-    out_dat = dat_path.with_name(f"{dat_path.stem}{suffix}.dat")
-    out_bin = dat_path.with_name(f"{dat_path.stem}{suffix}.bin")
+    dest_dir = output_dir if output_dir is not None else dat_path.parent
+    out_dat = dest_dir / f"{dat_path.stem}{suffix}.dat"
+    out_bin = dest_dir / f"{dat_path.stem}{suffix}.bin"
     enc = encrypt_dat(out_hdr, patched, seed)
-    out_dat.write_bytes(enc)
-    out_bin.write_bytes(patched)
-    try:
-        rt_hdr, rt_bin = decrypt_dat(out_dat, seed)
+
+    def _verify_pair(tmp_dat: Path, tmp_bin: Path) -> None:
+        rt_hdr, rt_bin = decrypt_dat(tmp_dat, seed)
         if rt_hdr != out_hdr or rt_bin != patched:
             raise RuntimeError("Adapter round-trip mismatch")
         _, r1s, r1c, r2s, r2c = calc_checksums(rt_bin)
         if r1s != r1c or r2s != r2c:
             raise RuntimeError("Adapter post-write checksum mismatch")
-    except Exception:
-        out_dat.unlink(missing_ok=True)
-        out_bin.unlink(missing_ok=True)
-        raise
+        if tmp_bin.read_bytes() != patched:
+            raise RuntimeError("Adapter .bin verification mismatch")
+
+    publish_verified_pair(out_dat, enc, out_bin, patched, _verify_pair)
     sha = hashlib.sha256(enc).hexdigest()[:16]
     print(f"[OK] {out_dat.name} ({len(enc)} B, sha256:{sha}...) | CS1={pcs1_s:08X} CS2={pcs2_s:08X}")
+    return out_dat
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="8BitDo Ultimate 3C+ 2.4G Adapter Patcher")
+    parser.add_argument("-i", "--input", help="Path to stock adapter .dat")
+    parser.add_argument("-p", "--profile", choices=("dumper", "v2"), default="v2")
+    parser.add_argument("-o", "--output-dir", type=Path, help="Directory to write patched .dat/.bin outputs")
+    args = parser.parse_args()
+
+    dat_path = find_adapter_dat(args.input)
+    patch_adapter_file(dat_path, profile=args.profile, output_dir=args.output_dir)
 
 
 if __name__ == "__main__":

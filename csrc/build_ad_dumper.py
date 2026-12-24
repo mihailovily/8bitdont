@@ -4,7 +4,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import build as bmod
 from build import find_gcc, parse_elf
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,15 +19,6 @@ def va_to_file_off_ad(va: int) -> int:
     if 0x00006000 <= va < 0x00031200:
         return va - 0x00006000
     raise ValueError(f"Unmapped adapter VA: 0x{va:08X}")
-
-
-def parse_elf_ad(elf_bytes: bytes):
-    old = bmod.ALLOWED_SECTIONS
-    bmod.ALLOWED_SECTIONS = set(AD_SECTIONS)
-    try:
-        return parse_elf(elf_bytes)
-    finally:
-        bmod.ALLOWED_SECTIONS = old
 
 
 def main():
@@ -57,7 +47,7 @@ def main():
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
             raise RuntimeError(f"ad_dumper build failed:\n{res.stderr or res.stdout}")
-        sections, symbols = parse_elf_ad(elf_path.read_bytes())
+        sections, symbols = parse_elf(elf_path.read_bytes(), allowed_sections=set(AD_SECTIONS))
 
     if symbols.get("hook_usb_entry") != 0x2000348A:
         raise RuntimeError(f"Bad hook_usb_entry: {symbols.get('hook_usb_entry')}")

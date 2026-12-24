@@ -67,7 +67,8 @@ def va_to_file_off(va: int) -> int:
     raise ValueError(f"Unmapped VA: 0x{va:08X}")
 
 
-def parse_elf(elf_bytes: bytes):
+def parse_elf(elf_bytes: bytes, allowed_sections: set[str] | frozenset[str] | None = None):
+    allowed = ALLOWED_SECTIONS if allowed_sections is None else allowed_sections
     if elf_bytes[:4] != b"\x7fELF" or elf_bytes[4] != 1 or elf_bytes[5] != 1:
         raise RuntimeError("Invalid 32-bit little-endian ELF output")
     e_machine = struct.unpack_from("<H", elf_bytes, 18)[0]
@@ -99,7 +100,7 @@ def parse_elf(elf_bytes: bytes):
                 if sn and shndx != 0:
                     symbols[get_str(strtab, sn)] = sv
         if (sh_flags & 0x2) and sh_size > 0:
-            if name not in ALLOWED_SECTIONS:
+            if name not in allowed:
                 raise RuntimeError(f"Unexpected allocated section {name!r} ({sh_size}B @ 0x{sh_addr:08X})")
             if sh_type == 8:
                 raise RuntimeError(f"Unexpected NOBITS section {name!r}")

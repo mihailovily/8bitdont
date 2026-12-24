@@ -66,7 +66,7 @@ typedef struct {
     AdConfigV1 cfg;
     uint8_t    active_mode;
     uint8_t    active_slot;
-    uint8_t    hotkey_ticks;
+    uint8_t    persist_io_err;
     uint8_t    active_flags;
     uint32_t   persist_seq;
 } AdState;
@@ -86,7 +86,7 @@ typedef struct {
     volatile uint8_t cfg_epoch;
     volatile uint8_t configured;
     uint8_t          seen_epoch;
-    uint8_t          state;
+    volatile uint8_t state;
     uint8_t          seq;
     volatile uint8_t rf_seq;
     uint8_t          sent_seq;
@@ -122,12 +122,12 @@ _Static_assert(sizeof(GipState) <= 128u, "GipState size");
 
 __attribute__((section(".ram_state"), used))
 AdState g_ad = {
-    .cfg          = { AD_CFG_MAGIC, AD_CFG_VER, sizeof(AdConfigV1), AD_MODE_XINPUT, 0u, 0u },
-    .active_mode  = AD_MODE_XINPUT,
-    .active_slot  = 1u,
-    .hotkey_ticks = 0u,
-    .active_flags = 0u,
-    .persist_seq  = 0u,
+    .cfg            = { AD_CFG_MAGIC, AD_CFG_VER, sizeof(AdConfigV1), AD_MODE_XINPUT, 0u, 0u },
+    .active_mode    = AD_MODE_XINPUT,
+    .active_slot    = 1u,
+    .persist_io_err = 0u,
+    .active_flags   = 0u,
+    .persist_seq    = 0u,
 };
 
 /* Mode 1: USB HID Xbox Elite Series 2 (045E:0B22) */
@@ -312,7 +312,65 @@ static int ad_persist_validate(const AdPersistV2 *p) {
 }
 
 __attribute__((section(".tail_text"), noinline))
+static uint8_t ad_persist_read_state(AdConfigV1 *out_cfg, uint32_t *out_seq, uint8_t *out_slot) {
+    AdPersistV2 sa __attribute__((aligned(4)));
+    AdPersistV2 sb __attribute__((aligned(4)));
+    uint8_t ra = stock_df_read(AD_PERSIST_SLOT_A, &sa, sizeof(AdPersistV2), 0u);
+    uint8_t rb = stock_df_read(AD_PERSIST_SLOT_B, &sb, sizeof(AdPersistV2), 0u);
+    int va = (ra == 0u) && ad_persist_validate(&sa);
+    int vb = (rb == 0u) && ad_persist_validate(&sb);
+
+    if (va && (!vb || (int32_t)(sa.seq - sb.seq) >= 0)) {
+        ad_copy((volatile uint8_t *)out_cfg, (const uint8_t *)&sa.cfg, sizeof(AdConfigV1));
+        *out_seq  = sa.seq;
+        *out_slot = 0u;
+        return (ra != 0u || rb != 0u) ? 1u : 0u;
+    }
+    if (vb) {
+        ad_copy((volatile uint8_t *)out_cfg, (const uint8_t *)&sb.cfg, sizeof(AdConfigV1));
+        *out_seq  = sb.seq;
+        *out_slot = 1u;
+        return (ra != 0u || rb != 0u) ? 1u : 0u;
+    }
+
+    *out_seq  = 0u;
+    *out_slot = 1u;
+    if (ra != 0u || rb != 0u) {
+        ad_cfg_defaults(out_cfg);
+        return 1u;
+    }
+
+    AdConfigV1 legacy __attribute__((aligned(4)));
+    if (stock_df_read(AD_DF_LEGACY_OFF, &legacy, sizeof(AdConfigV1), 0u) != 0u) {
+        ad_cfg_defaults(out_cfg);
+        return 1u;
+    }
+    if (ad_cfg_validate(&legacy)) {
+        ad_copy((volatile uint8_t *)out_cfg, (const uint8_t *)&legacy, sizeof(AdConfigV1));
+    } else {
+        ad_cfg_defaults(out_cfg);
+    }
+    return 0u;
+}
+
+__attribute__((section(".tail_text"), noinline))
+static uint8_t ad_persist_sync_from_disk(void) {
+    if (!g_ad.persist_io_err) return 0u;
+    AdConfigV1 cfg __attribute__((aligned(4)));
+    uint32_t seq;
+    uint8_t slot;
+    if (ad_persist_read_state(&cfg, &seq, &slot) != 0u) return 1u;
+    ad_copy((volatile uint8_t *)&g_ad.cfg, (const uint8_t *)&cfg, sizeof(AdConfigV1));
+    g_ad.persist_seq    = seq;
+    g_ad.active_slot    = slot;
+    g_ad.persist_io_err = 0u;
+    return 0u;
+}
+
+__attribute__((section(".tail_text"), noinline))
 static uint8_t ad_cfg_save(AdConfigV1 *c) {
+    if (ad_persist_sync_from_disk() != 0u) return 1u;
+
     uint8_t next_slot = (g_ad.active_slot == 0u) ? 1u : 0u;
     uint32_t off = next_slot ? AD_PERSIST_SLOT_B : AD_PERSIST_SLOT_A;
     uint32_t next_seq = g_ad.persist_seq + 1u;
@@ -339,32 +397,11 @@ static uint8_t ad_cfg_save(AdConfigV1 *c) {
 
 __attribute__((section(".tail_text"), noinline))
 static void ad_persist_load(void) {
-    AdPersistV2 sa __attribute__((aligned(4)));
-    AdPersistV2 sb __attribute__((aligned(4)));
-    int va = (stock_df_read(AD_PERSIST_SLOT_A, &sa, sizeof(AdPersistV2), 0u) == 0u) && ad_persist_validate(&sa);
-    int vb = (stock_df_read(AD_PERSIST_SLOT_B, &sb, sizeof(AdPersistV2), 0u) == 0u) && ad_persist_validate(&sb);
-
-    if (va && (!vb || (int32_t)(sa.seq - sb.seq) >= 0)) {
-        ad_copy((volatile uint8_t *)&g_ad.cfg, (const uint8_t *)&sa.cfg, sizeof(AdConfigV1));
-        g_ad.persist_seq = sa.seq;
-        g_ad.active_slot = 0u;
-        return;
-    }
-    if (vb) {
-        ad_copy((volatile uint8_t *)&g_ad.cfg, (const uint8_t *)&sb.cfg, sizeof(AdConfigV1));
-        g_ad.persist_seq = sb.seq;
-        g_ad.active_slot = 1u;
-        return;
-    }
-
-    AdConfigV1 legacy __attribute__((aligned(4)));
-    if (stock_df_read(AD_DF_LEGACY_OFF, &legacy, sizeof(AdConfigV1), 0u) == 0u && ad_cfg_validate(&legacy)) {
-        ad_copy((volatile uint8_t *)&g_ad.cfg, (const uint8_t *)&legacy, sizeof(AdConfigV1));
-    } else {
-        ad_cfg_defaults(&g_ad.cfg);
-    }
-    g_ad.persist_seq = 0u;
-    g_ad.active_slot = 1u;
+    uint32_t seq;
+    uint8_t slot;
+    g_ad.persist_io_err = ad_persist_read_state(&g_ad.cfg, &seq, &slot);
+    g_ad.persist_seq    = seq;
+    g_ad.active_slot    = slot;
 }
 
 __attribute__((section(".tail_text"), used))
@@ -377,7 +414,6 @@ void ad_boot_init(void) {
     ad_persist_load();
     g_ad.active_mode  = g_ad.cfg.usb_mode;
     g_ad.active_flags = g_ad.cfg.flags;
-    g_ad.hotkey_ticks = 0u;
     stock_usb_init();
 }
 
@@ -509,6 +545,27 @@ static void gip_push_ack(uint8_t cmd, uint8_t flags, uint8_t seq, uint8_t plen) 
     GIP->ack_head = next;
 }
 
+__attribute__((section(".tail_text"), noinline))
+static void gip_sync_epoch(uint32_t now) {
+    if (GIP->seen_epoch == GIP->cfg_epoch) return;
+    if (GIP->state == GIP_ST_ACTIVE && stock_rf_connected()) {
+        stock_rf_enqueue(gip_stop_rumble_pkt, 9u, 1u, 2u);
+    }
+    uint8_t ep  = GIP->cfg_epoch;
+    uint8_t cfg = GIP->configured;
+    GIP->ack_head    = 0u;
+    GIP->ack_tail    = 0u;
+    GIP->seq         = 0u;
+    GIP->sent_seq    = GIP->rf_seq;
+    GIP->guide_sent  = GIP->prev_guide;
+    GIP->desc_active = 0u;
+    GIP->active_tail = 0u;
+    GIP->state       = cfg ? GIP_ST_WAIT_HOST : GIP_ST_OFF;
+    GIP->last_ann_ms = now - 470u;
+    GIP->last_in_ms  = now;
+    GIP->seen_epoch  = ep;
+}
+
 __attribute__((section(".tail_text"), used))
 void ad_ep2_out(const uint8_t *buf, uint32_t len, uint32_t ep_flag) {
     if (ep_flag != 1u || len == 0u) return;
@@ -531,6 +588,10 @@ void ad_ep2_out(const uint8_t *buf, uint32_t len, uint32_t ep_flag) {
     }
 
     /* Mode 2: Native USB Xbox GIP OUT */
+    if (GIP->seen_epoch != GIP->cfg_epoch) {
+        gip_sync_epoch(stock_uptime_ms());
+    }
+    if (!GIP->configured || *RAM_USB_MODE != 3u) return;
     if (len < 4u) return;
     uint8_t cmd   = buf[0];
     uint8_t flags = buf[1];
@@ -559,7 +620,7 @@ void ad_ep2_out(const uint8_t *buf, uint32_t len, uint32_t ep_flag) {
             GIP->active_tail = 0u;
             stock_rf_enqueue(gip_stop_rumble_pkt, 9u, 1u, 2u);
         }
-    } else if (cmd == 0x09u && len >= 11u && plen >= 7u && buf[4] == 0x00u) {
+    } else if (cmd == 0x09u && GIP->state == GIP_ST_ACTIVE && len >= 11u && plen >= 7u && buf[4] == 0x00u) {
         uint32_t avail = 4u + (uint32_t)plen;
         if (avail > len) avail = len;
         uint8_t rf[9];
@@ -657,24 +718,30 @@ static void ad_hotkey_tick(uint32_t now) {
     else if (hb == 0x1C01u) tgt = AD_MODE_HID0B22;
     else if (hb == 0x0C11u) tgt = AD_MODE_GIP;
 
-    if (tgt <= AD_MODE_GIP && tgt != g_ad.cfg.usb_mode) {
+    if (tgt <= AD_MODE_GIP && tgt != g_ad.active_mode) {
         if (GIP->hotkey_state == 0u || GIP->hotkey_target != tgt) {
             GIP->hotkey_state  = 1u;
             GIP->hotkey_target = tgt;
             GIP->hotkey_ms     = now;
         } else if ((uint32_t)(now - GIP->hotkey_ms) >= 800u) {
-            AdConfigV1 tmp __attribute__((aligned(4)));
-            ad_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_ad.cfg, sizeof(AdConfigV1));
-            tmp.usb_mode = tgt;
             GIP->hotkey_ms = now;
-            if (ad_cfg_save(&tmp) == 0u) {
-                ad_copy((volatile uint8_t *)&g_ad.cfg, (const uint8_t *)&tmp, sizeof(AdConfigV1));
-                static const uint8_t pulse[9] = { 0x03u, 0x03u, 0u, 0u, 60u, 60u, 8u, 0u, 0u };
-                stock_rf_enqueue(pulse, 9u, 1u, 2u);
-                GIP->hotkey_state = 2u;
-            } else {
+            if (ad_persist_sync_from_disk() != 0u) {
                 GIP->hotkey_state = 3u;
+                return;
             }
+            if (tgt != g_ad.cfg.usb_mode) {
+                AdConfigV1 tmp __attribute__((aligned(4)));
+                ad_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_ad.cfg, sizeof(AdConfigV1));
+                tmp.usb_mode = tgt;
+                if (ad_cfg_save(&tmp) != 0u) {
+                    GIP->hotkey_state = 3u;
+                    return;
+                }
+                ad_copy((volatile uint8_t *)&g_ad.cfg, (const uint8_t *)&tmp, sizeof(AdConfigV1));
+            }
+            static const uint8_t pulse[9] = { 0x03u, 0x03u, 0u, 0u, 60u, 60u, 8u, 0u, 0u };
+            stock_rf_enqueue(pulse, 9u, 1u, 2u);
+            GIP->hotkey_state = 2u;
         }
         return;
     }
@@ -761,24 +828,7 @@ void ad_gip_tick(void) {
         return;
     }
 
-    if (GIP->seen_epoch != GIP->cfg_epoch) {
-        if (GIP->state == GIP_ST_ACTIVE && stock_rf_connected()) {
-            stock_rf_enqueue(gip_stop_rumble_pkt, 9u, 1u, 2u);
-        }
-        uint8_t ep  = GIP->cfg_epoch;
-        uint8_t cfg = GIP->configured;
-        GIP->ack_head    = 0u;
-        GIP->ack_tail    = 0u;
-        GIP->seq         = 0u;
-        GIP->sent_seq    = GIP->rf_seq;
-        GIP->guide_sent  = GIP->prev_guide;
-        GIP->desc_active = 0u;
-        GIP->active_tail = 0u;
-        GIP->state       = cfg ? GIP_ST_WAIT_HOST : GIP_ST_OFF;
-        GIP->last_ann_ms = now - 470u;
-        GIP->last_in_ms  = now;
-        GIP->seen_epoch  = ep;
-    }
+    gip_sync_epoch(now);
 
     if (GIP->state == GIP_ST_OFF) return;
 

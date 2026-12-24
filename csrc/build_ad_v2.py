@@ -4,7 +4,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import build as bmod
 from build import find_gcc, parse_elf
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,15 +37,6 @@ def va_to_file_off_ad_v2(va: int) -> int:
     raise ValueError(f"Unmapped adapter v2 VA: 0x{va:08X}")
 
 
-def parse_elf_ad_v2(elf_bytes: bytes):
-    old = bmod.ALLOWED_SECTIONS
-    bmod.ALLOWED_SECTIONS = set(AD_V2_SECTIONS)
-    try:
-        return parse_elf(elf_bytes)
-    finally:
-        bmod.ALLOWED_SECTIONS = old
-
-
 def main():
     parser = argparse.ArgumentParser(description="Compile Adapter v2.1 (48-sector XInput / USB HID 0B22 / Native Xbox Elite 2 GIP 0B00 + 0xAE)")
     parser.add_argument("--gcc", help="Path to riscv-none-elf-gcc")
@@ -74,7 +64,7 @@ def main():
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
             raise RuntimeError(f"ad_v2 build failed:\n{res.stderr or res.stdout}")
-        sections, symbols = parse_elf_ad_v2(elf_path.read_bytes())
+        sections, symbols = parse_elf(elf_path.read_bytes(), allowed_sections=set(AD_V2_SECTIONS))
 
     expected_syms = {
         "hook_boot_entry":   0x2000265C,

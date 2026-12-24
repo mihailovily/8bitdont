@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Callable
 
 from core.flasher import (
+    REBOOT_CONFIRMED,
+    REBOOT_DISCONNECTED,
     HidTransport,
     crc16_modbus,
     enumerate_devices,
@@ -369,7 +371,7 @@ class VendorHidClient:
         if status != 0:
             raise OSError(f"Device config reset failed (status={status})")
 
-    def reboot(self) -> None:
+    def reboot(self) -> str:
         wait_ms = 800 if self.route == ROUTE_24G_TUNNEL else 300
         self.tr.write(self._build_req(CMD_REBOOT))
         deadline = time.monotonic() + (wait_ms / 1000.0)
@@ -380,13 +382,13 @@ class VendorHidClient:
             try:
                 raw = self.tr.read(left_ms)
             except OSError:
-                return
+                return REBOOT_DISCONNECTED
             if not raw:
                 break
             if len(raw) >= 4 and raw[0] == self.tr.in_rid and (raw[1] & 0x7F) == 0x00 and raw[2] == CMD_REBOOT:
                 if raw[3] != 0:
                     raise OSError(f"Device rejected reboot (status={raw[3]})")
-                return
+                return REBOOT_CONFIRMED
         raise TimeoutError("Reboot command (0xA4) was not acknowledged")
 
     def enter_bootloader(self) -> None:
@@ -526,6 +528,11 @@ def main():
             tr = open_runtime_gamepad(args.device, trace=trace_fn)
             route = ROUTE_LOCAL
         cli = VendorHidClient(tr, route=route)
+
+        def _reboot_msg(status: str, label: str) -> str:
+            if status == REBOOT_CONFIRMED:
+                return f"{label} acknowledged."
+            return f"{label} sent, but USB disconnected before ACK (unconfirmed; verify device restart)."
         if args.cmd == "info":
             info = cli.get_info()
             if info.is_dumper:
@@ -568,8 +575,7 @@ def main():
             cli.set_adapter_mode(mode_val, flags_val)
             print(f"Adapter mode saved: {args.mode} (flags=0x{flags_val:02X}).")
             if args.reboot:
-                cli.reboot()
-                print("Adapter reboot acknowledged.")
+                print(_reboot_msg(cli.reboot(), "Adapter reboot"))
         elif args.cmd == "ad-rate":
             info = cli.get_info()
             if not info.is_adapter_v2:
@@ -580,8 +586,7 @@ def main():
             cli.set_adapter_mode(cur_mode, new_flags)
             print(f"Adapter GIP rate saved: {args.hz}Hz (flags=0x{new_flags:02X}).")
             if args.reboot:
-                cli.reboot()
-                print("Adapter reboot acknowledged.")
+                print(_reboot_msg(cli.reboot(), "Adapter reboot"))
         elif args.cmd == "export":
             info = cli.get_info()
             if info.is_dumper or info.is_adapter_v2:
@@ -598,8 +603,7 @@ def main():
             cli.write_config(cfg)
             print("ConfigV1 written to DataFlash.")
             if args.reboot:
-                cli.reboot()
-                print("Reboot command acknowledged.")
+                print(_reboot_msg(cli.reboot(), "Reboot command"))
         elif args.cmd == "reset":
             info = cli.get_info()
             if info.is_dumper:
@@ -613,8 +617,7 @@ def main():
             info = cli.get_info()
             if info.is_dumper:
                 raise RuntimeError("Command 'reboot' (0xA4) is not supported on Service Dumper firmware")
-            cli.reboot()
-            print("Reboot command acknowledged.")
+            print(_reboot_msg(cli.reboot(), "Reboot command"))
         elif args.cmd == "dump-df":
             if not (1 <= args.size <= 0x8000):
                 raise ValueError(f"--size must be in 1..0x8000, got {args.size}")

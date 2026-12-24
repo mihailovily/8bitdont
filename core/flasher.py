@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import shutil
 import struct
 import sys
@@ -29,8 +30,13 @@ STATUS_BUSY = 0x0010
 
 SECTOR_SIZE = 0x1000
 MAX_CHUNK = 0x2E
+MIN_BOOT_OUT_LEN = 18 + MAX_CHUNK
+MIN_BOOT_IN_LEN = 20
 APP_FLASH_START = 0x6000
 APP_FLASH_END = 0x70000
+
+REBOOT_CONFIRMED = "confirmed"
+REBOOT_DISCONNECTED = "disconnected_unconfirmed"
 
 
 def crc16_modbus(data: bytes) -> int:
@@ -45,7 +51,7 @@ def crc16_modbus(data: bytes) -> int:
     return crc & 0xFFFF
 
 
-@dataclass
+@dataclass(frozen=True)
 class DatSection:
     version: int
     base_addr: int
@@ -61,8 +67,36 @@ class DatSection:
         return 0 if self.base_addr in (0x5000, 0x6000) else 0x80000000
 
 
-def parse_dat(path: Path) -> list[DatSection]:
-    raw = path.read_bytes()
+@dataclass(frozen=True)
+class FlashPlan:
+    source_path: Path | None
+    raw_bytes: bytes
+    sha256: str
+    sections: tuple[DatSection, ...]
+    section_checks: tuple[dict, ...]
+    target_pid: int | None
+    expected_boot_pids: tuple[int, ...]
+    total_bytes: int
+    sectors: int
+
+    def write_backup(self, backup_dir: Path, filename: str | None = None) -> Path:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        base = Path(filename) if filename else (self.source_path or Path("firmware.dat"))
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        dst = backup_dir / f"{base.stem}_{ts}{base.suffix or '.dat'}"
+        dst.write_bytes(self.raw_bytes)
+        return dst
+
+
+@dataclass(frozen=True)
+class BootBinding:
+    boot_pids: tuple[int, ...]
+    expected_serial: str | None
+    pre_existing_boot_paths: frozenset[str] = frozenset()
+    allow_empty_serial: bool = True
+
+
+def parse_dat_bytes(raw: bytes, source_name: str = "<bytes>") -> list[DatSection]:
     sections: list[DatSection] = []
     off = 0
     while off + 28 <= len(raw):
@@ -80,11 +114,45 @@ def parse_dat(path: Path) -> list[DatSection]:
         if off < len(raw):
             raise ValueError(f"Trailing truncated header at 0x{off:x}: {len(raw) - off}B")
     if not sections:
-        raise ValueError(f"No valid firmware sections in {path}")
+        raise ValueError(f"No valid firmware sections in {source_name}")
     return sections
 
 
-def verify_dat_section(sec: DatSection, seed: list[int] | None = None) -> dict:
+def parse_dat(path: Path) -> list[DatSection]:
+    return parse_dat_bytes(path.read_bytes(), str(path))
+
+
+def validate_dat_sections(
+    sections: list[DatSection] | tuple[DatSection, ...],
+    flash_start: int = APP_FLASH_START,
+    flash_end: int = APP_FLASH_END,
+) -> None:
+    if not sections:
+        raise ValueError("Firmware plan contains no sections")
+    erase_ranges: list[tuple[int, int]] = []
+    for sec in sections:
+        if sec.payload_len <= 0 or sec.payload_len != len(sec.payload):
+            raise ValueError(f"Invalid payload length at 0x{sec.base_addr:08x}: {sec.payload_len}")
+        if sec.base_addr < flash_start or sec.base_addr % SECTOR_SIZE:
+            raise ValueError(f"Unsafe/unaligned flash address: 0x{sec.base_addr:08x}")
+        end = sec.base_addr + sec.payload_len
+        erase_end = sec.base_addr + ((sec.payload_len + SECTOR_SIZE - 1) // SECTOR_SIZE) * SECTOR_SIZE
+        if end > flash_end or erase_end > flash_end:
+            raise ValueError(
+                f"Flash section exceeds allowed range 0x{flash_start:08x}..0x{flash_end:08x}"
+            )
+        erase_ranges.append((sec.base_addr, erase_end))
+    erase_ranges.sort()
+    for (_, prev_end), (next_start, _) in zip(erase_ranges, erase_ranges[1:]):
+        if next_start < prev_end:
+            raise ValueError("Firmware sections have overlapping erase sectors")
+
+
+def verify_dat_section(
+    sec: DatSection,
+    seed: list[int] | None = None,
+    check_app_header: bool = True,
+) -> dict:
     if sec.rev != 79:
         raise ValueError(f"Unsupported firmware cipher rev: r{sec.rev} (expected r79)")
     from r79_tool import decrypt_payload, load_seed_table
@@ -105,7 +173,95 @@ def verify_dat_section(sec: DatSection, seed: list[int] | None = None) -> dict:
             f"Corrupt firmware checksums: CS1 0x{cs1_stored:08X}!=0x{cs1_calc:08X}, "
             f"CS2 0x{cs2_stored:08X}!=0x{cs2_calc:08X}"
         )
-    return {"img_end": img_end, "cs1": cs1_stored, "cs2": cs2_stored, "size": len(dec)}
+
+    app_vid: int | None = None
+    app_pid: int | None = None
+    if check_app_header and sec.base_addr == APP_FLASH_START:
+        app_pid, app_vid = struct.unpack_from("<HH", dec, 4)
+        app_pid2 = struct.unpack_from("<I", dec, 8)[0]
+        if app_vid != BOOT_VID:
+            raise ValueError(
+                f"Decrypted app VID mismatch at 0x6006: 0x{app_vid:04X} != 0x{BOOT_VID:04X}"
+            )
+        if app_pid != sec.pid or app_pid2 != sec.pid:
+            raise ValueError(
+                f"Decrypted app PID mismatch at 0x6004/0x6008: "
+                f"0x{app_pid:04X}/0x{app_pid2:04X} != container PID 0x{sec.pid:04X}"
+            )
+
+    return {
+        "img_end": img_end,
+        "cs1": cs1_stored,
+        "cs2": cs2_stored,
+        "size": len(dec),
+        "app_vid": app_vid,
+        "app_pid": app_pid,
+    }
+
+
+def build_flash_plan(
+    source: Path | bytes,
+    *,
+    seed: list[int] | None = None,
+    allow_any_pid: bool = False,
+    source_path: Path | None = None,
+    expected_sha256: str | None = None,
+    flash_start: int = APP_FLASH_START,
+    flash_end: int = APP_FLASH_END,
+) -> FlashPlan:
+    if isinstance(source, Path):
+        path = source
+        raw = source.read_bytes()
+        name = str(source)
+    else:
+        path = source_path
+        raw = bytes(source)
+        name = str(source_path) if source_path else "<bytes>"
+
+    digest = hashlib.sha256(raw).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise ValueError(
+            f"Firmware image changed on disk since confirmation "
+            f"(expected sha256 {expected_sha256[:16]}, got {digest[:16]})"
+        )
+
+    sections = parse_dat_bytes(raw, name)
+    validate_dat_sections(sections, flash_start=flash_start, flash_end=flash_end)
+
+    sec_pids = {s.pid for s in sections}
+    if not allow_any_pid:
+        unknown = sorted(p for p in sec_pids if p not in DAT_TO_BOOT_PID)
+        if unknown:
+            pids = ", ".join(f"0x{p:04X}" for p in unknown)
+            raise ValueError(f"Unsupported .dat PID ({pids})")
+        if len(sec_pids) > 1:
+            raise ValueError("Mixed-PID .dat file is not allowed")
+        non_app = [s.base_addr for s in sections if s.base_addr != APP_FLASH_START]
+        if non_app:
+            addrs = ", ".join(f"0x{a:08X}" for a in non_app)
+            raise ValueError(f"Unsupported non-application section base ({addrs}); expected 0x{APP_FLASH_START:04X}")
+
+    checks = []
+    for s in sections:
+        check_hdr = (not allow_any_pid) or (s.pid in DAT_TO_BOOT_PID)
+        checks.append(verify_dat_section(s, seed=seed, check_app_header=check_hdr))
+
+    target_pid = next(iter(sec_pids)) if len(sec_pids) == 1 and next(iter(sec_pids)) in DAT_TO_BOOT_PID else None
+    expected_boot_pids = tuple(sorted({DAT_TO_BOOT_PID[p] for p in sec_pids if p in DAT_TO_BOOT_PID})) or BOOT_PIDS
+    total_bytes = sum(s.payload_len for s in sections)
+    total_sectors = sum((s.payload_len + SECTOR_SIZE - 1) // SECTOR_SIZE for s in sections)
+
+    return FlashPlan(
+        source_path=path,
+        raw_bytes=raw,
+        sha256=digest,
+        sections=tuple(sections),
+        section_checks=tuple(checks),
+        target_pid=target_pid,
+        expected_boot_pids=expected_boot_pids,
+        total_bytes=total_bytes,
+        sectors=total_sectors,
+    )
 
 
 def parse_hid_report_caps(desc: bytes) -> tuple[int, int, int, int]:
@@ -308,23 +464,12 @@ def select_device(devs: list[dict], selector: str | None = None, role_label: str
     q = (selector or "").strip()
     if q:
         ql = q.lower()
-        exact = [
-            d for d in devs
-            if device_id(d) == q or (
-                isinstance(d.get("path"), (bytes, bytearray))
-                and d["path"].decode("utf-8", errors="replace") == q
-            )
-        ]
+        exact = [d for d in devs if device_id(d) == q or _device_path(d) == q]
         if len(exact) == 1:
             return exact[0]
         matches = exact or [
             d for d in devs
-            if ql in device_id(d).lower()
-            or ql in (
-                d["path"].decode("utf-8", errors="replace")
-                if isinstance(d.get("path"), (bytes, bytearray))
-                else str(d.get("path", ""))
-            ).lower()
+            if ql in device_id(d).lower() or ql in _device_path(d).lower()
         ]
         if not matches:
             avail = "\n  ".join(format_device(d) for d in devs)
@@ -337,6 +482,59 @@ def select_device(devs: list[dict], selector: str | None = None, role_label: str
         avail = "\n  ".join(format_device(d) for d in devs)
         raise RuntimeError(f"Multiple {role_label}s found; specify --device <id>:\n  {avail}")
     return devs[0]
+
+
+def match_bound_bootloader(
+    all_devs: list[dict],
+    binding: BootBinding,
+    boot_label: str = "bootloader",
+) -> dict | None:
+    boot_devs = [
+        d for d in all_devs
+        if d["role"] == "boot" and d["product_id"] in binding.boot_pids
+    ]
+    if not boot_devs:
+        return None
+
+    if binding.expected_serial:
+        exact = [
+            d for d in boot_devs
+            if (d.get("serial_number") or "").strip() == binding.expected_serial
+        ]
+        if len(exact) == 1:
+            return exact[0]
+        if len(exact) > 1:
+            avail = "\n  ".join(format_device(d) for d in exact)
+            raise RuntimeError(
+                f"Multiple {boot_label} devices share serial {binding.expected_serial!r}:\n  {avail}"
+            )
+        if not binding.allow_empty_serial:
+            return None
+        new_empty = [
+            d for d in boot_devs
+            if not (d.get("serial_number") or "").strip()
+            and _device_path(d) not in binding.pre_existing_boot_paths
+        ]
+        if len(new_empty) == 1:
+            return new_empty[0]
+        if len(new_empty) > 1:
+            avail = "\n  ".join(format_device(d) for d in new_empty)
+            raise RuntimeError(
+                f"Multiple new {boot_label} devices with empty serial found; "
+                f"specify --device <id>:\n  {avail}"
+            )
+        return None
+
+    new_boots = [
+        d for d in boot_devs
+        if _device_path(d) not in binding.pre_existing_boot_paths
+    ]
+    if len(new_boots) == 1:
+        return new_boots[0]
+    if len(new_boots) > 1:
+        avail = "\n  ".join(format_device(d) for d in new_boots)
+        raise RuntimeError(f"Multiple new {boot_label} devices found; specify --device <id>:\n  {avail}")
+    return None
 
 
 def open_transport(
@@ -413,6 +611,7 @@ def backup_firmware_file(src: Path, backup_dir: Path) -> Path:
     shutil.copy2(src, dst)
     return dst
 
+
 def build_enter_boot_packet(out_rid: int = 0x81, report_len: int = 64) -> bytes:
     pkt = bytes([out_rid & 0xFF, 0x00, CMD_ENTER_BOOT])
     return pkt.ljust(report_len, b"\x00")
@@ -427,45 +626,47 @@ def wait_for_bootloader(
     poll_s: float = 0.25,
     selector: str | None = None,
     allow_empty_serial: bool = False,
-    existing_paths: set[str] | None = None,
+    existing_paths: set[str] | frozenset[str] | None = None,
     boot_pids: tuple[int, ...] = BOOT_PIDS,
 ) -> dict | None:
     deadline = time.monotonic() + timeout_s
     q = (selector or "").strip()
     last_devs: list[dict] = []
     boot_label = f"bootloader ({BOOT_VID:04X}:{'/'.join(f'{p:04X}' for p in boot_pids)})"
+    binding = (
+        BootBinding(
+            boot_pids=boot_pids,
+            expected_serial=q or None,
+            pre_existing_boot_paths=frozenset(existing_paths or ()),
+            allow_empty_serial=True,
+        )
+        if allow_empty_serial
+        else None
+    )
+
     while True:
-        devs = [d for d in enumerate_devices() if d["role"] == "boot" and d["product_id"] in boot_pids]
+        all_devs = enumerate_devices()
+        devs = [d for d in all_devs if d["role"] == "boot" and d["product_id"] in boot_pids]
         if devs:
             last_devs = devs
-            if not q or not allow_empty_serial:
+            if binding is not None:
+                found = match_bound_bootloader(all_devs, binding, boot_label)
+                if found is not None:
+                    return found
+            else:
                 return select_device(devs, selector, boot_label)
-            ql = q.lower()
-            matched = [
-                d for d in devs
-                if ql in device_id(d).lower() or ql in _device_path(d).lower()
-            ]
-            if matched:
-                return select_device(devs, selector, boot_label)
-            new_empty = [
-                d for d in devs
-                if not (d.get("serial_number") or "").strip()
-                and (existing_paths is None or _device_path(d) not in existing_paths)
-            ]
-            if len(new_empty) == 1:
-                return new_empty[0]
-            if len(new_empty) > 1:
-                avail = "\n  ".join(format_device(d) for d in new_empty)
-                raise RuntimeError(
-                    f"Multiple new {boot_label} devices with empty serial found; "
-                    f"specify --device <id>:\n  {avail}"
-                )
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        if now >= deadline:
             break
-        time.sleep(poll_s)
+        time.sleep(min(poll_s, max(0.0, deadline - now)))
+
     if q and allow_empty_serial and last_devs:
-        return select_device(last_devs, selector, boot_label)
+        avail = "\n  ".join(format_device(d) for d in last_devs)
+        raise RuntimeError(
+            f"No {boot_label} matched bound serial {q!r}; refusing to open unmatched device(s):\n  {avail}"
+        )
     return None
+
 
 class BootloaderClient:
     def __init__(
@@ -480,24 +681,18 @@ class BootloaderClient:
         self.flash_start = flash_start
         self.flash_end = flash_end
 
-    def _validate_sections(self, sections: list[DatSection]) -> None:
-        erase_ranges = []
-        for sec in sections:
-            if sec.payload_len <= 0 or sec.payload_len != len(sec.payload):
-                raise ValueError(f"Invalid payload length at 0x{sec.base_addr:08x}: {sec.payload_len}")
-            if sec.base_addr < self.flash_start or sec.base_addr % SECTOR_SIZE:
-                raise ValueError(f"Unsafe/unaligned flash address: 0x{sec.base_addr:08x}")
-            end = sec.base_addr + sec.payload_len
-            erase_end = sec.base_addr + ((sec.payload_len + SECTOR_SIZE - 1) // SECTOR_SIZE) * SECTOR_SIZE
-            if end > self.flash_end or erase_end > self.flash_end:
-                raise ValueError(
-                    f"Flash section exceeds allowed range 0x{self.flash_start:08x}..0x{self.flash_end:08x}"
-                )
-            erase_ranges.append((sec.base_addr, erase_end))
-        erase_ranges.sort()
-        for (_, prev_end), (next_start, _) in zip(erase_ranges, erase_ranges[1:]):
-            if next_start < prev_end:
-                raise ValueError("Firmware sections have overlapping erase sectors")
+    def _validate_transport(self) -> None:
+        if self.tr.out_len < MIN_BOOT_OUT_LEN:
+            raise ValueError(
+                f"HID output report too short for bootloader protocol: {self.tr.out_len} < {MIN_BOOT_OUT_LEN}"
+            )
+        if self.tr.in_len < MIN_BOOT_IN_LEN:
+            raise ValueError(
+                f"HID input report too short for bootloader protocol: {self.tr.in_len} < {MIN_BOOT_IN_LEN}"
+            )
+
+    def _validate_sections(self, sections: list[DatSection] | tuple[DatSection, ...]) -> None:
+        validate_dat_sections(sections, self.flash_start, self.flash_end)
 
     def _send(
         self,
@@ -521,6 +716,7 @@ class BootloaderClient:
         self.tr.write(pkt)
 
     def query_info(self, size: int = 46) -> bytes:
+        self._validate_transport()
         for _ in range(5):
             self._send(OP_INIT, addr=0, param_len=0x30, chunk_len=MAX_CHUNK)
             resp = parse_response(self.tr.read(200), self.tr.in_rid)
@@ -530,6 +726,7 @@ class BootloaderClient:
         raise TimeoutError("Bootloader did not respond to OP_INIT (0xC0)")
 
     def query_sector_crc(self, addr: int, size: int, addr_flag: int = 0) -> int | None:
+        self._validate_transport()
         payload = struct.pack("<3I", addr & 0xFFFFFFFF, size & 0xFFFFFFFF, 0)
         expect_addr = addr & 0x3FFFFFFF
         for _ in range(10):
@@ -553,6 +750,7 @@ class BootloaderClient:
         return None
 
     def erase_sector(self, addr: int, size: int = SECTOR_SIZE, addr_flag: int = 0) -> None:
+        self._validate_transport()
         expect_addr = addr & 0x3FFFFFFF
         for _ in range(3):
             self._send(OP_ERASE, addr=addr, param_len=size, addr_flag=addr_flag)
@@ -575,6 +773,7 @@ class BootloaderClient:
         raise TimeoutError(f"Erase failed at 0x{addr:08x}")
 
     def write_chunk(self, addr: int, data: bytes, total_len: int, addr_flag: int = 0, retries: int = 3) -> None:
+        self._validate_transport()
         expect_addr = addr & 0x3FFFFFFF
         for _ in range(retries):
             self._send(OP_WRITE, addr=addr, param_len=total_len, payload=data, addr_flag=addr_flag)
@@ -596,26 +795,41 @@ class BootloaderClient:
                         break
         raise TimeoutError(f"Write failed at 0x{addr:08x} ({len(data)}B)")
 
-    def finish(self) -> None:
+    def finish(self) -> str:
+        self._validate_transport()
         self._send(OP_FINISH, addr=0, param_len=0, addr_flag=0)
         for _ in range(10):
             try:
                 raw = self.tr.read(100)
             except OSError:
-                return
+                return REBOOT_DISCONNECTED
             resp = parse_response(raw, self.tr.in_rid)
-            if resp and resp[0] == STATUS_OK and resp[1] == OP_FINISH:
-                return
+            if resp and resp[1] == OP_FINISH:
+                if resp[0] == STATUS_OK:
+                    return REBOOT_CONFIRMED
+                if resp[0] == STATUS_BUSY:
+                    self._sleep(0.01)
+                    continue
+                raise OSError(f"Finish/reboot rejected by bootloader (status=0x{resp[0]:04X})")
         raise TimeoutError("Finish/reboot command was not acknowledged")
 
     def flash_sections(
         self,
-        sections: list[DatSection],
+        sections: list[DatSection] | tuple[DatSection, ...],
         on_progress: Callable[[int, int, str], None] | None = None,
         force_erase: bool = False,
         verify: bool = True,
     ) -> dict:
         self._validate_sections(sections)
+        self._validate_transport()
+
+        def _notify(done: int, total: int, stage: str) -> None:
+            if on_progress is not None:
+                try:
+                    on_progress(done, total, stage)
+                except Exception:
+                    pass
+
         total_bytes = sum(s.payload_len for s in sections)
         done_bytes = 0
         skipped_sectors = 0
@@ -634,12 +848,10 @@ class BootloaderClient:
                     skipped_sectors += 1
                     done_bytes += sector_len
                     offset += sector_len
-                    if on_progress:
-                        on_progress(done_bytes, total_bytes, f"skip 0x{sector_addr:05x}")
+                    _notify(done_bytes, total_bytes, f"skip 0x{sector_addr:05x}")
                     continue
 
-                if on_progress:
-                    on_progress(done_bytes, total_bytes, f"erase 0x{sector_addr:05x}")
+                _notify(done_bytes, total_bytes, f"erase 0x{sector_addr:05x}")
                 self.erase_sector(sector_addr, SECTOR_SIZE, sec.addr_flag)
 
                 sub_off = 0
@@ -648,12 +860,10 @@ class BootloaderClient:
                     self.write_chunk(sector_addr + sub_off, chunk, sec.payload_len, sec.addr_flag)
                     sub_off += len(chunk)
                     done_bytes += len(chunk)
-                    if on_progress:
-                        on_progress(done_bytes, total_bytes, f"write 0x{sector_addr + sub_off:05x}")
+                    _notify(done_bytes, total_bytes, f"write 0x{sector_addr + sub_off:05x}")
 
                 if verify:
-                    if on_progress:
-                        on_progress(done_bytes, total_bytes, f"verify 0x{sector_addr:05x}")
+                    _notify(done_bytes, total_bytes, f"verify 0x{sector_addr:05x}")
                     got_crc = self.query_sector_crc(sector_addr, sector_len, sec.addr_flag)
                     if got_crc != want_crc:
                         got_s = "None" if got_crc is None else f"0x{got_crc:04X}"
@@ -665,13 +875,13 @@ class BootloaderClient:
                 written_sectors += 1
                 offset += sector_len
 
-        self.finish()
-        if on_progress:
-            on_progress(total_bytes, total_bytes, "done")
+        finish_status = self.finish()
+        _notify(total_bytes, total_bytes, "done")
         return {
             "total_bytes": total_bytes,
             "skipped_sectors": skipped_sectors,
             "written_sectors": written_sectors,
+            "finish_status": finish_status,
         }
 
 
@@ -689,7 +899,7 @@ def main():
     p_flash.add_argument("--in-rid", type=lambda x: int(x, 0), help="Override HID Input Report ID")
     p_flash.add_argument("--out-rid", type=lambda x: int(x, 0), help="Override HID Output Report ID")
     p_flash.add_argument("--auto-boot", action="store_true", help="Auto-reboot runtime device into matching BOOT mode")
-    p_flash.add_argument("--allow-any-pid", action="store_true", help="Allow unknown or mixed-PID .dat sections (beyond 0x2066/0x2069)")
+    p_flash.add_argument("--allow-any-pid", action="store_true", help="Allow unknown, non-0x6000, or mixed-PID .dat sections")
     p_flash.add_argument("--device", help="Select gamepad by serial number or HID path")
     p_flash.add_argument("--no-verify", action="store_true", help="Skip post-write sector CRC verification")
     p_flash.add_argument("--trace", nargs="?", const="-", help="Log raw HID packets to stderr or file")
@@ -711,7 +921,10 @@ def main():
         boot_sel = boot_selector_for(dev)
         tr = open_transport(dev)
         try:
-            reboot_to_bootloader(tr)
+            try:
+                reboot_to_bootloader(tr)
+            except OSError:
+                pass
         finally:
             tr.close()
         boot_pids = (0x2065,) if dev["product_id"] == 0x2066 else (0x2068,)
@@ -729,19 +942,8 @@ def main():
             sys.exit(1)
         return
 
-    sections = parse_dat(args.dat)
-    sec_pids = {s.pid for s in sections}
-    if not args.allow_any_pid:
-        unknown = sorted(p for p in sec_pids if p not in DAT_TO_BOOT_PID)
-        if unknown:
-            pids = ", ".join(f"0x{p:04X}" for p in unknown)
-            print(f"Refusing to flash unknown .dat PID ({pids}). Pass --allow-any-pid to override.", file=sys.stderr)
-            sys.exit(1)
-        if len(sec_pids) > 1:
-            print("Refusing to flash mixed-PID .dat file. Pass --allow-any-pid to override.", file=sys.stderr)
-            sys.exit(1)
-    for i, s in enumerate(sections):
-        chk = verify_dat_section(s)
+    plan = build_flash_plan(args.dat, allow_any_pid=args.allow_any_pid)
+    for i, (s, chk) in enumerate(zip(plan.sections, plan.section_checks)):
         print(
             f"Section {i}: v{s.version/100:.2f} r{s.rev} PID=0x{s.pid:04X} "
             f"base=0x{s.base_addr:04X} len={s.payload_len} B "
@@ -750,9 +952,9 @@ def main():
     trace_fn, trace_close = make_trace_logger(args.trace)
     try:
         if args.backup_dir:
-            bkp = backup_firmware_file(args.dat, args.backup_dir)
+            bkp = plan.write_backup(args.backup_dir)
             print(f"Backed up to {bkp}")
-        expected_boot_pids = tuple(sorted({DAT_TO_BOOT_PID[p] for p in sec_pids if p in DAT_TO_BOOT_PID})) or BOOT_PIDS
+        expected_boot_pids = plan.expected_boot_pids
         boot_label = f"{BOOT_VID:04X}:{'/'.join(f'{p:04X}' for p in expected_boot_pids)}"
         all_devs = enumerate_devices()
         pre_boot_paths = {_device_path(d) for d in all_devs if d["role"] == "boot"}
@@ -761,6 +963,7 @@ def main():
         if devs:
             dev = select_device(devs, args.device, f"bootloader ({boot_label})")
         elif args.auto_boot:
+            sec_pids = {s.pid for s in plan.sections}
             target_pids = tuple(p for p in DAT_TO_BOOT_PID if p in sec_pids)
             if not target_pids:
                 print(
@@ -789,7 +992,10 @@ def main():
                 boot_sel = boot_selector_for(rt_dev)
                 tr_rt = open_transport(rt_dev, trace=trace_fn)
                 try:
-                    reboot_to_bootloader(tr_rt)
+                    try:
+                        reboot_to_bootloader(tr_rt)
+                    except OSError:
+                        pass
                 finally:
                     tr_rt.close()
                 dev = wait_for_bootloader(
@@ -807,12 +1013,13 @@ def main():
             info = client.query_info()
             info_hex = info.rstrip(b"\x00").hex()
             print(f"Bootloader info: {info_hex}")
+
             def prog(done: int, total: int, stage: str):
                 pct = (done * 100) // total if total else 100
                 print(f"\r  [{pct:3d}%] {done}/{total} B  ({stage:<18s})", end="", flush=True)
 
             stats = client.flash_sections(
-                sections,
+                plan.sections,
                 on_progress=prog,
                 force_erase=args.force,
                 verify=not args.no_verify,
@@ -821,6 +1028,11 @@ def main():
                 f"\nFlashed {stats['total_bytes']} B "
                 f"(written={stats['written_sectors']} sectors, skipped={stats['skipped_sectors']})"
             )
+            if stats["finish_status"] != REBOOT_CONFIRMED:
+                print(
+                    "Warning: USB disconnected before OP_FINISH ACK (reboot unconfirmed; verify device restart).",
+                    file=sys.stderr,
+                )
         finally:
             tr.close()
     finally:

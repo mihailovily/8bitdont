@@ -24,23 +24,55 @@ from core.flasher import (
     APP_FLASH_START,
     BOOT_VID,
     DAT_TO_BOOT_PID,
+    REBOOT_CONFIRMED,
+    REBOOT_DISCONNECTED,
     SECTOR_SIZE,
+    BootBinding,
     BootloaderClient,
     DatSection,
+    FlashPlan,
     _device_path,
     backup_firmware_file,
     boot_selector_for,
+    build_flash_plan,
     device_id,
     enumerate_devices,
+    match_bound_bootloader,
     open_transport,
     parse_dat,
     reboot_to_bootloader,
     select_device,
+    validate_dat_sections,
     verify_dat_section,
 )
 from r79_tool import load_seed_table
 
-ROOT = Path(__file__).resolve().parent.parent
+PACKAGE_DIR = Path(__file__).resolve().parent.parent
+ROOT = PACKAGE_DIR
+
+
+def is_checkout_dir(path: Path) -> bool:
+    return (path / "csrc" / "build_v2.py").is_file() and (path / "patch_xbox_ble.py").is_file()
+
+
+def find_checkout_root(start: Path | None = None) -> Path | None:
+    candidates: list[Path] = []
+    for base in ([start] if start is not None else []) + [Path.cwd()]:
+        cur = base.resolve()
+        candidates.append(cur)
+        candidates.extend(cur.parents)
+    candidates.append(PACKAGE_DIR)
+    seen: set[Path] = set()
+    for p in candidates:
+        if p not in seen:
+            seen.add(p)
+            if is_checkout_dir(p):
+                return p
+    return None
+
+
+def get_work_dir(cwd: Path | None = None) -> Path:
+    return (cwd if cwd is not None else Path.cwd()).resolve()
 HID_LOCK = threading.Lock()
 
 TARGET_LABELS = {
@@ -70,8 +102,8 @@ class DatImageInfo:
     valid: bool
     cs1: int = 0
     cs2: int = 0
+    sha256: str = ""
     error: str = ""
-    sections: list[DatSection] | None = None
 
 
 @dataclass
@@ -84,38 +116,16 @@ class DeviceSummary:
     product: str
     detail: str = ""
     raw: dict | None = None
+    probe_ok: bool = True
+    probe_error: str = ""
 
 
-def validate_dat_sections(
-    sections: list[DatSection],
-    flash_start: int = APP_FLASH_START,
-    flash_end: int = APP_FLASH_END,
-) -> None:
-    erase_ranges: list[tuple[int, int]] = []
-    for sec in sections:
-        if sec.payload_len <= 0 or sec.payload_len != len(sec.payload):
-            raise ValueError(f"Invalid payload length at 0x{sec.base_addr:08x}: {sec.payload_len}")
-        if sec.base_addr < flash_start or sec.base_addr % SECTOR_SIZE:
-            raise ValueError(f"Unsafe/unaligned flash address: 0x{sec.base_addr:08x}")
-        end = sec.base_addr + sec.payload_len
-        erase_end = sec.base_addr + ((sec.payload_len + SECTOR_SIZE - 1) // SECTOR_SIZE) * SECTOR_SIZE
-        if end > flash_end or erase_end > flash_end:
-            raise ValueError(
-                f"Flash section exceeds allowed range 0x{flash_start:08x}..0x{flash_end:08x}"
-            )
-        erase_ranges.append((sec.base_addr, erase_end))
-    erase_ranges.sort()
-    for (_, prev_end), (next_start, _) in zip(erase_ranges, erase_ranges[1:]):
-        if next_start < prev_end:
-            raise ValueError("Firmware sections have overlapping erase sectors")
-
-
-def scan_dat_files(root: Path = ROOT) -> list[DatImageInfo]:
-    seed_path = root / "r79_masks.json"
-    seed = load_seed_table(seed_path) if seed_path.is_file() else None
+def scan_dat_files(root: Path | None = None) -> list[DatImageInfo]:
+    work_dir = root if root is not None else get_work_dir()
+    seed = load_seed_table()
     seen: set[Path] = set()
     found: list[Path] = []
-    for folder in (root / "firmware", root / "backups", root):
+    for folder in (work_dir / "firmware", work_dir / "backups", work_dir):
         if not folder.is_dir():
             continue
         for p in sorted(folder.glob("*.dat"), key=lambda x: x.name.lower()):
@@ -127,33 +137,28 @@ def scan_dat_files(root: Path = ROOT) -> list[DatImageInfo]:
     items: list[DatImageInfo] = []
     for p in found:
         try:
-            rel = str(p.relative_to(root))
+            rel = str(p.relative_to(work_dir))
         except ValueError:
             rel = str(p)
         try:
-            secs = parse_dat(p)
-            validate_dat_sections(secs)
-            total = sum(s.payload_len for s in secs)
-            sectors = sum((s.payload_len + SECTOR_SIZE - 1) // SECTOR_SIZE for s in secs)
-            pid = secs[0].pid
-            target = TARGET_LABELS.get(pid, f"0x{pid:04X}")
-            chk = verify_dat_section(secs[0], seed)
-            for s in secs[1:]:
-                verify_dat_section(s, seed)
+            plan = build_flash_plan(p, seed=seed)
+            sec0 = plan.sections[0]
+            chk0 = plan.section_checks[0]
+            pid = sec0.pid
             items.append(
                 DatImageInfo(
                     path=p,
                     rel_path=rel,
-                    target=target,
+                    target=TARGET_LABELS.get(pid, f"0x{pid:04X}"),
                     pid=pid,
-                    version=secs[0].version,
-                    rev=secs[0].rev,
-                    size=total,
-                    sectors=sectors,
+                    version=sec0.version,
+                    rev=sec0.rev,
+                    size=plan.total_bytes,
+                    sectors=plan.sectors,
                     valid=True,
-                    cs1=chk["cs1"],
-                    cs2=chk["cs2"],
-                    sections=secs,
+                    cs1=chk0["cs1"],
+                    cs2=chk0["cs2"],
+                    sha256=plan.sha256,
                 )
             )
         except Exception as exc:
@@ -172,6 +177,16 @@ def scan_dat_files(root: Path = ROOT) -> list[DatImageInfo]:
                 )
             )
     return items
+
+
+def _short_probe_reason(exc: Exception) -> str:
+    if isinstance(exc, TimeoutError):
+        return "таймаут"
+    if isinstance(exc, ValueError):
+        return "ошибка данных/CRC"
+    if isinstance(exc, OSError):
+        return "ошибка HID"
+    return type(exc).__name__
 
 
 def list_device_summaries(probe: bool = False) -> list[DeviceSummary]:
@@ -205,17 +220,19 @@ def list_device_summaries(probe: bool = False) -> list[DeviceSummary]:
                             summary.detail = "0xAE Service Dumper"
                         else:
                             summary.detail = f"MultiV2 v{info.version}: {info.profile_name}"
+                        summary.probe_ok = True
                     finally:
                         tr.close()
-                except Exception:
-                    if vid == BOOT_VID and pid == 0x207D:
-                        summary.detail = "IDLE (ready for 0x50 / 0xA0)"
-                    elif vid == BOOT_VID and pid == 0x2069:
-                        summary.detail = "2.4G Adapter (Stock / XInput)"
-                    elif vid == BOOT_VID and pid == 0x2066:
-                        summary.detail = "Gamepad USB (Stock / v1)"
+                except Exception as exc:
+                    summary.probe_ok = False
+                    summary.probe_error = str(exc)
+                    summary.detail = f"версия не подтверждена ({_short_probe_reason(exc)})"
                 finally:
                     HID_LOCK.release()
+            else:
+                summary.probe_ok = False
+                summary.probe_error = "HID busy"
+                summary.detail = "версия не подтверждена (занято)"
         elif role == "boot":
             summary.detail = "Gamepad BOOT" if pid == 0x2065 else "Adapter BOOT"
         out.append(summary)
@@ -243,162 +260,205 @@ def _pick_boot_device(
     boot_pids: tuple[int, ...],
     selector: str | None,
     allow_empty_serial: bool,
-    existing_paths: set[str],
+    existing_paths: set[str] | frozenset[str],
     boot_label: str,
 ) -> dict | None:
-    boot_devs = [d for d in all_devs if d["role"] == "boot" and d["product_id"] in boot_pids]
-    if not boot_devs:
-        return None
-    q = (selector or "").strip()
-    if not q or not allow_empty_serial:
-        return select_device(boot_devs, selector, boot_label)
-    ql = q.lower()
-    matched = [
-        d for d in boot_devs
-        if ql in device_id(d).lower() or ql in _device_path(d).lower()
-    ]
-    if matched:
-        return select_device(boot_devs, selector, boot_label)
-    new_empty = [
-        d for d in boot_devs
-        if not (d.get("serial_number") or "").strip()
-        and _device_path(d) not in existing_paths
-    ]
-    if len(new_empty) == 1:
-        return new_empty[0]
-    if len(new_empty) > 1:
-        raise RuntimeError(f"Найдено несколько новых {boot_label} с пустым serial; укажи конкретное устройство")
-    return None
+    if not allow_empty_serial:
+        boot_devs = [d for d in all_devs if d["role"] == "boot" and d["product_id"] in boot_pids]
+        return select_device(boot_devs, selector, boot_label) if boot_devs else None
+    binding = BootBinding(
+        boot_pids=boot_pids,
+        expected_serial=(selector or "").strip() or None,
+        pre_existing_boot_paths=frozenset(existing_paths),
+        allow_empty_serial=True,
+    )
+    return match_bound_bootloader(all_devs, binding, boot_label)
 
 
 def smart_flash(
-    dat_path: Path,
+    dat_source: Path | FlashPlan,
     auto_boot: bool = True,
     force_erase: bool = False,
     verify: bool = True,
     backup_dir: Path | None = None,
     device_selector: str | None = None,
+    expected_sha256: str | None = None,
     wait_timeout_s: float = 60.0,
+    boot_wait_s: float = 8.0,
     cancel_event: threading.Event | None = None,
     on_status: Callable[[str], None] | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
+    on_phase: Callable[[str], None] | None = None,
     trace: Callable[[str, bytes], None] | None = None,
 ) -> dict:
     def status(msg: str) -> None:
         if on_status:
-            on_status(msg)
+            try:
+                on_status(msg)
+            except Exception:
+                pass
 
-    sections = parse_dat(dat_path)
-    sec_pids = {s.pid for s in sections}
-    unknown = sorted(p for p in sec_pids if p not in DAT_TO_BOOT_PID)
-    if unknown:
-        raise ValueError(f"Неизвестный PID в .dat: {', '.join(f'0x{p:04X}' for p in unknown)}")
-    if len(sec_pids) > 1:
-        raise ValueError("Файл .dat содержит секции с разными PID")
+    def phase(name: str) -> None:
+        if on_phase:
+            try:
+                on_phase(name)
+            except Exception:
+                pass
 
-    validate_dat_sections(sections)
-    seed = load_seed_table(ROOT / "r79_masks.json")
-    for s in sections:
-        verify_dat_section(s, seed)
+    def safe_progress(done: int, total: int, stage: str) -> None:
+        if on_progress:
+            try:
+                on_progress(done, total, stage)
+            except Exception:
+                pass
 
-    target_pid = next(iter(sec_pids))
-    expected_boot_pids = (DAT_TO_BOOT_PID[target_pid],)
+    if isinstance(dat_source, FlashPlan):
+        plan = dat_source
+        if expected_sha256 is not None and plan.sha256 != expected_sha256:
+            raise ValueError(
+                f"FlashPlan SHA-256 mismatch (expected {expected_sha256[:16]}, got {plan.sha256[:16]})"
+            )
+    else:
+        seed = load_seed_table()
+        plan = build_flash_plan(dat_source, seed=seed, expected_sha256=expected_sha256)
+
+    if plan.target_pid is None:
+        raise ValueError("Unsupported or ambiguous target PID in FlashPlan")
+
+    target_pid = plan.target_pid
+    expected_boot_pids = plan.expected_boot_pids
     boot_label = f"{BOOT_VID:04X}:{expected_boot_pids[0]:04X}"
     bkp_path: Path | None = None
 
     def ensure_backup() -> None:
         nonlocal bkp_path
         if backup_dir is not None and bkp_path is None:
-            bkp_path = backup_firmware_file(dat_path, backup_dir)
+            bkp_path = plan.write_backup(backup_dir)
             status(f"Бэкап .dat сохранён: {bkp_path.name}")
 
-    with HID_LOCK:
-        dev: dict | None = None
-        deadline = time.monotonic() + wait_timeout_s
-        notified_wait = False
+    phase("waiting")
+    try:
+        with HID_LOCK:
+            dev: dict | None = None
+            deadline = time.monotonic() + wait_timeout_s
+            notified_wait = False
 
-        while dev is None:
+            while dev is None:
+                if cancel_event and cancel_event.is_set():
+                    raise InterruptedError("Прошивка отменена пользователем")
+                now = time.monotonic()
+                if now >= deadline:
+                    raise TimeoutError(f"Устройство / загрузчик {boot_label} не найдено")
+
+                all_devs = enumerate_devices()
+                pre_boot_paths = frozenset(_device_path(d) for d in all_devs if d["role"] == "boot")
+                boot_devs = [
+                    d for d in all_devs
+                    if d["role"] == "boot" and d["product_id"] in expected_boot_pids
+                ]
+                if boot_devs:
+                    dev = select_device(boot_devs, device_selector, f"bootloader ({boot_label})")
+                    ensure_backup()
+                    break
+
+                if auto_boot:
+                    rt = _matching_runtime_devs(all_devs, (target_pid,))
+                    if rt:
+                        rt_dev = select_device(rt, device_selector, f"runtime 0x{target_pid:04X}")
+                        boot_sel = boot_selector_for(rt_dev)
+                        try:
+                            tr_rt = open_transport(rt_dev, retries=2, retry_delay=0.1, trace=trace)
+                        except OSError:
+                            rem = deadline - time.monotonic()
+                            if rem <= 0:
+                                raise TimeoutError(
+                                    f"Не удалось открыть устройство runtime 0x{target_pid:04X} до таймаута"
+                                )
+                            time.sleep(min(0.25, rem))
+                            continue
+
+                        ensure_backup()
+                        status(f"Отправляю 0x50 (BOOT) на {rt_dev['vendor_id']:04X}:{rt_dev['product_id']:04X}...")
+                        try:
+                            reboot_to_bootloader(tr_rt)
+                        except OSError:
+                            pass
+                        finally:
+                            tr_rt.close()
+
+                        binding = BootBinding(
+                            boot_pids=expected_boot_pids,
+                            expected_serial=boot_sel,
+                            pre_existing_boot_paths=pre_boot_paths,
+                            allow_empty_serial=True,
+                        )
+                        boot_deadline = min(time.monotonic() + boot_wait_s, deadline)
+                        while True:
+                            if cancel_event and cancel_event.is_set():
+                                raise InterruptedError("Прошивка отменена пользователем")
+                            found = match_bound_bootloader(
+                                enumerate_devices(),
+                                binding,
+                                f"bootloader ({boot_label})",
+                            )
+                            if found is not None:
+                                dev = found
+                                break
+                            rem_boot = boot_deadline - time.monotonic()
+                            if rem_boot <= 0:
+                                ser_note = f" (serial={boot_sel!r})" if boot_sel else ""
+                                raise TimeoutError(
+                                    f"Выбранное устройство{ser_note} не появилось в BOOT ({boot_label}); "
+                                    f"чужие загрузчики проигнорированы"
+                                )
+                            time.sleep(min(0.15, rem_boot))
+                        break
+
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError(f"Устройство / загрузчик {boot_label} не найдено")
+
+                if not notified_wait:
+                    if target_pid == 0x2069:
+                        status(
+                            f"Адаптер не виден по 0xFFA0 (Mode 2?). Выключи геймпад — жду 2DC8:207D или BOOT {boot_label}..."
+                        )
+                    else:
+                        status(
+                            f"Подключи геймпад по USB или войди в BOOT (LB+RB) — жду 2DC8:2066 / {boot_label}..."
+                        )
+                    notified_wait = True
+                time.sleep(min(0.25, rem))
+
             if cancel_event and cancel_event.is_set():
                 raise InterruptedError("Прошивка отменена пользователем")
 
-            all_devs = enumerate_devices()
-            pre_boot_paths = {_device_path(d) for d in all_devs if d["role"] == "boot"}
-            boot_devs = [
-                d for d in all_devs
-                if d["role"] == "boot" and d["product_id"] in expected_boot_pids
-            ]
-            if boot_devs:
-                dev = select_device(boot_devs, device_selector, f"bootloader ({boot_label})")
-                ensure_backup()
-                break
-
-            if auto_boot:
-                rt = _matching_runtime_devs(all_devs, (target_pid,))
-                if rt:
-                    rt_dev = select_device(rt, device_selector, f"runtime 0x{target_pid:04X}")
-                    boot_sel = boot_selector_for(rt_dev)
-                    try:
-                        tr_rt = open_transport(rt_dev, retries=2, retry_delay=0.1, trace=trace)
-                    except OSError:
-                        time.sleep(0.25)
-                        continue
-                    ensure_backup()
-                    status(f"Отправляю 0x50 (BOOT) на {rt_dev['vendor_id']:04X}:{rt_dev['product_id']:04X}...")
-                    try:
-                        reboot_to_bootloader(tr_rt)
-                    except OSError:
-                        pass
-                    finally:
-                        tr_rt.close()
-
-                    boot_deadline = time.monotonic() + 8.0
-                    while time.monotonic() < boot_deadline:
-                        if cancel_event and cancel_event.is_set():
-                            raise InterruptedError("Прошивка отменена пользователем")
-                        found = _pick_boot_device(
-                            enumerate_devices(),
-                            expected_boot_pids,
-                            boot_sel,
-                            allow_empty_serial=True,
-                            existing_paths=pre_boot_paths,
-                            boot_label=f"bootloader ({boot_label})",
-                        )
-                        if found is not None:
-                            dev = found
-                            break
-                        time.sleep(0.15)
-                    if dev is not None:
-                        break
-
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"Устройство / загрузчик {boot_label} не найдено")
-
-            if not notified_wait:
-                if target_pid == 0x2069:
-                    status(f"Адаптер не виден по 0xFFA0 (Mode 2?). Выключи геймпад — жду 2DC8:207D или BOOT {boot_label}...")
-                else:
-                    status(f"Подключи геймпад по USB или войди в BOOT (LB+RB) — жду 2DC8:2066 / {boot_label}...")
-                notified_wait = True
-            time.sleep(0.25)
-
-        status(f"Подключаюсь к загрузчику {boot_label}...")
-        tr = open_transport(dev, trace=trace)
-        try:
-            client = BootloaderClient(tr)
-            info = client.query_info()
-            info_hex = info.rstrip(b"\x00").hex()
-            status(f"BOOT готов ({info_hex[:24]}...), прошиваю...")
-            stats = client.flash_sections(
-                sections,
-                on_progress=on_progress,
-                force_erase=force_erase,
-                verify=verify,
-            )
-            stats["boot_info"] = info_hex
-            stats["backup_path"] = str(bkp_path) if bkp_path else None
-            return stats
-        finally:
-            tr.close()
+            status(f"Подключаюсь к загрузчику {boot_label}...")
+            tr = open_transport(dev, trace=trace)
+            try:
+                client = BootloaderClient(tr)
+                info = client.query_info()
+                if cancel_event and cancel_event.is_set():
+                    raise InterruptedError("Прошивка отменена пользователем")
+                info_hex = info.rstrip(b"\x00").hex()
+                phase("flashing")
+                if cancel_event and cancel_event.is_set():
+                    raise InterruptedError("Прошивка отменена пользователем")
+                status(f"BOOT готов ({info_hex[:24]}...), прошиваю...")
+                stats = client.flash_sections(
+                    plan.sections,
+                    on_progress=safe_progress,
+                    force_erase=force_erase,
+                    verify=verify,
+                )
+                stats["boot_info"] = info_hex
+                stats["sha256"] = plan.sha256
+                stats["backup_path"] = str(bkp_path) if bkp_path else None
+                return stats
+            finally:
+                tr.close()
+    finally:
+        phase("done")
 
 
 def open_client_for_target(target: str) -> tuple[object, VendorHidClient]:
@@ -406,6 +466,10 @@ def open_client_for_target(target: str) -> tuple[object, VendorHidClient]:
         devs = [d for d in enumerate_devices() if d["role"] == "runtime" and d["product_id"] == 0x2066]
         chosen = select_device(devs, None, "геймпад USB (2DC8:2066)")
         tr = open_transport(chosen)
+        try:
+            setattr(tr, "device_id", device_id(chosen))
+        except Exception:
+            pass
         return tr, VendorHidClient(tr, route=ROUTE_LOCAL)
     if target == "gp_24g":
         devs = [
@@ -417,6 +481,10 @@ def open_client_for_target(target: str) -> tuple[object, VendorHidClient]:
         ]
         chosen = select_device(devs, None, "адаптер 2.4G (2DC8:2069 или 045E:0B22)")
         tr = open_transport(chosen)
+        try:
+            setattr(tr, "device_id", device_id(chosen))
+        except Exception:
+            pass
         return tr, VendorHidClient(tr, route=ROUTE_24G_TUNNEL)
     if target == "adapter":
         devs = [
@@ -428,6 +496,10 @@ def open_client_for_target(target: str) -> tuple[object, VendorHidClient]:
         ]
         chosen = select_device(devs, None, "адаптер 2.4G локально (2DC8:2069/207D или 045E:0B22)")
         tr = open_transport(chosen)
+        try:
+            setattr(tr, "device_id", device_id(chosen))
+        except Exception:
+            pass
         return tr, VendorHidClient(tr, route=ROUTE_LOCAL)
     raise ValueError(f"Unknown target: {target}")
 
@@ -441,8 +513,14 @@ def timestamped_dump_path(out_dir: Path, prefix: str) -> Path:
     return out_dir / f"{prefix}_{ts}.bin"
 
 
-def _find_stock_dat(filename: str) -> str:
-    for cand in (ROOT / "firmware" / filename, ROOT / filename):
+def _find_stock_dat(filename: str, checkout: Path) -> str:
+    work = get_work_dir()
+    for cand in (
+        checkout / "firmware" / filename,
+        checkout / filename,
+        work / "firmware" / filename,
+        work / filename,
+    ):
         if cand.is_file():
             return str(cand)
     raise FileNotFoundError(f"Не найден стоковый файл {filename} в firmware/ или корне репы")
@@ -466,34 +544,39 @@ BUILD_PRESETS: tuple[BuildPreset, ...] = (
 )
 
 
-def build_commands_for_preset(key: str) -> list[tuple[str, list[str]]]:
+def build_commands_for_preset(key: str, checkout_root: Path | None = None) -> list[tuple[str, list[str]]]:
+    checkout = checkout_root if checkout_root is not None else find_checkout_root()
+    if checkout is None:
+        raise RuntimeError(
+            "Сборка и тесты доступны только из исходного репозитория 8bitdont (не найдены csrc/ и patch_xbox_ble.py)"
+        )
     py = sys.executable
     if key == "ad_v2":
-        ad = _find_stock_dat("Ultimate_3C_Plus_Adapter_r79_V1.02.dat")
+        ad = _find_stock_dat("Ultimate_3C_Plus_Adapter_r79_V1.02.dat", checkout)
         return [
             ("Build Adapter v2 blob", [py, "csrc/build_ad_v2.py"]),
             ("Patch Adapter v2 .dat", [py, "patch_adapter.py", "-i", ad, "-p", "v2"]),
         ]
     if key == "gp_v2":
-        gp = _find_stock_dat("Ultimate_3C_Plus_r79_V1.02.dat")
+        gp = _find_stock_dat("Ultimate_3C_Plus_r79_V1.02.dat", checkout)
         return [
             ("Build MultiV2 blob", [py, "csrc/build_v2.py"]),
             ("Patch MultiV2 .dat", [py, "patch_xbox_ble.py", "-i", gp, "-p", "v2"]),
         ]
     if key == "ad_dumper":
-        ad = _find_stock_dat("Ultimate_3C_Plus_Adapter_r79_V1.02.dat")
+        ad = _find_stock_dat("Ultimate_3C_Plus_Adapter_r79_V1.02.dat", checkout)
         return [
             ("Build Adapter Dumper blob", [py, "csrc/build_ad_dumper.py"]),
             ("Patch Adapter Dumper .dat", [py, "patch_adapter.py", "-i", ad, "-p", "dumper"]),
         ]
     if key == "gp_dumper":
-        gp = _find_stock_dat("Ultimate_3C_Plus_r79_V1.02.dat")
+        gp = _find_stock_dat("Ultimate_3C_Plus_r79_V1.02.dat", checkout)
         return [
             ("Build Gamepad Dumper blob", [py, "csrc/build_dumper.py"]),
             ("Patch Gamepad Dumper .dat", [py, "patch_xbox_ble.py", "-i", gp, "-p", "dumper"]),
         ]
     if key == "gp_v1":
-        gp = _find_stock_dat("Ultimate_3C_Plus_r79_V1.02.dat")
+        gp = _find_stock_dat("Ultimate_3C_Plus_r79_V1.02.dat", checkout)
         return [
             ("Build v1 blobs", [py, "csrc/build.py"]),
             ("Patch 0B13 .dat", [py, "patch_xbox_ble.py", "-i", gp, "-p", "0b13"]),
@@ -550,6 +633,13 @@ class BuildController:
             self.cancel_event.clear()
             self._proc = None
 
+    def register_proc(self, proc: subprocess.Popen) -> bool:
+        with self._lock:
+            if self.cancel_event.is_set():
+                return False
+            self._proc = proc
+            return True
+
     def set_proc(self, proc: subprocess.Popen | None) -> None:
         with self._lock:
             self._proc = proc
@@ -573,28 +663,59 @@ def run_build_preset(
     key: str,
     on_line: Callable[[str], None],
     controller: BuildController | None = None,
+    checkout_root: Path | None = None,
 ) -> bool:
     ctrl = controller or BuildController()
-    steps = build_commands_for_preset(key)
+    checkout = checkout_root if checkout_root is not None else find_checkout_root()
+    if checkout is None:
+        raise RuntimeError(
+            "Сборка и тесты доступны только из исходного репозитория 8bitdont (не найдены csrc/ и patch_xbox_ble.py)"
+        )
+    steps = build_commands_for_preset(key, checkout_root=checkout)
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
 
+    default_blobs = tuple(PACKAGE_DIR / "patches" / name for name in (
+        "ble_blobs.json", "ble_v2_blob.json", "dumper_blob.json", "ad_dumper_blob.json", "ad_v2_blob.json"
+    ))
+    active_blobs = (
+        tuple(checkout / "patches" / p.name for p in default_blobs)
+        if BLOB_FILES == default_blobs
+        else BLOB_FILES
+    )
     blob_snapshot = (
-        {p: p.read_bytes() if p.is_file() else None for p in BLOB_FILES}
+        {p: p.read_bytes() if p.is_file() else None for p in active_blobs}
         if key == "verify"
         else None
     )
+    restore_blobs = False
+
+    def _emit_safe(msg: str) -> None:
+        try:
+            on_line(msg)
+        except Exception:
+            pass
 
     try:
         for idx, (title, cmd) in enumerate(steps, 1):
             if ctrl.cancel_event.is_set():
-                on_line("[-] Отменено пользователем.")
+                restore_blobs = True
+                _emit_safe("[-] Отменено пользователем.")
                 return False
             on_line(f"=== [{idx}/{len(steps)}] {title} ===")
+            if ctrl.cancel_event.is_set():
+                restore_blobs = True
+                _emit_safe("[-] Отменено пользователем.")
+                return False
             on_line(f"$ {' '.join(cmd)}")
+            if ctrl.cancel_event.is_set():
+                restore_blobs = True
+                _emit_safe("[-] Отменено пользователем.")
+                return False
+
             popen_kwargs: dict = {
-                "cwd": ROOT,
+                "cwd": checkout,
                 "env": env,
                 "stdout": subprocess.PIPE,
                 "stderr": subprocess.STDOUT,
@@ -609,20 +730,44 @@ def run_build_preset(
                 popen_kwargs["start_new_session"] = True
 
             proc = subprocess.Popen(cmd, **popen_kwargs)
-            ctrl.set_proc(proc)
+            if not ctrl.register_proc(proc):
+                restore_blobs = True
+                _kill_process_tree(proc)
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    _kill_process_tree(proc)
+                    proc.wait()
+                _emit_safe("[-] Отменено пользователем.")
+                return False
+
+            rc = -1
             try:
                 assert proc.stdout is not None
                 for line in proc.stdout:
+                    if ctrl.cancel_event.is_set():
+                        break
                     on_line(line.rstrip("\r\n"))
                     if ctrl.cancel_event.is_set():
-                        _kill_process_tree(proc)
                         break
-                rc = proc.wait()
+            except BaseException:
+                restore_blobs = True
+                ctrl.cancel_event.set()
+                _kill_process_tree(proc)
+                raise
             finally:
+                if ctrl.cancel_event.is_set() and proc.poll() is None:
+                    _kill_process_tree(proc)
+                try:
+                    rc = proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    _kill_process_tree(proc)
+                    rc = proc.wait()
                 ctrl.set_proc(None)
 
             if ctrl.cancel_event.is_set():
-                on_line("[-] Прервано пользователем.")
+                restore_blobs = True
+                _emit_safe("[-] Прервано пользователем.")
                 return False
             if rc != 0:
                 on_line(f"[FAIL] Шаг завершился с кодом {rc}")
@@ -630,10 +775,10 @@ def run_build_preset(
         on_line("[OK] Все шаги успешно завершены.")
         return True
     finally:
-        if blob_snapshot is not None and ctrl.cancel_event.is_set():
+        if blob_snapshot is not None and (restore_blobs or ctrl.cancel_event.is_set()):
             for path, raw in blob_snapshot.items():
                 if raw is None:
                     path.unlink(missing_ok=True)
                 else:
                     path.write_bytes(raw)
-            on_line("[INFO] Состояние patches/*.json восстановлено после отмены verify.")
+            _emit_safe("[INFO] Состояние patches/*.json восстановлено после отмены verify.")

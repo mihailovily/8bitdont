@@ -1,5 +1,7 @@
 import json
 import threading
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from rich.text import Text
@@ -50,6 +52,7 @@ from core.config_proto import (
     PROFILE_0B13,
     PROFILE_0B22,
     PROFILE_DINPUT,
+    PROFILE_NAMES,
     RUMBLE_MIRROR_TRIG,
     RUMBLE_NATIVE_4CH,
     RUMBLE_OFF,
@@ -59,10 +62,10 @@ from core.config_proto import (
 from core.device_manager import (
     BUILD_PRESETS,
     HID_LOCK,
-    ROOT,
     BuildController,
     DatImageInfo,
     DeviceSummary,
+    get_work_dir,
     list_device_summaries,
     open_client_for_target,
     run_build_preset,
@@ -71,13 +74,30 @@ from core.device_manager import (
     smart_flash,
     timestamped_dump_path,
 )
-from core.flasher import crc16_modbus
+from core.flasher import FlashPlan, REBOOT_CONFIRMED, build_flash_plan, crc16_modbus
 
 PADDLE_BASE_OPTIONS: list[tuple[str, int]] = [(k, v) for k, v in PADDLE_BUTTON_BITS.items()]
 PADDLE_COMBO_ITEMS: list[tuple[str, int]] = [(k, v) for k, v in PADDLE_BUTTON_BITS.items() if v != 0]
 PADDLE_KNOWN_MASK = 0
 for _, _m in PADDLE_COMBO_ITEMS:
     PADDLE_KNOWN_MASK |= _m
+
+GP_TARGET_LABELS = {
+    "gp_usb": "USB кабель",
+    "gp_24g": "Беспроводной 2.4G",
+    "import": "Импорт JSON",
+    "defaults": "Дефолт редактора",
+}
+
+
+@dataclass
+class GpTargetSync:
+    dev_id: str = ""
+    active_profile: int | None = None
+    boot_same_bdaddr: bool | None = None
+    saved_same_bdaddr: bool | None = None
+    synced: bool = False
+
 
 HINTS: dict[str, tuple[str, str]] = {
     "chk-autoboot": ("Авто-вход в BOOT", "Сам переведёт устройство в режим прошивки. Если адаптер в режиме Xbox Elite 2 — дождётся выключения геймпада."),
@@ -564,6 +584,9 @@ class ConfigPreviewModal(ModalScreen[None]):
 class EightBitDontApp(App):
     TITLE = "8bitdont"
     SUB_TITLE = "Device: scanning..."
+    PROBE_RETRY_DELAY = 4.0
+    REBOOT_POLL_ATTEMPTS = 6
+    REBOOT_POLL_DELAY = 0.4
 
     CSS = """
     Screen {
@@ -721,17 +744,28 @@ class EightBitDontApp(App):
         Binding("ctrl+q", "quit", "Quit"),
     ]
 
-    def __init__(self) -> None:
+    def __init__(self, work_dir: Path | None = None) -> None:
         super().__init__()
+        self._work_dir = get_work_dir(work_dir)
         self._task_active = threading.Event()
         self._dat_images: list[DatImageInfo] = []
         self._selected_dat: DatImageInfo | None = None
         self._selected_build_key: str = BUILD_PRESETS[0].key
         self._last_dev_sig: tuple = ()
+        self._last_probe_ok: bool = True
+        self._next_retry_mono: float = 0.0
+        self._flash_state_lock = threading.Lock()
         self._flash_cancel = threading.Event()
+        self._flash_critical = threading.Event()
+        self._quit_pending = threading.Event()
         self._build_ctrl = BuildController()
-        self._gp_baseline = ConfigV1()
-        self._suppress_cfg_sync = False
+        self._ad_share_star: bool = False
+        self._ad_form_stale: bool = False
+        self._gp_source_target: str | None = None
+        self._gp_current_target: str = "gp_usb"
+        self._gp_target_sync: dict[str, GpTargetSync] = {}
+        self._gp_drafts: dict[str, ConfigV1] = {}
+        self._gp_draft_sources: dict[str, str | None] = {}
         self._active_hint_id: str | None = None
         self._hint_source: str | None = None
 
@@ -747,7 +781,7 @@ class EightBitDontApp(App):
             with TabPane("1: Flash", id="tab-flash"):
                 yield DataTable(id="dat-table", cursor_type="row")
                 with Vertical(classes="panel"):
-                    yield Static("Выберите .dat файл стрелками и нажмите Enter для прошивки.", id="flash-info", classes="status-line")
+                    yield Static("Сканирование .dat файлов...", id="flash-info", classes="status-line")
                     with Horizontal(classes="row"):
                         yield Checkbox("Авто-вход в BOOT", value=True, id="chk-autoboot")
                         yield Checkbox("Проверка записи", value=True, id="chk-verify")
@@ -990,8 +1024,24 @@ class EightBitDontApp(App):
         self.set_interval(2.0, self._device_timer)
 
     def on_unmount(self) -> None:
-        self._flash_cancel.set()
+        with self._flash_state_lock:
+            self._flash_cancel.set()
         self._build_ctrl.cancel_sync()
+
+    def action_quit(self) -> None:
+        with self._flash_state_lock:
+            if self._flash_critical.is_set():
+                self._quit_pending.set()
+                defer = True
+            else:
+                self._flash_cancel.set()
+                defer = False
+        if defer:
+            self.log_event("[WARN] Идёт запись во флеш — выход отложен до завершения прошивки.")
+            self._set_static("#flash-stage", "Запись во флеш... Выход после завершения.")
+            return
+        self._build_ctrl.cancel()
+        self.exit()
 
     @staticmethod
     def _find_hint_id(widget) -> str | None:
@@ -1033,7 +1083,7 @@ class EightBitDontApp(App):
         if hid:
             if hid != self._active_hint_id or self._hint_source != "hover":
                 self._apply_hint(hid, "hover")
-        elif self._active_hint_id is not None:
+        elif self._hint_source == "hover":
             self._apply_hint(None)
 
     def on_leave(self, event: Leave) -> None:
@@ -1059,7 +1109,7 @@ class EightBitDontApp(App):
             self.action_switch_tab(tab_map[event.character])
             event.stop()
         elif event.character == "q":
-            self.exit()
+            self.action_quit()
             event.stop()
 
     def _begin_task(self) -> bool:
@@ -1088,6 +1138,9 @@ class EightBitDontApp(App):
     def _set_flash_buttons(self, running: bool) -> None:
         self.query_one("#btn-flash", Button).disabled = running
         self.query_one("#btn-flash-cancel", Button).disabled = not running
+
+    def _set_flash_cancel_enabled(self, enabled: bool) -> None:
+        self.query_one("#btn-flash-cancel", Button).disabled = not enabled
 
     def _set_build_buttons(self, running: bool) -> None:
         self.query_one("#btn-build-run", Button).disabled = running
@@ -1121,13 +1174,22 @@ class EightBitDontApp(App):
         try:
             quick = list_device_summaries(probe=False)
             sig = tuple((d.role, d.vid, d.pid, d.path_str) for d in quick)
-            if not force_probe and sig == self._last_dev_sig:
+            now = time.monotonic()
+            retry_due = (not self._last_probe_ok) and (now >= self._next_retry_mono)
+            if not force_probe and sig == self._last_dev_sig and not retry_due:
                 return
-            self._last_dev_sig = sig
             detailed = list_device_summaries(probe=True)
-            self.call_from_thread(self._render_dev_bar, detailed)
+            all_ok = all(d.probe_ok for d in detailed)
+            self._last_dev_sig = sig
+            self._last_probe_ok = all_ok
+            self._next_retry_mono = 0.0 if all_ok else (time.monotonic() + self.PROBE_RETRY_DELAY)
+            if self.is_running:
+                self.call_from_thread(self._render_dev_bar, detailed)
         except Exception as exc:
-            self.call_from_thread(self._set_device_subtitle, f"HID error: {exc}")
+            self._last_probe_ok = False
+            self._next_retry_mono = time.monotonic() + self.PROBE_RETRY_DELAY
+            if self.is_running:
+                self.call_from_thread(self._set_device_subtitle, f"HID error: {exc}")
 
     def _set_device_subtitle(self, text: str) -> None:
         self.sub_title = f"Device: {text}"
@@ -1154,17 +1216,40 @@ class EightBitDontApp(App):
             return Text("📡 AD", style="bold green")
         return Text(f"❓ {img.target}", style="bold yellow")
 
+    @work(thread=True, exclusive=True, group="scan_dat")
     def _refresh_dat_table(self) -> None:
-        self._dat_images = scan_dat_files(ROOT)
+        try:
+            images = scan_dat_files(self._work_dir)
+        except Exception as exc:
+            if self.is_running:
+                self.call_from_thread(self._apply_dat_scan_error, str(exc))
+            return
+        if self.is_running:
+            self.call_from_thread(self._apply_dat_images, images)
+
+    def _apply_dat_scan_error(self, err: str) -> None:
+        self._dat_images = []
+        self._selected_dat = None
+        self.query_one("#dat-table", DataTable).clear()
+        self._set_static("#flash-info", f"Ошибка сканирования .dat: {err}")
+        self.log_event(f"[FAIL] Сканирование .dat: {err}")
+
+    def _apply_dat_images(self, images: list[DatImageInfo]) -> None:
+        prev_path = self._selected_dat.path if self._selected_dat is not None else None
+        self._dat_images = images
         dt = self.query_one("#dat-table", DataTable)
         dt.clear()
+        keep_idx = 0
         for idx, img in enumerate(self._dat_images):
+            if prev_path is not None and img.path == prev_path:
+                keep_idx = idx
             ver = f"v{img.version / 100:.2f} r{img.rev}" if img.valid else "-"
             sz = f"{img.size} B ({img.sectors}s)" if img.valid else f"{img.size} B"
             st = Text("OK", style="green") if img.valid else Text(f"ERR: {img.error[:36]}", style="red")
             dt.add_row(self._target_cell(img), img.rel_path, ver, sz, st, key=str(idx))
         if self._dat_images:
-            self._select_dat_index(0)
+            dt.move_cursor(row=keep_idx)
+            self._select_dat_index(keep_idx)
         else:
             self._selected_dat = None
             self._set_static("#flash-info", "Файлы .dat не найдены в firmware/ и backups/.")
@@ -1204,7 +1289,15 @@ class EightBitDontApp(App):
 
     @on(Button.Pressed, "#btn-flash-cancel")
     def _on_flash_cancel(self) -> None:
-        self._flash_cancel.set()
+        with self._flash_state_lock:
+            if self._flash_critical.is_set():
+                blocked = True
+            else:
+                self._flash_cancel.set()
+                blocked = False
+        if blocked:
+            self.log_event("[WARN] Отмена невозможна: идёт запись во флеш.")
+            return
         self.log_event("[WARN] Запрошена отмена ожидания устройства...")
 
     def _confirm_and_flash(self) -> None:
@@ -1218,54 +1311,100 @@ class EightBitDontApp(App):
         if not img.valid:
             self.log_event(f"[ERR] Образ не прошёл проверку: {img.error}")
             return
+        try:
+            plan = build_flash_plan(img.path, expected_sha256=img.sha256 or None)
+        except Exception as exc:
+            self.log_event(f"[WARN] Файл изменился или повреждён после сканирования: {exc}. Список обновлён.")
+            self._refresh_dat_table()
+            return
+
         auto_boot = self.query_one("#chk-autoboot", Checkbox).value
         force = self.query_one("#chk-force", Checkbox).value
         verify = self.query_one("#chk-verify", Checkbox).value
-        backup_dir = (ROOT / "backups") if self.query_one("#chk-backup", Checkbox).value else None
+        backup_dir = (self._work_dir / "backups") if self.query_one("#chk-backup", Checkbox).value else None
         icon = "🎮 Геймпад" if img.target == "GP" else ("📡 Адаптер 2.4G" if img.target == "AD" else img.target)
+        chk0 = plan.section_checks[0]
 
         body = (
             f"Файл:   {img.rel_path}\n"
-            f"Цель:   {icon} (PID=0x{img.pid:04X}, {img.sectors} сект., {img.size} B)\n"
-            f"CS1/2:  {img.cs1:08X} / {img.cs2:08X} [OK]\n"
+            f"Цель:   {icon} (PID=0x{plan.target_pid:04X}, {plan.sectors} сект., {plan.total_bytes} B)\n"
+            f"CS1/2:  {chk0['cs1']:08X} / {chk0['cs2']:08X} [OK]\n"
+            f"SHA256: {plan.sha256[:16]}...\n"
             f"Опции:  auto_boot={auto_boot}, force={force}, verify={verify}, backup={backup_dir is not None}"
         )
 
         def after_modal(ok: bool | None) -> None:
             if ok and self._begin_task():
-                self._flash_cancel.clear()
+                with self._flash_state_lock:
+                    self._flash_cancel.clear()
+                    self._flash_critical.clear()
+                    self._quit_pending.clear()
                 self._set_flash_buttons(True)
                 self._set_progress("#flash-progress", "#flash-stage", 100, 0, "Подготовка...")
-                self._run_flash(img, auto_boot, force, verify, backup_dir)
+                self._run_flash(plan, auto_boot, force, verify, backup_dir)
 
         self.push_screen(ConfirmModal("Подтверждение прошивки", body, "Прошить [Y]"), after_modal)
+
+    def _finish_flash_ui(self) -> None:
+        self._set_flash_buttons(False)
+        with self._flash_state_lock:
+            pending_quit = self._quit_pending.is_set()
+            self._quit_pending.clear()
+        self._end_task(refresh_devs=not pending_quit)
+        if pending_quit:
+            self.exit()
 
     @work(thread=True)
     def _run_flash(
         self,
-        img: DatImageInfo,
+        plan: FlashPlan,
         auto_boot: bool,
         force: bool,
         verify: bool,
         backup_dir: Path | None,
     ) -> None:
         def on_status(msg: str) -> None:
-            self.call_from_thread(self._set_static, "#flash-stage", msg)
-            self.call_from_thread(self.log_event, f"[FLASH] {msg}")
+            if not self.is_running:
+                return
+            try:
+                self.call_from_thread(self._set_static, "#flash-stage", msg)
+                self.call_from_thread(self.log_event, f"[FLASH] {msg}")
+            except Exception:
+                pass
 
         def on_progress(done: int, total: int, stage: str) -> None:
-            self.call_from_thread(
-                self._set_progress,
-                "#flash-progress",
-                "#flash-stage",
-                total,
-                done,
-                f"{stage} ({done}/{total} B)",
-            )
+            if not self.is_running:
+                return
+            try:
+                self.call_from_thread(
+                    self._set_progress,
+                    "#flash-progress",
+                    "#flash-stage",
+                    total,
+                    done,
+                    f"{stage} ({done}/{total} B)",
+                )
+            except Exception:
+                pass
+
+        def on_phase(ph: str) -> None:
+            if ph == "flashing":
+                with self._flash_state_lock:
+                    if self._flash_cancel.is_set():
+                        return
+                    self._flash_critical.set()
+                if self.is_running:
+                    try:
+                        self.call_from_thread(self._set_flash_cancel_enabled, False)
+                    except Exception:
+                        pass
+            elif ph == "done":
+                with self._flash_state_lock:
+                    self._flash_critical.clear()
 
         try:
             stats = smart_flash(
-                img.path,
+                plan,
                 auto_boot=auto_boot,
                 force_erase=force,
                 verify=verify,
@@ -1273,29 +1412,51 @@ class EightBitDontApp(App):
                 cancel_event=self._flash_cancel,
                 on_status=on_status,
                 on_progress=on_progress,
+                on_phase=on_phase,
             )
+            fin_note = "" if stats.get("finish_status") == REBOOT_CONFIRMED else " [рестарт без ACK]"
             msg = (
                 f"Готово: {stats['total_bytes']} B "
-                f"(written={stats['written_sectors']}, skipped={stats['skipped_sectors']})"
+                f"(written={stats['written_sectors']}, skipped={stats['skipped_sectors']}){fin_note}"
             )
-            self.call_from_thread(self._set_static, "#flash-stage", msg)
-            self.call_from_thread(self.log_event, f"[OK] {msg}")
-            if stats.get("backup_path"):
-                self.call_from_thread(self._refresh_dat_table)
+            if self.is_running:
+                try:
+                    self.call_from_thread(self._set_static, "#flash-stage", msg)
+                    self.call_from_thread(self.log_event, f"[OK] {msg}")
+                    if stats.get("backup_path") and not self._quit_pending.is_set():
+                        self.call_from_thread(self._refresh_dat_table)
+                except Exception:
+                    pass
         except Exception as exc:
-            self.call_from_thread(self._set_static, "#flash-stage", f"Ошибка: {exc}")
-            self.call_from_thread(self.log_event, f"[FAIL] Прошивка: {exc}")
+            if self.is_running:
+                try:
+                    self.call_from_thread(self._set_static, "#flash-stage", f"Ошибка: {exc}")
+                    self.call_from_thread(self.log_event, f"[FAIL] Прошивка: {exc}")
+                except Exception:
+                    pass
         finally:
-            self.call_from_thread(self._set_flash_buttons, False)
-            self.call_from_thread(self._end_task, True)
+            with self._flash_state_lock:
+                self._flash_critical.clear()
+            if self.is_running:
+                try:
+                    self.call_from_thread(self._finish_flash_ui)
+                except Exception:
+                    self._task_active.clear()
+            else:
+                self._task_active.clear()
 
     @on(Select.Changed, "#ad-mode-sel")
     def _on_ad_mode_changed(self, event: Select.Changed) -> None:
         cb = self.query_one("#ad-share-star", Checkbox)
         is_0b22 = event.value == AD_MODE_HID0B22
-        cb.disabled = not is_0b22
-        if not is_0b22:
-            cb.value = False
+        with cb.prevent(Checkbox.Changed):
+            cb.disabled = not is_0b22
+            cb.value = self._ad_share_star if is_0b22 else False
+
+    @on(Checkbox.Changed, "#ad-share-star")
+    def _on_ad_share_star_changed(self, event: Checkbox.Changed) -> None:
+        if self.query_one("#ad-mode-sel", Select).value == AD_MODE_HID0B22:
+            self._ad_share_star = bool(event.value)
 
     @on(Button.Pressed, "#btn-ad-read")
     def _on_ad_read(self) -> None:
@@ -1313,7 +1474,20 @@ class EightBitDontApp(App):
     def _start_adapter_write(self, reboot: bool) -> None:
         mode = int(self.query_one("#ad-mode-sel", Select).value)
         hz = int(self.query_one("#ad-rate-sel", Select).value)
-        share_star = 1 if (mode == AD_MODE_HID0B22 and self.query_one("#ad-share-star", Checkbox).value) else 0
+        share_star = 1 if self._ad_share_star else 0
+        if self._ad_form_stale:
+            body = (
+                "После сброса не удалось перечитать настройки с адаптера (0xA1).\n"
+                "Поля формы могут быть устаревшими.\n\n"
+                f"Всё равно записать {AD_MODE_NAMES.get(mode, mode)} ({hz} Гц)?"
+            )
+
+            def after_modal(ok: bool | None) -> None:
+                if ok and self._begin_task():
+                    self._adapter_write_worker(mode, hz, share_star, reboot)
+
+            self.push_screen(ConfirmModal("Устаревшие поля адаптера", body, "Записать [Y]"), after_modal)
+            return
         if self._begin_task():
             self._adapter_write_worker(mode, hz, share_star, reboot)
 
@@ -1334,13 +1508,29 @@ class EightBitDontApp(App):
         )
 
     def _apply_adapter_ui(self, saved_mode: int, hz: int, flags: int, status_text: str) -> None:
-        self.query_one("#ad-mode-sel", Select).value = saved_mode
-        self.query_one("#ad-rate-sel", Select).value = hz
+        self._ad_share_star = bool(flags & 1)
+        self._ad_form_stale = False
+        mode_sel = self.query_one("#ad-mode-sel", Select)
+        rate_sel = self.query_one("#ad-rate-sel", Select)
         cb = self.query_one("#ad-share-star", Checkbox)
-        cb.disabled = saved_mode != AD_MODE_HID0B22
-        cb.value = bool(flags & 1) if saved_mode == AD_MODE_HID0B22 else False
+        with mode_sel.prevent(Select.Changed), rate_sel.prevent(Select.Changed), cb.prevent(Checkbox.Changed):
+            mode_sel.value = saved_mode
+            rate_sel.value = hz
+            is_0b22 = saved_mode == AD_MODE_HID0B22
+            cb.disabled = not is_0b22
+            cb.value = self._ad_share_star if is_0b22 else False
         self._set_static("#ad-status", status_text)
-        self.log_event(f"[OK] Адаптер считан: {status_text}")
+        self.log_event(f"[OK] Адаптер: {status_text}")
+
+    def _apply_adapter_write_ok(self, msg: str) -> None:
+        self._ad_form_stale = False
+        self._set_static("#ad-status", msg)
+        self.log_event(f"[OK] {msg}")
+
+    def _mark_adapter_stale(self, msg: str) -> None:
+        self._ad_form_stale = True
+        self._set_static("#ad-status", msg)
+        self.log_event(f"[WARN] {msg}")
 
     @work(thread=True)
     def _adapter_read_worker(self) -> None:
@@ -1367,9 +1557,8 @@ class EightBitDontApp(App):
     @work(thread=True)
     def _adapter_write_worker(self, mode: int, hz: int, share_star: int, reboot: bool) -> None:
         try:
-            if share_star and mode != AD_MODE_HID0B22:
-                raise ValueError("SHARE_STAR доступен только в режиме 0B22")
-            flags = (HZ_TO_GIP_RATE[hz] << AD_FLAG_GIP_RATE_SHIFT) | share_star
+            flags = (HZ_TO_GIP_RATE[hz] << AD_FLAG_GIP_RATE_SHIFT) | (1 if share_star else 0)
+            reb_status = None
             with HID_LOCK:
                 tr, cli = open_client_for_target("adapter")
                 try:
@@ -1378,12 +1567,15 @@ class EightBitDontApp(App):
                         raise RuntimeError("Адаптер не на прошивке Adapter v2")
                     cli.set_adapter_mode(mode, flags)
                     if reboot:
-                        cli.reboot()
+                        reb_status = cli.reboot()
                 finally:
                     tr.close()
-            msg = f"Сохранено: {AD_MODE_NAMES[mode]}, {hz} Hz, flags=0x{flags:02X}" + (" + ребут 0xA4" if reboot else " (нужен ребут 0xA4)")
-            self.call_from_thread(self._set_static, "#ad-status", msg)
-            self.call_from_thread(self.log_event, f"[OK] {msg}")
+            if reboot:
+                reb_tail = " + ребут 0xA4" if reb_status == REBOOT_CONFIRMED else " + ребут 0xA4 (связь прервалась до ACK)"
+            else:
+                reb_tail = " (нужен ребут 0xA4)"
+            msg = f"Сохранено: {AD_MODE_NAMES[mode]}, {hz} Hz, flags=0x{flags:02X}{reb_tail}"
+            self.call_from_thread(self._apply_adapter_write_ok, msg)
         except Exception as exc:
             self.call_from_thread(self._set_static, "#ad-status", f"Ошибка: {exc}")
             self.call_from_thread(self.log_event, f"[FAIL] Адаптер: {exc}")
@@ -1401,10 +1593,28 @@ class EightBitDontApp(App):
                         raise RuntimeError(f"Операция '{action}' требует Adapter v2 (получено: {info.profile_name})")
                     if action == "reset":
                         cli.reset_config()
-                        msg = "AdConfigV1 сброшен к Stock XInput (0xA3)."
-                    else:
-                        cli.reboot()
-                        msg = "Отправлен софт-ребут адаптера (0xA4)."
+                        try:
+                            saved_mode, flags = cli.read_adapter_config()
+                        except Exception as read_exc:
+                            self.call_from_thread(
+                                self._mark_adapter_stale,
+                                f"Сброс 0xA3 выполнен, но перечитать 0xA1 не удалось ({read_exc}) — поля формы устарели, нажми «Считать».",
+                            )
+                            return
+                        hz = GIP_RATE_HZ[(flags & AD_FLAG_GIP_RATE_MASK) >> AD_FLAG_GIP_RATE_SHIFT]
+                        dirty = " | НУЖЕН РЕБУТ (0xA4)" if saved_mode != info.active_profile else ""
+                        st = (
+                            f"Сброшен (0xA3) | Active: {info.profile_name} | "
+                            f"Saved: {AD_MODE_NAMES.get(saved_mode)} | {hz} Hz | flags=0x{flags:02X}{dirty}"
+                        )
+                        self.call_from_thread(self._apply_adapter_ui, saved_mode, hz, flags, st)
+                        return
+                    reb_status = cli.reboot()
+                    msg = (
+                        "Софт-ребут адаптера (0xA4) подтверждён."
+                        if reb_status == REBOOT_CONFIRMED
+                        else "Софт-ребут адаптера (0xA4) отправлен, связь прервалась до ACK."
+                    )
                 finally:
                     tr.close()
             self.call_from_thread(self._set_static, "#ad-status", msg)
@@ -1419,36 +1629,63 @@ class EightBitDontApp(App):
         opts = list(PADDLE_BASE_OPTIONS)
         if mask not in PADDLE_BUTTON_BITS.values():
             opts.append((f"Combo (0x{mask:08X})", mask))
-        sel.set_options(opts)
-        sel.value = mask
+        with sel.prevent(Select.Changed):
+            sel.set_options(opts)
+            sel.value = mask
 
-    def _apply_cfg_to_ui(self, cfg: ConfigV1, status_text: str, active_profile: int | None = None) -> None:
-        self._suppress_cfg_sync = True
-        try:
-            self.query_one("#gp-profile-sel", Select).value = cfg.ble_profile
-            self.query_one("#gp-rmode-sel", Select).value = cfg.rumble_mode
-            self.query_one("#gp-lmode-sel", Select).value = cfg.led_mode
-            self.query_one("#gp-flag-ly", Checkbox).value = bool(cfg.flags & FLAG_INV_LY)
-            self.query_one("#gp-flag-ry", Checkbox).value = bool(cfg.flags & FLAG_INV_RY)
-            self.query_one("#gp-flag-star", Checkbox).value = bool(cfg.flags & FLAG_SHARE_STAR)
-            self.query_one("#gp-flag-mac", Checkbox).value = bool(cfg.flags & FLAG_SAME_BDADDR)
-            for i in range(4):
-                self.query_one(f"#gp-g{i}", IntSlider).value = cfg.rumble_gain[i]
-                self.query_one(f"#gp-d{i}", IntSlider).value = cfg.deadzone[i]
-                self._set_paddle_select_mask(i, cfg.paddles[i])
-            if active_profile is not None:
-                self._gp_baseline = ConfigV1(
-                    ble_profile=active_profile,
-                    flags=cfg.flags,
-                    rumble_mode=cfg.rumble_mode,
-                    led_mode=cfg.led_mode,
-                    rumble_gain=cfg.rumble_gain,
-                    deadzone=cfg.deadzone,
-                    paddles=cfg.paddles,
-                )
-            self._set_static("#gp-status", status_text)
-        finally:
-            self._suppress_cfg_sync = False
+    def _write_cfg_widgets(self, cfg: ConfigV1) -> None:
+        prof = self.query_one("#gp-profile-sel", Select)
+        rmode = self.query_one("#gp-rmode-sel", Select)
+        lmode = self.query_one("#gp-lmode-sel", Select)
+        c_ly = self.query_one("#gp-flag-ly", Checkbox)
+        c_ry = self.query_one("#gp-flag-ry", Checkbox)
+        c_star = self.query_one("#gp-flag-star", Checkbox)
+        c_mac = self.query_one("#gp-flag-mac", Checkbox)
+        with (
+            prof.prevent(Select.Changed),
+            rmode.prevent(Select.Changed),
+            lmode.prevent(Select.Changed),
+            c_ly.prevent(Checkbox.Changed),
+            c_ry.prevent(Checkbox.Changed),
+            c_star.prevent(Checkbox.Changed),
+            c_mac.prevent(Checkbox.Changed),
+        ):
+            prof.value = cfg.ble_profile
+            rmode.value = cfg.rumble_mode
+            lmode.value = cfg.led_mode
+            c_ly.value = bool(cfg.flags & FLAG_INV_LY)
+            c_ry.value = bool(cfg.flags & FLAG_INV_RY)
+            c_star.value = bool(cfg.flags & FLAG_SHARE_STAR)
+            c_mac.value = bool(cfg.flags & FLAG_SAME_BDADDR)
+        for i in range(4):
+            self.query_one(f"#gp-g{i}", IntSlider).value = cfg.rumble_gain[i]
+            self.query_one(f"#gp-d{i}", IntSlider).value = cfg.deadzone[i]
+            self._set_paddle_select_mask(i, cfg.paddles[i])
+
+    def _apply_cfg_to_ui(
+        self,
+        cfg: ConfigV1,
+        status_text: str,
+        active_profile: int | None = None,
+        source_target: str | None = None,
+        source_dev_id: str = "",
+    ) -> None:
+        self._write_cfg_widgets(cfg)
+        if source_target is not None:
+            self._gp_source_target = source_target
+            if source_target in ("gp_usb", "gp_24g"):
+                self._gp_drafts[source_target] = cfg
+                self._gp_draft_sources[source_target] = source_target
+        if active_profile is not None and source_target in ("gp_usb", "gp_24g"):
+            same_mac = bool(cfg.flags & FLAG_SAME_BDADDR)
+            self._gp_target_sync[source_target] = GpTargetSync(
+                dev_id=source_dev_id,
+                active_profile=active_profile,
+                boot_same_bdaddr=same_mac,
+                saved_same_bdaddr=same_mac,
+                synced=True,
+            )
+        self._set_static("#gp-status", status_text)
         self._update_cfg_summary()
 
     def _read_cfg_from_ui(self) -> ConfigV1:
@@ -1477,19 +1714,54 @@ class EightBitDontApp(App):
         return cfg
 
     def _update_cfg_summary(self) -> None:
-        if self._suppress_cfg_sync:
-            return
         try:
             cfg = self._read_cfg_from_ui()
         except Exception:
             return
-        needs_reboot = (
-            cfg.ble_profile != self._gp_baseline.ble_profile
-            or ((cfg.flags & FLAG_SAME_BDADDR) != (self._gp_baseline.flags & FLAG_SAME_BDADDR))
-        )
+        target = str(self.query_one("#gp-target-sel", Select).value)
         meta = self.query_one("#gp-live-meta", Static)
+
+        if self._gp_source_target is not None and self._gp_source_target != target:
+            src_lbl = GP_TARGET_LABELS.get(self._gp_source_target, self._gp_source_target)
+            tgt_lbl = GP_TARGET_LABELS.get(target, target)
+            meta.set_class(True, "reboot")
+            meta.update(f"Черновик (источник: {src_lbl}) не синхронизирован с «{tgt_lbl}» — при записи потребуется подтверждение")
+            return
+
+        sync = self._gp_target_sync.get(target)
+        if sync is not None and sync.synced and sync.active_profile is None:
+            meta.set_class(True, "reboot")
+            meta.update("Активный профиль после ребута не подтверждён — нажми «Считать»")
+            return
+
+        if sync is not None and sync.synced:
+            cur_mac = bool(cfg.flags & FLAG_SAME_BDADDR)
+            mac_changed = (
+                (sync.boot_same_bdaddr is not None and cur_mac != sync.boot_same_bdaddr)
+                or (sync.saved_same_bdaddr is not None and sync.boot_same_bdaddr is not None and sync.saved_same_bdaddr != sync.boot_same_bdaddr)
+            )
+            needs_reboot = (cfg.ble_profile != sync.active_profile) or mac_changed
+        else:
+            needs_reboot = (cfg.ble_profile != PROFILE_0B22) or bool(cfg.flags & FLAG_SAME_BDADDR)
+
         meta.set_class(needs_reboot, "reboot")
         meta.update("Нужна перезагрузка после записи" if needs_reboot else "Изменения применятся сразу")
+
+    @on(Select.Changed, "#gp-target-sel")
+    def _on_gp_target_changed(self, event: Select.Changed) -> None:
+        new_target = str(event.value)
+        if new_target == self._gp_current_target:
+            return
+        try:
+            self._gp_drafts[self._gp_current_target] = self._read_cfg_from_ui()
+            self._gp_draft_sources[self._gp_current_target] = self._gp_source_target
+        except Exception:
+            pass
+        self._gp_current_target = new_target
+        if new_target in self._gp_drafts:
+            self._write_cfg_widgets(self._gp_drafts[new_target])
+            self._gp_source_target = self._gp_draft_sources.get(new_target)
+        self._update_cfg_summary()
 
     @on(IntSlider.Changed)
     def _on_slider_changed(self) -> None:
@@ -1504,12 +1776,8 @@ class EightBitDontApp(App):
         self._update_cfg_summary()
 
     def _apply_gain_preset(self, vals: tuple[int, int, int, int]) -> None:
-        self._suppress_cfg_sync = True
-        try:
-            for i, v in enumerate(vals):
-                self.query_one(f"#gp-g{i}", IntSlider).value = v
-        finally:
-            self._suppress_cfg_sync = False
+        for i, v in enumerate(vals):
+            self.query_one(f"#gp-g{i}", IntSlider).value = v
         self._update_cfg_summary()
 
     @on(Button.Pressed, "#btn-gain-100")
@@ -1564,7 +1832,11 @@ class EightBitDontApp(App):
 
     @on(Button.Pressed, "#btn-gp-defaults")
     def _on_gp_defaults(self) -> None:
-        self._apply_cfg_to_ui(ConfigV1(), "Редактор сброшен к дефолтам (не записано на геймпад)")
+        self._apply_cfg_to_ui(
+            ConfigV1(),
+            "Редактор сброшен к дефолтам (не записано на геймпад)",
+            source_target="defaults",
+        )
 
     @on(Button.Pressed, "#btn-gp-read")
     def _on_gp_read(self) -> None:
@@ -1587,6 +1859,23 @@ class EightBitDontApp(App):
             self.log_event(f"[FAIL] Валидация ConfigV1: {exc}")
             return
         target = str(self.query_one("#gp-target-sel", Select).value)
+        if self._gp_source_target != target:
+            src_lbl = GP_TARGET_LABELS.get(self._gp_source_target or "", "не считан с устройства")
+            tgt_lbl = GP_TARGET_LABELS.get(target, target)
+            body = (
+                f"Источник формы: {src_lbl}\n"
+                f"Цель записи:    {tgt_lbl}\n\n"
+                "Форма не синхронизирована с выбранным транспортом.\n"
+                "Перенести и записать текущие значения на выбранный геймпад?"
+            )
+
+            def after_modal(ok: bool | None) -> None:
+                if ok and self._begin_task():
+                    self._gp_write_worker(target, cfg, reboot)
+
+            self.push_screen(ConfirmModal("Перенос ConfigV1", body, "Записать [Y]"), after_modal)
+            return
+
         if self._begin_task():
             self._gp_write_worker(target, cfg, reboot)
 
@@ -1615,7 +1904,7 @@ class EightBitDontApp(App):
             cfg = self._read_cfg_from_ui()
             p = Path(self.query_one("#gp-json-path", Input).value.strip() or "cfg.json")
             if not p.is_absolute():
-                p = ROOT / p
+                p = self._work_dir / p
             p.parent.mkdir(parents=True, exist_ok=True)
             cfg.save_json(p)
             self.log_event(f"[OK] Конфиг экспортирован в {p}")
@@ -1627,12 +1916,120 @@ class EightBitDontApp(App):
         try:
             p = Path(self.query_one("#gp-json-path", Input).value.strip() or "cfg.json")
             if not p.is_absolute():
-                p = ROOT / p
+                p = self._work_dir / p
             cfg = ConfigV1.load_json(p)
-            self._apply_cfg_to_ui(cfg, f"Загружен из {p.name} (не записан на геймпад)")
+            self._apply_cfg_to_ui(cfg, f"Загружен из {p.name} (не записан на геймпад)", source_target="import")
             self.log_event(f"[OK] Конфиг загружен из {p}")
         except Exception as exc:
             self.log_event(f"[FAIL] Импорт JSON: {exc}")
+
+    def _poll_gp_post_reboot(self, target: str) -> tuple[int | None, ConfigV1 | None, str]:
+        for attempt in range(self.REBOOT_POLL_ATTEMPTS):
+            if attempt > 0 and self.REBOOT_POLL_DELAY > 0:
+                time.sleep(self.REBOOT_POLL_DELAY)
+            if not self.is_running:
+                return None, None, ""
+            try:
+                with HID_LOCK:
+                    tr, cli = open_client_for_target(target)
+                    try:
+                        info = cli.get_info()
+                        if info.is_dumper or info.is_adapter_v2:
+                            return None, None, ""
+                        polled_cfg = cli.read_config()
+                        return info.active_profile, polled_cfg, getattr(tr, "device_id", "")
+                    finally:
+                        tr.close()
+            except Exception:
+                continue
+        return None, None, ""
+
+    def _apply_gp_post_write(
+        self,
+        target: str,
+        cfg: ConfigV1,
+        dev_id: str,
+        reboot: bool,
+        active_profile: int | None,
+        prev_same_bdaddr: bool | None,
+        polled_cfg: ConfigV1 | None,
+        status_msg: str,
+    ) -> None:
+        saved_mac = bool(cfg.flags & FLAG_SAME_BDADDR)
+        if reboot:
+            if active_profile is not None:
+                boot_mac = bool(polled_cfg.flags & FLAG_SAME_BDADDR) if polled_cfg is not None else saved_mac
+                self._gp_target_sync[target] = GpTargetSync(
+                    dev_id=dev_id,
+                    active_profile=active_profile,
+                    boot_same_bdaddr=boot_mac,
+                    saved_same_bdaddr=boot_mac,
+                    synced=True,
+                )
+            else:
+                self._gp_target_sync[target] = GpTargetSync(
+                    dev_id=dev_id,
+                    active_profile=None,
+                    boot_same_bdaddr=None,
+                    saved_same_bdaddr=saved_mac,
+                    synced=True,
+                )
+        else:
+            existing = self._gp_target_sync.get(target)
+            boot_mac = (
+                existing.boot_same_bdaddr
+                if (existing is not None and existing.synced and existing.boot_same_bdaddr is not None)
+                else prev_same_bdaddr
+            )
+            self._gp_target_sync[target] = GpTargetSync(
+                dev_id=dev_id,
+                active_profile=active_profile,
+                boot_same_bdaddr=boot_mac,
+                saved_same_bdaddr=saved_mac,
+                synced=True,
+            )
+
+        self._gp_drafts[target] = cfg
+        self._gp_draft_sources[target] = target
+        if self._gp_current_target == target:
+            self._gp_source_target = target
+        self._set_static("#gp-status", status_msg)
+        self._update_cfg_summary()
+        self.log_event(f"[OK] {status_msg}")
+
+    def _apply_gp_post_reboot(
+        self,
+        target: str,
+        new_active_profile: int | None,
+        polled_cfg: ConfigV1 | None,
+        dev_id: str,
+        msg: str,
+    ) -> None:
+        prev = self._gp_target_sync.get(target)
+        if new_active_profile is not None:
+            boot_mac = (
+                bool(polled_cfg.flags & FLAG_SAME_BDADDR)
+                if polled_cfg is not None
+                else (prev.saved_same_bdaddr if prev is not None else None)
+            )
+            self._gp_target_sync[target] = GpTargetSync(
+                dev_id=dev_id,
+                active_profile=new_active_profile,
+                boot_same_bdaddr=boot_mac,
+                saved_same_bdaddr=boot_mac,
+                synced=True,
+            )
+        else:
+            self._gp_target_sync[target] = GpTargetSync(
+                dev_id=dev_id,
+                active_profile=None,
+                boot_same_bdaddr=None,
+                saved_same_bdaddr=prev.saved_same_bdaddr if prev is not None else None,
+                synced=True,
+            )
+        self._set_static("#gp-status", msg)
+        self._update_cfg_summary()
+        self.log_event(f"[OK] {msg}")
 
     @work(thread=True)
     def _gp_read_worker(self, target: str) -> None:
@@ -1640,6 +2037,7 @@ class EightBitDontApp(App):
             with HID_LOCK:
                 tr, cli = open_client_for_target(target)
                 try:
+                    dev_id = getattr(tr, "device_id", "")
                     info = cli.get_info()
                     if info.is_dumper or info.is_adapter_v2:
                         raise RuntimeError(f"Нужен геймпад MultiV2 (получено: {info.profile_name})")
@@ -1647,7 +2045,7 @@ class EightBitDontApp(App):
                 finally:
                     tr.close()
             st = f"MultiV2 v{info.version} | Active: {info.profile_name} | target={target}"
-            self.call_from_thread(self._apply_cfg_to_ui, cfg, st, info.active_profile)
+            self.call_from_thread(self._apply_cfg_to_ui, cfg, st, info.active_profile, target, dev_id)
             self.call_from_thread(self.log_event, f"[OK] {st}")
         except Exception as exc:
             self.call_from_thread(self._set_static, "#gp-status", f"Ошибка: {exc}")
@@ -1658,20 +2056,53 @@ class EightBitDontApp(App):
     @work(thread=True)
     def _gp_write_worker(self, target: str, cfg: ConfigV1, reboot: bool) -> None:
         try:
+            reb_status = None
+            prev_same_bdaddr: bool | None = None
             with HID_LOCK:
                 tr, cli = open_client_for_target(target)
                 try:
+                    dev_id = getattr(tr, "device_id", "")
                     info = cli.get_info()
                     if info.is_dumper or info.is_adapter_v2:
                         raise RuntimeError(f"Запись ConfigV1 требует MultiV2 (получено: {info.profile_name})")
+                    active_before = info.active_profile
+                    if not reboot:
+                        try:
+                            prev_cfg = cli.read_config()
+                            prev_same_bdaddr = bool(prev_cfg.flags & FLAG_SAME_BDADDR)
+                        except Exception:
+                            prev_same_bdaddr = None
                     cli.write_config(cfg)
                     if reboot:
-                        cli.reboot()
+                        reb_status = cli.reboot()
                 finally:
                     tr.close()
-            msg = "ConfigV1 записан в DataFlash" + (" + ребут 0xA4" if reboot else "")
-            self.call_from_thread(self._set_static, "#gp-status", msg)
-            self.call_from_thread(self.log_event, f"[OK] {msg}")
+
+            polled_cfg: ConfigV1 | None = None
+            new_active: int | None = active_before
+            if reboot:
+                polled_prof, polled_cfg, polled_dev = self._poll_gp_post_reboot(target)
+                new_active = polled_prof
+                if polled_dev:
+                    dev_id = polled_dev
+                ack_note = "" if reb_status == REBOOT_CONFIRMED else " (связь прервалась до ACK)"
+                if new_active is not None:
+                    msg = f"ConfigV1 записан + ребут 0xA4{ack_note} | Active: {PROFILE_NAMES.get(new_active, new_active)}"
+                else:
+                    msg = f"ConfigV1 записан + ребут 0xA4{ack_note} (активный профиль не подтверждён)"
+            else:
+                msg = "ConfigV1 записан в DataFlash"
+            self.call_from_thread(
+                self._apply_gp_post_write,
+                target,
+                cfg,
+                dev_id,
+                reboot,
+                new_active,
+                prev_same_bdaddr,
+                polled_cfg,
+                msg,
+            )
         except Exception as exc:
             self.call_from_thread(self._set_static, "#gp-status", f"Ошибка: {exc}")
             self.call_from_thread(self.log_event, f"[FAIL] Запись ConfigV1: {exc}")
@@ -1684,20 +2115,34 @@ class EightBitDontApp(App):
             with HID_LOCK:
                 tr, cli = open_client_for_target(target)
                 try:
+                    dev_id = getattr(tr, "device_id", "")
                     info = cli.get_info()
                     if info.is_dumper or info.is_adapter_v2:
                         raise RuntimeError(f"Команда '{action}' требует MultiV2 (получено: {info.profile_name})")
                     if action == "reset":
                         cli.reset_config()
                         cfg = cli.read_config()
-                        self.call_from_thread(self._apply_cfg_to_ui, cfg, "ConfigV1 сброшен к дефолтам", info.active_profile)
-                        msg = "ConfigV1 сброшен (0xA3)."
-                    else:
-                        cli.reboot()
-                        msg = "Отправлен софт-ребут геймпада (0xA4)."
+                        self.call_from_thread(
+                            self._apply_cfg_to_ui,
+                            cfg,
+                            "ConfigV1 сброшен к дефолтам",
+                            info.active_profile,
+                            target,
+                            dev_id,
+                        )
+                        self.call_from_thread(self.log_event, "[OK] ConfigV1 сброшен (0xA3).")
+                        return
+                    reb_status = cli.reboot()
                 finally:
                     tr.close()
-            self.call_from_thread(self.log_event, f"[OK] {msg}")
+
+            polled_prof, polled_cfg, polled_dev = self._poll_gp_post_reboot(target)
+            ack_note = "подтверждён" if reb_status == REBOOT_CONFIRMED else "отправлен (связь прервалась до ACK)"
+            if polled_prof is not None:
+                msg = f"Софт-ребут (0xA4) {ack_note} | Active: {PROFILE_NAMES.get(polled_prof, polled_prof)}"
+            else:
+                msg = f"Софт-ребут (0xA4) {ack_note}"
+            self.call_from_thread(self._apply_gp_post_reboot, target, polled_prof, polled_cfg, polled_dev or dev_id, msg)
         except Exception as exc:
             self.call_from_thread(self.log_event, f"[FAIL] Геймпад {action}: {exc}")
         finally:
@@ -1706,7 +2151,7 @@ class EightBitDontApp(App):
     def _start_service_op(self, op: str) -> None:
         target = str(self.query_one("#svc-target-sel", Select).value)
         out_dir_raw = self.query_one("#svc-out-dir", Input).value.strip() or "backups"
-        out_dir = Path(out_dir_raw) if Path(out_dir_raw).is_absolute() else (ROOT / out_dir_raw)
+        out_dir = Path(out_dir_raw) if Path(out_dir_raw).is_absolute() else (self._work_dir / out_dir_raw)
         if self._begin_task():
             if op == "dump_df":
                 self._set_progress("#svc-progress", "#svc-stage", 0x1000, 0, "Чтение DataFlash...")
@@ -1784,8 +2229,12 @@ class EightBitDontApp(App):
                         info = cli.get_info()
                         if info.is_dumper:
                             raise RuntimeError("Ребут 0xA4 не поддерживается на Service Dumper")
-                        cli.reboot()
-                        msg = "Soft reboot (0xA4) подтверждён."
+                        reb_status = cli.reboot()
+                        msg = (
+                            "Soft reboot (0xA4) подтверждён."
+                            if reb_status == REBOOT_CONFIRMED
+                            else "Soft reboot (0xA4) отправлен, но связь прервалась до ACK."
+                        )
                     elif op == "enter_boot":
                         cli.enter_bootloader()
                         msg = "Команда входа в BOOT (0x50) отправлена."
@@ -1835,21 +2284,27 @@ class EightBitDontApp(App):
     @work(thread=True)
     def _run_build_worker(self, key: str) -> None:
         def emit(line: str) -> None:
-            self.call_from_thread(self._write_build_line, line)
+            if self.is_running:
+                self.call_from_thread(self._write_build_line, line)
 
         try:
             ok = run_build_preset(key, on_line=emit, controller=self._build_ctrl)
-            if ok:
-                self.call_from_thread(self._refresh_dat_table)
-                self.call_from_thread(self.log_event, f"[OK] Задача {key} завершена, список .dat обновлён.")
-            else:
-                self.call_from_thread(self.log_event, f"[FAIL] Задача {key} завершилась с ошибкой или отменена.")
+            if self.is_running:
+                if ok:
+                    self.call_from_thread(self._refresh_dat_table)
+                    self.call_from_thread(self.log_event, f"[OK] Задача {key} завершена, список .dat обновлён.")
+                else:
+                    self.call_from_thread(self.log_event, f"[FAIL] Задача {key} завершилась с ошибкой или отменена.")
         except Exception as exc:
-            emit(f"[ERROR] {exc}")
-            self.call_from_thread(self.log_event, f"[FAIL] Build {key}: {exc}")
+            if self.is_running:
+                emit(f"[ERROR] {exc}")
+                self.call_from_thread(self.log_event, f"[FAIL] Build {key}: {exc}")
         finally:
-            self.call_from_thread(self._set_build_buttons, False)
-            self.call_from_thread(self._end_task, False)
+            if self.is_running:
+                self.call_from_thread(self._set_build_buttons, False)
+                self.call_from_thread(self._end_task, False)
+            else:
+                self._task_active.clear()
 
 
 def main() -> None:

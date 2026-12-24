@@ -246,8 +246,18 @@ def run_all():
     except OSError:
         assert fatal_tr.writes == 1
 
-    # reboot() ACK 0x00 (with route bit7), rejection 0x01, and timeout
-    VendorHidClient(StaticTransport(bytes([0x02, 0x80, 0xA4, 0x00]).ljust(64, b"\x00"))).reboot()
+    # reboot() ACK 0x00 (with route bit7), disconnect unconfirmed, rejection 0x01, and timeout
+    from core.flasher import REBOOT_CONFIRMED, REBOOT_DISCONNECTED
+
+    class DisconnectOnReadTransport(HidTransport):
+        def write(self, data: bytes) -> None:
+            pass
+
+        def read(self, timeout_ms: int = 100) -> bytes:
+            raise OSError("USB device vanished")
+
+    assert VendorHidClient(StaticTransport(bytes([0x02, 0x80, 0xA4, 0x00]).ljust(64, b"\x00"))).reboot() == REBOOT_CONFIRMED
+    assert VendorHidClient(DisconnectOnReadTransport()).reboot() == REBOOT_DISCONNECTED
     try:
         VendorHidClient(StaticTransport(bytes([0x02, 0x00, 0xA4, 0x01]).ljust(64, b"\x00"))).reboot()
         raise AssertionError("Expected OSError when device rejects reboot (status=1)")

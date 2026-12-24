@@ -130,8 +130,10 @@ def run_tests():
     )
     assert parse_hid_report_caps(prio_desc) == (0x02, 0x81, 64, 64)
 
-    stock_dat = ROOT / "firmware" / "Ultimate_3C_Plus_r79_V1.02.dat"
-    patched_dat = ROOT / "firmware" / "Ultimate_3C_Plus_r79_V1.02_XboxElite2.dat"
+    from tests.test_patch_sim import find_stock_dat
+
+    stock_dat = find_stock_dat()
+    patched_dat = stock_dat.with_name(f"{stock_dat.stem}_XboxElite2.dat")
     stock_secs = parse_dat(stock_dat)
     assert len(stock_secs) == 1 and stock_secs[0].base_addr == 0x6000 and stock_secs[0].addr_flag == 0
     chk = verify_dat_section(stock_secs[0])
@@ -479,10 +481,90 @@ def run_tests():
         assert wait_for_bootloader(timeout_s=0.0, boot_pids=(0x2068,)) is boot_ad
         flasher_mod.enumerate_devices = lambda: [boot_ser_match]
         assert wait_for_bootloader(timeout_s=0.0, boot_pids=(0x2068,)) is None
+
+        # C1 in wait_for_bootloader: SER1 must NOT match SER10 or path substring
+        boot_ser10 = {"role": "boot", "vendor_id": 0x2DC8, "product_id": 0x2065, "path": b"dev/SER1_path", "serial_number": "SER10"}
+        flasher_mod.enumerate_devices = lambda: [boot_ser10]
+        try:
+            wait_for_bootloader(timeout_s=0.0, selector="SER1", allow_empty_serial=True, existing_paths=set())
+            raise AssertionError("Expected rejection of SER10 when bound to SER1")
+        except RuntimeError:
+            pass
     finally:
         flasher_mod.enumerate_devices = old_enum
         flasher_mod.time.sleep = old_sleep
     print("[PASS] wait_for_bootloader empty-serial fallback, pre-existing skip, and ambiguity guards")
+
+    from core.flasher import (
+        REBOOT_CONFIRMED,
+        REBOOT_DISCONNECTED,
+        build_flash_plan,
+    )
+    from r79_tool import decrypt_payload, encrypt_dat, fix_checksums, load_seed_table
+
+    # H1: out_len 32 and 63 must fail before any ERASE
+    for bad_out_len in (32, 63):
+        tr_short = MockBootloaderTransport()
+        tr_short.out_len = bad_out_len
+        try:
+            BootloaderClient(tr_short, sleep_fn=lambda _: None).flash_sections(tiny)
+            raise AssertionError(f"Expected ValueError for out_len={bad_out_len}")
+        except ValueError:
+            assert tr_short.erased_addrs == [] and not tr_short.finished
+
+    # H3 + L3: decrypted 0x6004/0x6006/0x6008 VID/PID mismatch, non-0x6000 base, mixed PIDs
+    seed = load_seed_table()
+    stock_raw = stock_dat.read_bytes()
+    dec_gp = bytearray(decrypt_payload(stock_raw[28:], seed))
+    for off, xor_val in ((4, 0x0001), (6, 0x0001), (8, 0x0001)):
+        tampered = bytearray(dec_gp)
+        v = struct.unpack_from("<H", tampered, off)[0] ^ xor_val
+        struct.pack_into("<H", tampered, off, v)
+        tampered_fixed = fix_checksums(bytes(tampered))
+        reenc = encrypt_dat(stock_raw[:28], tampered_fixed, seed)
+        try:
+            build_flash_plan(reenc, seed=seed)
+            raise AssertionError(f"Expected H3 app header rejection for offset {off}")
+        except ValueError:
+            pass
+
+    non_app_hdr = bytearray(stock_raw[:28])
+    struct.pack_into("<I", non_app_hdr, 4, 0x7000)
+    try:
+        build_flash_plan(bytes(non_app_hdr) + stock_raw[28:], seed=seed)
+        raise AssertionError("Expected non-0x6000 section rejection")
+    except ValueError:
+        pass
+
+    plan_ok = build_flash_plan(stock_dat, seed=seed)
+    assert plan_ok.target_pid == 0x2066 and plan_ok.expected_boot_pids == (0x2065,)
+
+    # M5: finish() distinguishes CONFIRMED, DISCONNECTED_UNCONFIRMED, explicit rejection, and timeout
+    assert BootloaderClient(MockBootloaderTransport(), sleep_fn=lambda _: None).finish() == REBOOT_CONFIRMED
+    assert BootloaderClient(EarlyRebootFinishTransport(), sleep_fn=lambda _: None).finish() == REBOOT_DISCONNECTED
+
+    class RejectFinishTransport(MockBootloaderTransport):
+        def write(self, data: bytes) -> None:
+            if struct.unpack_from("<H", data, 2)[0] == OP_FINISH:
+                self._reply(OP_FINISH, 0x0005)
+            else:
+                super().write(data)
+
+    try:
+        BootloaderClient(RejectFinishTransport(), sleep_fn=lambda _: None).finish()
+        raise AssertionError("Expected OSError on OP_FINISH rejection")
+    except OSError:
+        pass
+
+    # H4: exception inside on_progress callback must NOT abort flashing between ERASE and OP_FINISH
+    tr_cb = MockBootloaderTransport(busy_polls=0)
+    def bad_progress(done, total, stage):
+        if stage.startswith("write"):
+            raise RuntimeError("UI widget exploded")
+    st_cb = BootloaderClient(tr_cb, sleep_fn=lambda _: None).flash_sections(tiny, on_progress=bad_progress)
+    assert tr_cb.finished and st_cb["written_sectors"] == 1
+
+    print("[PASS] H1/H3/M5/C1 flasher guards (out_len, app VID:PID, finish status, exact serial)")
 
     print("\nALL FLASHER TESTS PASSED")
 

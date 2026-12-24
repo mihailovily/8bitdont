@@ -47,16 +47,6 @@ def va_to_file_off_v2(va: int) -> int:
     raise ValueError(f"Unmapped VA: 0x{va:08X}")
 
 
-def parse_elf_v2(elf_bytes: bytes):
-    import build as bmod
-    old = bmod.ALLOWED_SECTIONS
-    bmod.ALLOWED_SECTIONS = set(V2_SECTIONS)
-    try:
-        return parse_elf(elf_bytes)
-    finally:
-        bmod.ALLOWED_SECTIONS = old
-
-
 def main():
     parser = argparse.ArgumentParser(description="Compile v2 multi-profile firmware patch")
     parser.add_argument("--gcc", help="Path to riscv-none-elf-gcc")
@@ -101,7 +91,7 @@ def main():
         if res.returncode != 0:
             raise RuntimeError(f"v2 build failed:\n{res.stderr or res.stdout}")
 
-        sections, symbols = parse_elf_v2(elf_path.read_bytes())
+        sections, symbols = parse_elf(elf_path.read_bytes(), allowed_sections=set(V2_SECTIONS))
 
     expected_syms = {
         "hook_led_entry":        0x00010334,

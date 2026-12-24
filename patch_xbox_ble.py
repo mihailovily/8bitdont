@@ -1,10 +1,12 @@
 import argparse
+import contextlib
 import ctypes
 import hashlib
 import json
 import os
 import struct
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -474,7 +476,58 @@ def apply_patches(orig_bin: bytes, profile: str, profiles: dict | None = None):
     return patched_bin, meta
 
 
-def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profiles: dict | None = None):
+def publish_verified_pair(
+    out_dat: Path,
+    dat_bytes: bytes,
+    out_bin: Path,
+    bin_bytes: bytes,
+    verify_fn,
+) -> None:
+    out_dat.parent.mkdir(parents=True, exist_ok=True)
+    if out_bin.parent != out_dat.parent:
+        out_bin.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.ExitStack() as stack:
+        tmp_dat_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=out_dat.parent, prefix=".8bitdont_tmp_")))
+        tmp_bin_dir = (
+            tmp_dat_dir
+            if out_bin.parent == out_dat.parent
+            else Path(stack.enter_context(tempfile.TemporaryDirectory(dir=out_bin.parent, prefix=".8bitdont_tmp_")))
+        )
+        tmp_dat = tmp_dat_dir / out_dat.name
+        tmp_bin = tmp_bin_dir / out_bin.name
+        tmp_dat.write_bytes(dat_bytes)
+        tmp_bin.write_bytes(bin_bytes)
+        verify_fn(tmp_dat, tmp_bin)
+
+        had_dat = out_dat.is_file()
+        bak_dat: Path | None = None
+        if had_dat:
+            bak_dir = tmp_dat_dir / ".bak"
+            bak_dir.mkdir()
+            bak_dat = bak_dir / out_dat.name
+            bak_dat.write_bytes(out_dat.read_bytes())
+
+        os.replace(tmp_dat, out_dat)
+        try:
+            os.replace(tmp_bin, out_bin)
+        except BaseException:
+            try:
+                if had_dat and bak_dat is not None:
+                    os.replace(bak_dat, out_dat)
+                else:
+                    out_dat.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+
+def patch_firmware(
+    dat_path: Path,
+    seed_path: Path,
+    profile: str = "0b13",
+    profiles: dict | None = None,
+    output_dir: Path | None = None,
+):
     profiles = profiles or get_profiles()
     if profile not in profiles:
         raise ValueError(f"Profile {profile!r} is not built (run csrc/build.py or csrc/build_v2.py)")
@@ -556,25 +609,24 @@ def patch_firmware(dat_path: Path, seed_path: Path, profile: str = "0b13", profi
         struct.pack_into("<I", out_hdr, 8, len(patched_bin))
     out_hdr = bytes(out_hdr)
 
-    out_dat = dat_path.with_name(f"{dat_path.stem}{cfg['suffix']}.dat")
-    out_bin = dat_path.with_name(f"{dat_path.stem}{cfg['suffix']}.bin")
+    dest_dir = output_dir if output_dir is not None else dat_path.parent
+    out_dat = dest_dir / f"{dat_path.stem}{cfg['suffix']}.dat"
+    out_bin = dest_dir / f"{dat_path.stem}{cfg['suffix']}.bin"
 
     encrypted = encrypt_dat(out_hdr, patched_bin, seed)
-    out_dat.write_bytes(encrypted)
-    try:
-        out_bin.write_bytes(patched_bin)
-        UI.log("STEP", f"Wrote {out_dat.name}", f"({len(encrypted)} bytes)")
 
-        rt_hdr, rt_bin = decrypt_dat(str(out_dat), seed)
+    def _verify_pair(tmp_dat: Path, tmp_bin: Path) -> None:
+        rt_hdr, rt_bin = decrypt_dat(str(tmp_dat), seed)
         if rt_hdr != out_hdr or rt_bin != patched_bin:
             raise RuntimeError("Round-trip mismatch after re-encryption")
         _, rcs1_s, rcs1_c, rcs2_s, rcs2_c = calc_checksums(rt_bin)
         if rcs1_s != rcs1_c or rcs2_s != rcs2_c:
             raise RuntimeError("Checksum mismatch after disk round-trip")
-    except Exception:
-        out_dat.unlink(missing_ok=True)
-        out_bin.unlink(missing_ok=True)
-        raise
+        if tmp_bin.read_bytes() != patched_bin:
+            raise RuntimeError("Patched .bin verification mismatch")
+
+    publish_verified_pair(out_dat, encrypted, out_bin, patched_bin, _verify_pair)
+    UI.log("STEP", f"Wrote {out_dat.name}", f"({len(encrypted)} bytes)")
 
     out_sha = hashlib.sha256(encrypted).hexdigest()[:16]
     UI.log("OK", "Disk round-trip decryption matched bit-for-bit")
@@ -609,6 +661,7 @@ def main():
         type=str.lower,
         help="Target firmware profile (0b13/series, 0b22/elite, v2/multi, or dumper)",
     )
+    parser.add_argument("-o", "--output-dir", type=Path, help="Directory to write patched .dat/.bin outputs")
     args = parser.parse_args()
 
     UI.init()
@@ -629,7 +682,7 @@ def main():
         else:
             dat_path = select_dat_file(Path.cwd(), script_dir, profiles)
         profile = PROFILE_ALIASES[args.profile] if args.profile else select_profile(profiles)
-        patch_firmware(dat_path, seed_path, profile, profiles)
+        patch_firmware(dat_path, seed_path, profile, profiles, output_dir=args.output_dir)
     except KeyboardInterrupt:
         print()
         UI.log("WARN", "Cancelled by user")

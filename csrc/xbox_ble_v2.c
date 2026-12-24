@@ -75,9 +75,11 @@ typedef struct {
     uint8_t   ble_connected;
     uint8_t   tmos_action;
     uint8_t   rumble_mirrored;
+    uint8_t   persist_io_err;
+    uint8_t   _pad[3];
 } V2State;
 
-_Static_assert(sizeof(V2State) == 72, "V2State must be 72 bytes");
+_Static_assert(sizeof(V2State) == 76, "V2State must be 76 bytes");
 _Static_assert(__builtin_offsetof(V2State, persist.cfg) == 8, "cfg offset");
 _Static_assert(__builtin_offsetof(V2State, persist.cfg.led_mode) == 15, "led_mode offset");
 _Static_assert(__builtin_offsetof(V2State, active_profile) == 64, "active_profile offset");
@@ -115,6 +117,8 @@ V2State g_v2 = {
     .ble_connected  = 0u,
     .tmos_action    = 0u,
     .rumble_mirrored = 0u,
+    .persist_io_err = 0u,
+    ._pad           = { 0u, 0u, 0u },
 };
 
 __attribute__((section(".rmap_0b22"), used))
@@ -248,6 +252,70 @@ static int persist_validate(const PersistV2 *p) {
 }
 
 __attribute__((section(".tail_text"), noinline))
+static void sync_paddles_to_ram(void) {
+    byte_copy((volatile uint8_t *)RAM_REMAP_BASE, (const uint8_t *)g_v2.persist.cfg.paddles, sizeof(g_v2.persist.cfg.paddles));
+}
+
+__attribute__((section(".tail_text"), noinline))
+static uint8_t persist_read_state(PersistV2 *out, uint8_t *out_slot) {
+    PersistV2 sa __attribute__((aligned(4)));
+    PersistV2 sb __attribute__((aligned(4)));
+    uint8_t ra = stock_df_read(PERSIST_SLOT_A, &sa, sizeof(PersistV2), 0u);
+    uint8_t rb = stock_df_read(PERSIST_SLOT_B, &sb, sizeof(PersistV2), 0u);
+    int va = (ra == 0u) && persist_validate(&sa);
+    int vb = (rb == 0u) && persist_validate(&sb);
+
+    if (va && (!vb || (int32_t)(sa.seq - sb.seq) >= 0)) {
+        byte_copy((volatile uint8_t *)out, (const uint8_t *)&sa, sizeof(PersistV2));
+        *out_slot = 0u;
+        return (ra != 0u || rb != 0u) ? 1u : 0u;
+    }
+    if (vb) {
+        byte_copy((volatile uint8_t *)out, (const uint8_t *)&sb, sizeof(PersistV2));
+        *out_slot = 1u;
+        return (ra != 0u || rb != 0u) ? 1u : 0u;
+    }
+
+    for (uint32_t i = 0; i < sizeof(out->bd_addr); i++) {
+        ((uint8_t *)out->bd_addr)[i] = 0u;
+    }
+    out->magic = PERSIST_MAGIC;
+    out->seq   = 0u;
+    *out_slot  = 1u;
+    if (ra != 0u || rb != 0u) {
+        cfg_set_defaults(&out->cfg);
+        return 1u;
+    }
+
+    ConfigV1 legacy __attribute__((aligned(4)));
+    if (stock_df_read(CFG_DF_OFFSET, &legacy, sizeof(ConfigV1), 0u) != 0u) {
+        cfg_set_defaults(&out->cfg);
+        return 1u;
+    }
+    if (cfg_validate(&legacy)) {
+        byte_copy((volatile uint8_t *)&out->cfg, (const uint8_t *)&legacy, sizeof(ConfigV1));
+    } else {
+        cfg_set_defaults(&out->cfg);
+    }
+    return 0u;
+}
+
+__attribute__((section(".tail_text"), noinline))
+static uint8_t persist_sync_from_disk(void) {
+    if (!g_v2.persist_io_err) return 0u;
+    PersistV2 disk __attribute__((aligned(4)));
+    uint8_t slot;
+    if (persist_read_state(&disk, &slot) != 0u) {
+        return 1u;
+    }
+    byte_copy((volatile uint8_t *)&g_v2.persist, (const uint8_t *)&disk, sizeof(PersistV2));
+    g_v2.active_slot    = slot;
+    g_v2.persist_io_err = 0u;
+    sync_paddles_to_ram();
+    return 0u;
+}
+
+__attribute__((section(".tail_text"), noinline))
 static uint8_t persist_save(PersistV2 *p) {
     uint8_t next_slot = (g_v2.active_slot == 0u) ? 1u : 0u;
     uint32_t off = next_slot ? PERSIST_SLOT_B : PERSIST_SLOT_A;
@@ -277,39 +345,9 @@ static uint8_t persist_save(PersistV2 *p) {
 
 __attribute__((section(".tail_text"), noinline))
 static void persist_load(void) {
-    PersistV2 sa __attribute__((aligned(4)));
-    PersistV2 sb __attribute__((aligned(4)));
-    int va = (stock_df_read(PERSIST_SLOT_A, &sa, sizeof(PersistV2), 0u) == 0u) && persist_validate(&sa);
-    int vb = (stock_df_read(PERSIST_SLOT_B, &sb, sizeof(PersistV2), 0u) == 0u) && persist_validate(&sb);
-
-    if (va && (!vb || (int32_t)(sa.seq - sb.seq) >= 0)) {
-        byte_copy((volatile uint8_t *)&g_v2.persist, (const uint8_t *)&sa, sizeof(PersistV2));
-        g_v2.active_slot = 0u;
-        return;
-    }
-    if (vb) {
-        byte_copy((volatile uint8_t *)&g_v2.persist, (const uint8_t *)&sb, sizeof(PersistV2));
-        g_v2.active_slot = 1u;
-        return;
-    }
-
-    for (uint32_t i = 0; i < sizeof(g_v2.persist.bd_addr); i++) {
-        ((uint8_t *)g_v2.persist.bd_addr)[i] = 0u;
-    }
-    ConfigV1 legacy __attribute__((aligned(4)));
-    if (stock_df_read(CFG_DF_OFFSET, &legacy, sizeof(ConfigV1), 0u) == 0u && cfg_validate(&legacy)) {
-        byte_copy((volatile uint8_t *)&g_v2.persist.cfg, (const uint8_t *)&legacy, sizeof(ConfigV1));
-    } else {
-        cfg_set_defaults(&g_v2.persist.cfg);
-    }
-    g_v2.persist.magic = PERSIST_MAGIC;
-    g_v2.persist.seq   = 0u;
-    g_v2.active_slot   = 1u;
-}
-
-__attribute__((section(".tail_text"), noinline))
-static void sync_paddles_to_ram(void) {
-    byte_copy((volatile uint8_t *)RAM_REMAP_BASE, (const uint8_t *)g_v2.persist.cfg.paddles, sizeof(g_v2.persist.cfg.paddles));
+    uint8_t slot;
+    g_v2.persist_io_err = persist_read_state(&g_v2.persist, &slot);
+    g_v2.active_slot    = slot;
 }
 
 __attribute__((section(".tail_text"), noinline))
@@ -426,6 +464,9 @@ uint32_t v2_bond_post_pair(const uint8_t *cur_addr, const uint8_t *nv27_addr) {
         return 0u;
     }
 
+    if (persist_sync_from_disk() != 0u) {
+        return 0u;
+    }
     uint8_t prof = g_v2.active_profile;
     uint32_t diff = 0u;
     for (uint32_t i = 0; i < 6u; i++) {
@@ -514,6 +555,10 @@ static void v2_hotkey_tick(uint32_t btns) {
         return;
     }
     if (ht != 0xFFu && ++st->hotkey_ticks >= 120u) {
+        if (persist_sync_from_disk() != 0u) {
+            st->hotkey_ticks = 0xFFu;
+            return;
+        }
         if (tgt != st->persist.cfg.ble_profile) {
             PersistV2 tmp __attribute__((aligned(4)));
             byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&st->persist, sizeof(PersistV2));
@@ -725,31 +770,37 @@ void usb_custom_cmd(const uint8_t *buf) {
 
     if (cmd == 0xA2u) {
         uint8_t prev_led = g_v2.persist.cfg.led_mode;
-        PersistV2 tmp __attribute__((aligned(4)));
-        byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_v2.persist, sizeof(PersistV2));
-        byte_copy((volatile uint8_t *)&tmp.cfg, buf + 2u, sizeof(ConfigV1));
-        if (!cfg_validate(&tmp.cfg)) {
+        ConfigV1 new_cfg __attribute__((aligned(4)));
+        byte_copy((volatile uint8_t *)&new_cfg, buf + 2u, sizeof(ConfigV1));
+        if (!cfg_validate(&new_cfg)) {
             rsp[0] = 1u;
-        } else if (persist_save(&tmp)) {
+        } else if (persist_sync_from_disk() != 0u) {
             rsp[0] = 2u;
         } else {
-            sync_paddles_to_ram();
-            if (g_v2.persist.cfg.led_mode == LED_OFF) {
-                stock_led_gpio(7u, 0u);
-            } else if (prev_led == LED_OFF) {
-                if (is_usb_conn()) {
-                    stock_led_preset(1u, 1u);
-                } else if (*RAM_BOOT_MODE == 1u) {
-                    stock_led_preset(1u, g_v2.ble_connected ? 1u : (stock_is_pairing() ? 16u : 4u));
+            PersistV2 tmp __attribute__((aligned(4)));
+            byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_v2.persist, sizeof(PersistV2));
+            byte_copy((volatile uint8_t *)&tmp.cfg, (const uint8_t *)&new_cfg, sizeof(ConfigV1));
+            if (persist_save(&tmp)) {
+                rsp[0] = 2u;
+            } else {
+                sync_paddles_to_ram();
+                if (g_v2.persist.cfg.led_mode == LED_OFF) {
+                    stock_led_gpio(7u, 0u);
+                } else if (prev_led == LED_OFF) {
+                    if (is_usb_conn()) {
+                        stock_led_preset(1u, 1u);
+                    } else if (*RAM_BOOT_MODE == 1u) {
+                        stock_led_preset(1u, g_v2.ble_connected ? 1u : (stock_is_pairing() ? 16u : 4u));
+                    }
                 }
+                if (g_v2.persist.cfg.rumble_mode == RUMBLE_OFF ||
+                    (g_v2.persist.cfg.rumble_gain[0] | g_v2.persist.cfg.rumble_gain[1] |
+                     g_v2.persist.cfg.rumble_gain[2] | g_v2.persist.cfg.rumble_gain[3]) == 0u) {
+                    g_v2.rumble_mirrored = 0u;
+                    stock_stop_rumble();
+                }
+                rsp[0] = 0u;
             }
-            if (g_v2.persist.cfg.rumble_mode == RUMBLE_OFF ||
-                (g_v2.persist.cfg.rumble_gain[0] | g_v2.persist.cfg.rumble_gain[1] |
-                 g_v2.persist.cfg.rumble_gain[2] | g_v2.persist.cfg.rumble_gain[3]) == 0u) {
-                g_v2.rumble_mirrored = 0u;
-                stock_stop_rumble();
-            }
-            rsp[0] = 0u;
         }
         stock_send_vendor_rsp(0xA2u, rsp, 1u);
         return;
@@ -757,21 +808,25 @@ void usb_custom_cmd(const uint8_t *buf) {
 
     if (cmd == 0xA3u) {
         uint8_t prev_led = g_v2.persist.cfg.led_mode;
-        PersistV2 tmp __attribute__((aligned(4)));
-        byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_v2.persist, sizeof(PersistV2));
-        cfg_set_defaults(&tmp.cfg);
-        if (persist_save(&tmp)) {
+        if (persist_sync_from_disk() != 0u) {
             rsp[0] = 2u;
         } else {
-            sync_paddles_to_ram();
-            if (prev_led == LED_OFF) {
-                if (is_usb_conn()) {
-                    stock_led_preset(1u, 1u);
-                } else if (*RAM_BOOT_MODE == 1u) {
-                    stock_led_preset(1u, g_v2.ble_connected ? 1u : (stock_is_pairing() ? 16u : 4u));
+            PersistV2 tmp __attribute__((aligned(4)));
+            byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_v2.persist, sizeof(PersistV2));
+            cfg_set_defaults(&tmp.cfg);
+            if (persist_save(&tmp)) {
+                rsp[0] = 2u;
+            } else {
+                sync_paddles_to_ram();
+                if (prev_led == LED_OFF) {
+                    if (is_usb_conn()) {
+                        stock_led_preset(1u, 1u);
+                    } else if (*RAM_BOOT_MODE == 1u) {
+                        stock_led_preset(1u, g_v2.ble_connected ? 1u : (stock_is_pairing() ? 16u : 4u));
+                    }
                 }
+                rsp[0] = 0u;
             }
-            rsp[0] = 0u;
         }
         stock_send_vendor_rsp(0xA3u, rsp, 1u);
         return;

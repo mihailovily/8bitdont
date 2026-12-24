@@ -26,7 +26,7 @@ CFG_SIZE = struct.calcsize(CFG_FMT)
 assert CFG_SIZE == 36
 
 G_V2 = 0x20003880
-G_V2_END = G_V2 + 72
+G_V2_END = G_V2 + 76
 OFF_PERSIST_SEQ = 4
 OFF_CFG = 8
 OFF_CFG_PROFILE = OFF_CFG + 4
@@ -71,6 +71,7 @@ class V2Env:
         self.is_pairing = 0
         self.reset_called = False
         self.df_read_ret = 0
+        self.df_read_fail_offs: set[int] = set()
         self.df_erase_ret = 0
         self.df_write_ret = 0
         self.max_stack = 0
@@ -186,7 +187,7 @@ class V2Env:
         off, dst, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
         assert (dst & 3) == 0, f"Unaligned DataFlash read dst: 0x{dst:08X}"
         assert (off & 3) == 0 and (n & 3) == 0, f"Unaligned DataFlash read off=0x{off:X} n={n}"
-        if self.df_read_ret or off < 0 or off + n > len(self.dataflash):
+        if self.df_read_ret or off in self.df_read_fail_offs or off < 0 or off + n > len(self.dataflash):
             self.sim.x[10] = self.df_read_ret or 1
             return
         self.sim.write_bytes(dst, bytes(self.dataflash[off : off + n]))
@@ -292,6 +293,8 @@ class V2Env:
             (0x20009B3C, 0x20009B3D),
             (0x2000DC2C, 0x2000DC2C + 31),
         ]
+        if self.sim.r8(G_V2 + 72):
+            input_writes.append((0x2000DC1C, 0x2000DC2C))
         extra = {0x0001531C: self._mock_rumble_4ch} if mock_rumble else None
         self._run(0x200037FE, args=(btns, sticks_8b, trig_8b), allowed_writes=input_writes, extra_mocks=extra)
         return self.sim.read_bytes(0x2000DC2C, 31)
@@ -520,6 +523,52 @@ def run_all():
     # Restore clean slot B for next checks
     env.dataflash[PERSIST_SLOT_B + 10] ^= 0xFF
     print("[PASS] PersistV2 legacy migration + corrupt-slot A/B fallback")
+
+    # H5 (gamepad): transient read failure on A, B, both, and legacy 32; hotkey syncs RUMBLE_OFF from disk
+    for fail_mode in ("both", "A", "B"):
+        env_h5 = V2Env(fw)
+        env_h5.boot()
+        bd0 = bytes([0x11, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+        bd1 = bytes([0x51, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+        bd2 = bytes([0x91, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+        cfg_a = env_h5.pack_cfg(profile=0, led_mode=1)
+        cfg_b = env_h5.pack_cfg(profile=1, rumble_mode=2, led_mode=1)  # RUMBLE_OFF on disk
+        env_h5.dataflash[PERSIST_SLOT_A : PERSIST_SLOT_A + 64] = env_h5.pack_persist(1, cfg_a, (bd0, bd1, bd2))
+        env_h5.dataflash[PERSIST_SLOT_B : PERSIST_SLOT_B + 64] = env_h5.pack_persist(2, cfg_b, (bd0, bd1, bd2))
+        if fail_mode == "both":
+            env_h5.df_read_ret = 1
+        elif fail_mode == "A":
+            env_h5.df_read_fail_offs = {PERSIST_SLOT_A}
+        else:
+            env_h5.df_read_fail_offs = {PERSIST_SLOT_B}
+        env_h5.boot()
+        env_h5.df_erases.clear()
+        cfg_new = env_h5.pack_cfg(profile=0, flags=0x04, led_mode=1)
+        assert env_h5.send_usb(0xA2, cfg_new) == [(0xA2, b"\x02")]
+        assert env_h5.df_erases == []
+        env_h5.df_read_ret = 0
+        env_h5.df_read_fail_offs.clear()
+        if fail_mode == "both":
+            # Verify hotkey syncs RUMBLE_OFF & ble_profile=1 from disk (0 erases, 0 rumble!)
+            env_h5.rumble_calls.clear()
+            for _ in range(120):
+                env_h5.call_input(0x0C01 | 0x1000, mock_rumble=True)  # B -> profile 1 (already on disk)
+            assert env_h5.df_erases == [] and env_h5.rumble_calls == []
+            assert env_h5.sim.r8(G_V2 + OFF_CFG_RMODE) == 2 and env_h5.sim.r8(G_V2 + OFF_HOTKEY_TICKS) == 0xFE
+        assert env_h5.send_usb(0xA2, cfg_new) == [(0xA2, b"\x00")]
+        env_h5.boot()
+        assert env_h5.sim.r8(G_V2 + OFF_ACTIVE_PROFILE) == 0
+        assert env_h5.sim.r8(G_V2 + OFF_CFG_FLAGS) == 0x04
+        assert env_h5.sim.read_bytes(G_V2 + OFF_BD_ADDR, 18) == bd0 + bd1 + bd2
+
+    env_leg_gp = V2Env(fw)
+    env_leg_gp.dataflash[32:68] = env_leg_gp.pack_cfg(profile=1, flags=0x04, led_mode=1)
+    env_leg_gp.df_read_fail_offs = {32}
+    env_leg_gp.boot()
+    assert env_leg_gp.send_usb(0xA2, env_leg_gp.pack_cfg(profile=0, led_mode=1)) == [(0xA2, b"\x02")]
+    env_leg_gp.df_read_fail_offs.clear()
+    assert env_leg_gp.send_usb(0xA2, env_leg_gp.pack_cfg(profile=0, led_mode=1)) == [(0xA2, b"\x00")]
+    print("[PASS] Stage 2 gamepad H5 (A/B/both/legacy I/O recovery + bd_addr & RUMBLE_OFF hotkey sync)")
 
     # 4. Reboot into 0B13: Flash 202B RMAP, SAME_BDADDR, LED OFF, DZ + INV_LY (0x8000->0x8000!) + SHARE_STAR
     env.df_read_ret = 1

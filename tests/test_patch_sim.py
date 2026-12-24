@@ -1,5 +1,6 @@
 import argparse
 import csv
+import os
 import struct
 import sys
 from pathlib import Path
@@ -589,7 +590,15 @@ def assert_xbox_hid_semantics(rmap: bytes, profile: str):
     chk(out_f[5], bit=56, bits=8, count=1, const=False, page=0x0F, usages=[0x7C], log_min=0, log_max=255, unit=0, unit_exp=0)
 
 
-def find_stock_dat() -> Path:
+def find_stock_dat(explicit: str | None = None) -> Path:
+    val = explicit or os.environ.get("EIGHTBITDONT_STOCK_DAT")
+    if val:
+        p = Path(val)
+        if not p.is_absolute():
+            p = Path.cwd() / p
+        if p.is_file():
+            return p
+        raise FileNotFoundError(f"Stock .dat not found: {p}")
     for d in [ROOT / "firmware", ROOT, Path.cwd()]:
         p = d / "Ultimate_3C_Plus_r79_V1.02.dat"
         if p.is_file():

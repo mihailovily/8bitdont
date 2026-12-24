@@ -27,3 +27,6 @@ packages = [
     { include = "core" },
     { include = "r79_tool.py" },
 ]
+include = [
+    { path = "r79_masks.json", format = ["sdist", "wheel"] },
+]

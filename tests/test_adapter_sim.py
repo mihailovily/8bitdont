@@ -29,6 +29,7 @@ class AdapterEnv:
         self.sim = AdapterRV32Sim(fw)
         self.dataflash = bytearray(b"\xFF" * 0x8000)
         self.df_read_ret = 0
+        self.df_read_fail_offs: set[int] = set()
         self.usb_rsps: list[tuple[int, bytes]] = []
 
     def _mock_df_read(self):
@@ -37,7 +38,7 @@ class AdapterEnv:
         off, dst, n = self.sim.x[10], self.sim.x[11], self.sim.x[12]
         assert (dst & 3) == 0, f"Unaligned adapter DataFlash read dst: 0x{dst:08X}"
         assert (off & 3) == 0 and (n & 3) == 0, f"Unaligned adapter DataFlash read off=0x{off:X} n={n}"
-        if self.df_read_ret or off < 0 or off + n > len(self.dataflash):
+        if self.df_read_ret or off in self.df_read_fail_offs or off < 0 or off + n > len(self.dataflash):
             self.sim.x[10] = self.df_read_ret or 1
             return
         self.sim.write_bytes(dst, bytes(self.dataflash[off : off + n]))
@@ -891,6 +892,7 @@ def run_v2_tests(orig_ad_bin: bytes):
     assert env.sim.r8(0x2000E00E) == 4
 
     # 9. HOOK_RESET drops GIP session back to GIP_ST_OFF and stops rumble in loop_tick (not ISR)
+    env.call_set_config(1)
     env.ep2_out(bytes([0x05, 0x30, 8, 1, 0x00]))
     assert env.sim.r8(0x2000E007) == 2
     env.rf_enqueued.clear()
@@ -900,6 +902,122 @@ def run_v2_tests(orig_ad_bin: bytes):
     env.loop_tick()
     assert env.sim.r8(0x2000E005) == 0 and env.sim.r8(0x2000E007) == 0
     assert env.rf_enqueued == [(2, 1, bytes([0x03, 0x0F, 0, 0, 0, 0, 0, 0, 0]))]
+
+    # H5 (adapter): transient read failure on slot A, slot B, both slots, and legacy slot 32
+    for fail_mode in ("both", "A", "B"):
+        env_h5 = AdapterV2Env(fw_ad)
+        cli_h5 = VendorHidClient(SimAdapterTransport(env_h5), route=ROUTE_LOCAL)
+        env_h5.boot()
+        cli_h5.set_adapter_mode(1, flags=0)  # A: seq=1, mode=1
+        cli_h5.set_adapter_mode(2, flags=0)  # B: seq=2, mode=2
+        if fail_mode == "both":
+            env_h5.df_read_ret = 1
+        elif fail_mode == "A":
+            env_h5.df_read_fail_offs = {0x400}
+        else:
+            env_h5.df_read_fail_offs = {0x500}
+        env_h5.boot()
+        erases_before = env_h5.df_erase_calls
+        try:
+            cli_h5.set_adapter_mode(1, flags=0)
+            raise AssertionError(f"Expected H5 refusal while read fails ({fail_mode})")
+        except OSError:
+            assert env_h5.df_erase_calls == erases_before
+        env_h5.df_read_ret = 0
+        env_h5.df_read_fail_offs.clear()
+        cli_h5.set_adapter_mode(1, flags=0)
+        assert cli_h5.read_adapter_config() == (1, 0)
+        env_h5.boot()
+        assert cli_h5.get_info().active_profile == 1 and cli_h5.read_adapter_config() == (1, 0)
+
+    # H5 (adapter legacy slot 32 I/O failure): refuses save while unreadable, recovers flags on retry
+    env_leg = AdapterV2Env(fw_ad)
+    cli_leg = VendorHidClient(SimAdapterTransport(env_leg), route=ROUTE_LOCAL)
+    leg_body = struct.pack("<H4B", 0x4441, 1, 8, 2, 0x04)  # Mode 2, 250 Hz
+    env_leg.dataflash[32:40] = leg_body + struct.pack("<H", crc16_modbus(leg_body))
+    env_leg.df_read_fail_offs = {32}
+    env_leg.boot()
+    assert env_leg.sim.r8(0x2000814A) == 1  # persist_io_err set
+    try:
+        cli_leg.set_adapter_mode(1, flags=0)
+        raise AssertionError("Expected refusal while legacy slot 32 read fails")
+    except OSError:
+        assert env_leg.df_erase_calls == 0
+    env_leg.df_read_fail_offs.clear()
+    # Hotkey to mode 2 -> syncs legacy (already mode 2 + flags 0x04), no erase needed
+    env_leg.sim.w32(0x2000E000, 0x0C01 | 0x0010)  # Menu + LB + RB + X (mode 2)
+    env_leg.uptime_ms = 1000
+    env_leg.loop_tick()
+    env_leg.uptime_ms = 1850
+    env_leg.loop_tick()
+    assert env_leg.df_erase_calls == 0 and cli_leg.read_adapter_config() == (2, 0x04)
+
+    # M2: GIP 0x05/0x04 immediately after SET_CONFIGURATION(1); stale 0x05/0x04 ignored after SET_CONFIGURATION(0)/USB_RESET
+    env_m2 = AdapterV2Env(fw_ad)
+    cli_m2 = VendorHidClient(SimAdapterTransport(env_m2), route=ROUTE_LOCAL)
+    env_m2.boot()
+    cli_m2.set_adapter_mode(2, flags=0)
+    env_m2.boot()
+    env_m2.call_set_config(1)
+    env_m2.ep1_tx.clear()
+    env_m2.ep2_out(bytes([0x05, 0x30, 1, 1, 0x00]))
+    env_m2.ep2_out(bytes([0x04, 0x20, 2, 0x00]))
+    assert env_m2.sim.r8(0x2000E007) == 2
+    env_m2.uptime_ms = 200
+    env_m2.loop_tick()
+    assert env_m2.sim.r8(0x2000E007) == 2
+    assert len(env_m2.ep1_tx) == 1 and env_m2.ep1_tx[0][0] == 0x01 and env_m2.ep1_tx[0][5] == 0x05
+    for _ in range(5):
+        env_m2.loop_tick()
+    assert len(env_m2.ep1_tx) == 6 and env_m2.ep1_tx[-1][:2] == bytes([0x04, 0xB0])
+
+    for drop_fn in (lambda: env_m2.call_set_config(0), env_m2.call_usb_reset):
+        env_m2.call_set_config(1)
+        env_m2.ep2_out(bytes([0x05, 0x30, 1, 1, 0x00]))
+        drop_fn()
+        env_m2.ep1_tx.clear()
+        env_m2.ep2_out(bytes([0x05, 0x30, 2, 1, 0x00]))
+        env_m2.ep2_out(bytes([0x04, 0x20, 3, 0x00]))
+        assert env_m2.sim.r8(0x2000E007) == 0  # GIP_ST_OFF
+        assert env_m2.sim.r8(0x2000E00C) == env_m2.sim.r8(0x2000E00D)  # no ACK queued
+        assert env_m2.sim.r8(0x2000E050) == 0  # desc_active == 0
+        env_m2.uptime_ms += 50
+        env_m2.loop_tick()
+        assert env_m2.ep1_tx == [] and env_m2.sim.r8(0x2000E007) == 0
+
+    # M3: 0x09 rumble rejected in OFF, WAIT_HOST, and Sleep; works again after Wake
+    rmb_pkt = bytes([0x09, 0x00, 4, 0x09, 0x00, 0x0F, 80, 80, 80, 80, 32, 0, 0])
+    assert env_m2.sim.r8(0x2000E007) == 0  # OFF
+    assert env_m2.ep2_out(rmb_pkt)[0] == SENTINEL
+    env_m2.call_set_config(1)
+    assert env_m2.ep2_out(rmb_pkt)[0] == SENTINEL  # WAIT_HOST
+    assert env_m2.sim.r8(0x2000E007) == 1
+    env_m2.ep2_out(bytes([0x05, 0x30, 5, 1, 0x00]))  # ACTIVE
+    assert env_m2.ep2_out(rmb_pkt)[:2] == (0x20000D44, 2)
+    assert env_m2.ep2_out(bytes([0x05, 0x30, 6, 1, 0x04]))[:2] == (0x20000D44, 2)  # SLEEP + stop
+    assert env_m2.sim.r8(0x2000E007) == 3
+    assert env_m2.ep2_out(rmb_pkt)[0] == SENTINEL  # rejected in SLEEP
+    env_m2.ep2_out(bytes([0x05, 0x30, 7, 1, 0x00]))  # Wake -> ACTIVE
+    assert env_m2.ep2_out(rmb_pkt)[:2] == (0x20000D44, 2)
+
+    # M4: hotkey triggers reboot even when target mode is already saved (active=2, saved=0) without re-erasing flash
+    cli_m2.set_adapter_mode(0, flags=0)
+    assert cli_m2.get_info().active_profile == 2 and cli_m2.read_adapter_config() == (0, 0)
+    env_m2.df_erase_calls = 0
+    env_m2.rf_enqueued.clear()
+    env_m2.tmos_tasks.clear()
+    env_m2.sim.w32(0x2000E000, 0x0C01 | 0x2000)  # Menu + LB + RB + A (mode 0)
+    env_m2.uptime_ms = 5000
+    env_m2.loop_tick()
+    env_m2.uptime_ms = 5850
+    env_m2.loop_tick()
+    assert env_m2.df_erase_calls == 0
+    assert len(env_m2.rf_enqueued) == 1 and env_m2.rf_enqueued[0][2] == bytes([0x03, 0x03, 0, 0, 60, 60, 8, 0, 0])
+    env_m2.sim.w32(0x2000E000, 0)
+    env_m2.uptime_ms = 5900
+    env_m2.loop_tick()
+    assert env_m2.tmos_tasks == [(7, 4, 80)] and env_m2.sim.r8(0x2000E00E) == 4
+    print("[PASS] Stage 2 adapter fixes (H5 A/B/both/legacy, M2 SET_CFG/RESET, M3 OFF/WAIT/Sleep rumble, M4 hotkey)")
 
     # Simulate flashing the 48-sector Adapter v2.1 .dat through BootloaderClient
     hdr_ad, _ = decrypt_dat(find_adapter_dat(None), load_seed_table())

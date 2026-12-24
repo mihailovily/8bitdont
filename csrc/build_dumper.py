@@ -4,7 +4,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-import build as bmod
 from build import find_gcc, parse_elf, va_to_file_off
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -12,15 +11,6 @@ CSRC = Path(__file__).resolve().parent
 OUT_JSON = ROOT / "patches" / "dumper_blob.json"
 
 DUMPER_SECTIONS = {".hook_usb": 18, ".tail_text": None}
-
-
-def parse_elf_dumper(elf_bytes: bytes):
-    old = bmod.ALLOWED_SECTIONS
-    bmod.ALLOWED_SECTIONS = set(DUMPER_SECTIONS)
-    try:
-        return parse_elf(elf_bytes)
-    finally:
-        bmod.ALLOWED_SECTIONS = old
 
 
 def main():
@@ -65,7 +55,7 @@ def main():
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
             raise RuntimeError(f"dumper build failed:\n{res.stderr or res.stdout}")
-        sections, symbols = parse_elf_dumper(elf_path.read_bytes())
+        sections, symbols = parse_elf(elf_path.read_bytes(), allowed_sections=set(DUMPER_SECTIONS))
 
     if symbols.get("hook_usb_entry") != 0x00014590:
         raise RuntimeError(f"Bad hook_usb_entry: {symbols.get('hook_usb_entry')}")

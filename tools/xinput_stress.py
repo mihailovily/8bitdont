@@ -125,7 +125,9 @@ def vtbl_fn(obj_ptr, index, restype, *argtypes):
 
 
 class WgiGamepad:
-    def __init__(self, timeout_s=8.0, pump_fn=None):
+    def __init__(self, timeout_s=8.0, pump_fn=None, index=0):
+        if index < 0:
+            raise ValueError(f"WGI index must be >= 0, got {index}")
         hr = combase.RoInitialize(1)
         if hr < 0 and (hr & 0xFFFFFFFF) != 0x80010106:
             raise OSError(f"RoInitialize failed: 0x{hr & 0xFFFFFFFF:08X}")
@@ -146,6 +148,8 @@ class WgiGamepad:
 
         get_gamepads = vtbl_fn(self.factory, 10, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p))
         self.gamepad = None
+        self.device_count = 0
+        self.index = index
 
         deadline = time.monotonic() + timeout_s
         prompted = False
@@ -159,10 +163,11 @@ class WgiGamepad:
                 get_at = vtbl_fn(vec, 6, ctypes.c_long, wt.UINT, ctypes.POINTER(ctypes.c_void_p))
                 release_vec = vtbl_fn(vec, 2, wt.ULONG)
                 size = wt.UINT(0)
-                if get_size(vec, ctypes.byref(size)) >= 0 and size.value > 0:
+                if get_size(vec, ctypes.byref(size)) >= 0 and size.value > index:
                     gp = ctypes.c_void_p()
-                    if get_at(vec, 0, ctypes.byref(gp)) >= 0 and gp.value:
+                    if get_at(vec, index, ctypes.byref(gp)) >= 0 and gp.value:
                         self.gamepad = gp
+                        self.device_count = int(size.value)
                         release_vec(vec)
                         break
                 release_vec(vec)
@@ -172,7 +177,7 @@ class WgiGamepad:
             time.sleep(0.05)
 
         if not self.gamepad:
-            raise RuntimeError("WGI-геймпад не найден (убедись, что адаптер в Mode 2 / 045E:0B00)")
+            raise RuntimeError(f"WGI-геймпад [{index}] не найден (убедись, что адаптер в Mode 2 / 045E:0B00)")
 
         self._put_vib = vtbl_fn(self.gamepad, 7, ctypes.c_long, ctypes.POINTER(GamepadVibration))
         self._release_gp = vtbl_fn(self.gamepad, 2, wt.ULONG)
@@ -207,17 +212,32 @@ xi.XInputSetState.argtypes = [wt.DWORD, ctypes.POINTER(XINPUT_VIBRATION)]
 xi.XInputSetState.restype = wt.DWORD
 
 
-def find_xinput_slot():
-    st = XINPUT_STATE()
+def find_xinput_slots(get_state_fn=None):
+    fn = get_state_fn or xi.XInputGetState
+    active = []
     for slot in range(4):
-        if xi.XInputGetState(slot, ctypes.byref(st)) == 0:
-            return slot
-    raise SystemExit("XInput-геймпад не найден ни на одном слоте (0..3)")
+        st = XINPUT_STATE()
+        if fn(slot, ctypes.byref(st)) == 0:
+            active.append(slot)
+    return active
 
 
-def set_xinput_rumble(slot, l=0, r=0):
+def select_xinput_slot(explicit_slot=None, get_state_fn=None):
+    active = find_xinput_slots(get_state_fn)
+    if not active:
+        raise SystemExit("XInput-геймпад не найден ни на одном слоте (0..3)")
+    if explicit_slot is not None:
+        if explicit_slot not in active:
+            raise SystemExit(f"XInput слот {explicit_slot} не активен (доступны: {active})")
+        return explicit_slot, active
+    return active[0], active
+
+
+def set_xinput_rumble(slot, l=0, r=0, set_state_fn=None):
+    fn = set_state_fn or xi.XInputSetState
     v = XINPUT_VIBRATION(l, r)
-    xi.XInputSetState(slot, ctypes.byref(v))
+    rc = int(fn(slot, ctypes.byref(v)))
+    return rc == 0, rc
 
 
 def detect_target_hz(active):
@@ -227,7 +247,25 @@ def detect_target_hz(active):
     return min((1000.0, 500.0, 250.0, 125.0), key=lambda hz: abs(hz - est))
 
 
-def summarize(label, dts, pn_skips, st, target_hz=None, wgi_fails=0, last_hr=0, focused=True):
+def summarize(
+    label,
+    dts,
+    pn_skips,
+    st,
+    target_hz=None,
+    wgi_fails=0,
+    last_hr=0,
+    xi_vib_fails=0,
+    last_xi_err=0,
+    focused=True,
+    aborted=False,
+    abort_reason="",
+    ambiguous_note="",
+):
+    if aborted:
+        print(f"  [INVALID / ABORTED] {abort_reason}")
+    if ambiguous_note:
+        print(f"  [WARN / AMBIGUOUS] {ambiguous_note}")
     if not dts:
         print(f"  [{label}] Нет данных")
         return
@@ -253,6 +291,8 @@ def summarize(label, dts, pn_skips, st, target_hz=None, wgi_fails=0, last_hr=0, 
     else:
         print(f"  Только паузы (>20ms): {len(pauses)}")
     print(f"  final triggers: LT={st.Gamepad.bLeftTrigger}, RT={st.Gamepad.bRightTrigger}")
+    if xi_vib_fails:
+        print(f"  [WARN] XInputSetState errors: {xi_vib_fails} (last err={last_xi_err})")
     if wgi_fails:
         print(f"  [WARN] WGI put_Vibration errors: {wgi_fails} (last hr=0x{last_hr:08X})")
     if not focused:
@@ -280,15 +320,31 @@ def run_vib_check(wgi, win):
         time.sleep(0.15)
 
 
-def measure(slot, label, seconds=6.0, mode="none", wgi=None, win=None, vib_hz=50, target_hz=None):
+def measure(
+    slot,
+    label,
+    seconds=6.0,
+    mode="none",
+    wgi=None,
+    win=None,
+    vib_hz=50,
+    target_hz=None,
+    ambiguous_note="",
+    get_state_fn=None,
+    set_state_fn=None,
+    clock_ns_fn=None,
+):
+    get_state = get_state_fn or xi.XInputGetState
+    now_ns = clock_ns_fn or time.perf_counter_ns
     st = XINPUT_STATE()
-    if xi.XInputGetState(slot, ctypes.byref(st)) != 0:
-        raise SystemExit(f"XInput-геймпад на слоте {slot} отключился")
+    init_rc = int(get_state(slot, ctypes.byref(st)))
+    if init_rc != 0:
+        raise RuntimeError(f"XInput-геймпад на слоте {slot} недоступен (err={init_rc})")
     if win:
         win.set_title(f"8bitdont — {label}")
         win.pump()
     print(f"\n[{label}] Крути стики и жми/отпускай курки ({seconds:.0f} с)...")
-    t0 = time.perf_counter_ns()
+    t0 = now_ns()
     t_end = t0 + int(seconds * 1e9)
     period_ns = int(1e9 / vib_hz)
     pump_ns = 10_000_000
@@ -299,10 +355,14 @@ def measure(slot, label, seconds=6.0, mode="none", wgi=None, win=None, vib_hz=50
     pn_skips = 0
     wgi_fails = 0
     last_hr = 0
+    xi_vib_fails = 0
+    last_xi_err = 0
     focused = True
+    aborted = False
+    abort_reason = ""
     try:
         while True:
-            now = time.perf_counter_ns()
+            now = now_ns()
             if now >= t_end:
                 break
             if win and now >= next_pump:
@@ -313,15 +373,38 @@ def measure(slot, label, seconds=6.0, mode="none", wgi=None, win=None, vib_hz=50
             if mode != "none" and now >= next_rmb:
                 phase ^= 1
                 if mode == "wgi4":
-                    vals = (0.35, 0.25, 0.50, 0.50) if phase else (0.20, 0.15, 0.25, 0.25)
-                    ok, hr = wgi.set_vibration(*vals)
+                    ok, hr = wgi.set_vibration(
+                        *(
+                            (0.35, 0.25, 0.50, 0.50)
+                            if phase
+                            else (0.20, 0.15, 0.25, 0.25)
+                        )
+                    )
                     if not ok:
                         wgi_fails += 1
                         last_hr = hr
                 elif mode == "xi2":
-                    set_xinput_rumble(slot, 20000 if phase else 12000, 14000 if phase else 8000)
+                    ok, rc = set_xinput_rumble(
+                        slot,
+                        20000 if phase else 12000,
+                        14000 if phase else 8000,
+                        set_state_fn=set_state_fn,
+                    )
+                    if not ok:
+                        xi_vib_fails += 1
+                        last_xi_err = rc
+                        if rc == 1167:
+                            aborted = True
+                            abort_reason = f"XInputSetState(slot={slot}) disconnected (err=1167)"
+                            break
                 next_rmb = now + period_ns
-            if xi.XInputGetState(slot, ctypes.byref(st)) == 0 and st.dwPacketNumber != last_pkt:
+
+            rc = int(get_state(slot, ctypes.byref(st)))
+            if rc != 0:
+                aborted = True
+                abort_reason = f"XInputGetState(slot={slot}) lost device during run (err={rc})"
+                break
+            if st.dwPacketNumber != last_pkt:
                 if last_t is not None:
                     dts.append((now - last_t) / 1e6)
                     dp = (st.dwPacketNumber - last_pkt) & 0xFFFFFFFF
@@ -332,30 +415,71 @@ def measure(slot, label, seconds=6.0, mode="none", wgi=None, win=None, vib_hz=50
         if mode == "wgi4" and wgi:
             wgi.set_vibration(0.0, 0.0, 0.0, 0.0)
         elif mode == "xi2":
-            set_xinput_rumble(slot, 0, 0)
+            set_xinput_rumble(slot, 0, 0, set_state_fn=set_state_fn)
 
-    summarize(label, dts, pn_skips, st, target_hz=target_hz, wgi_fails=wgi_fails, last_hr=last_hr, focused=focused)
+    summarize(
+        label,
+        dts,
+        pn_skips,
+        st,
+        target_hz=target_hz,
+        wgi_fails=wgi_fails,
+        last_hr=last_hr,
+        xi_vib_fails=xi_vib_fails,
+        last_xi_err=last_xi_err,
+        focused=focused,
+        aborted=aborted,
+        abort_reason=abort_reason,
+        ambiguous_note=ambiguous_note,
+    )
+    return {
+        "aborted": aborted,
+        "abort_reason": abort_reason,
+        "xi_vib_fails": xi_vib_fails,
+        "wgi_fails": wgi_fails,
+        "ambiguous": bool(ambiguous_note),
+        "samples": len(dts),
+    }
 
 
 def main():
+    def _non_neg_int(val: str) -> int:
+        n = int(val)
+        if n < 0:
+            raise argparse.ArgumentTypeError("value must be >= 0")
+        return n
+
     parser = argparse.ArgumentParser(description="XInput + WGI 4-ch polling & vibration stress test")
     parser.add_argument("-s", "--seconds", type=float, default=6.0)
     parser.add_argument("-r", "--rate", type=int, choices=(1000, 500, 250, 125))
+    parser.add_argument("--slot", type=int, choices=(0, 1, 2, 3), help="Explicit XInput slot")
+    parser.add_argument("--wgi-index", type=_non_neg_int, default=0, help="Explicit WGI gamepad index (>= 0)")
     parser.add_argument("--wgi-only", action="store_true")
     parser.add_argument("--vib-check", action="store_true")
     args = parser.parse_args()
 
-    slot = find_xinput_slot()
-    print(f"XInput slot: {slot}")
+    slot, active_slots = select_xinput_slot(args.slot)
+    print(f"XInput slot: {slot} (active slots: {active_slots})")
 
     win = FocusWindow()
     wgi = None
+    ambiguous_reasons = []
+    if len(active_slots) > 1:
+        ambiguous_reasons.append(f"обнаружено {len(active_slots)} XInput-устройств ({active_slots})")
+
+    any_invalid = False
     try:
         try:
-            wgi = WgiGamepad(timeout_s=8.0, pump_fn=win.pump)
-            print(f"WGI 4-ch vibration: OK (focus={win.is_foreground()})")
+            wgi = WgiGamepad(timeout_s=8.0, pump_fn=win.pump, index=args.wgi_index)
+            print(f"WGI 4-ch vibration: OK (index={args.wgi_index}, count={wgi.device_count}, focus={win.is_foreground()})")
+            if wgi.device_count > 1:
+                ambiguous_reasons.append(f"обнаружено {wgi.device_count} WGI-устройств (XInput и WGI могут указывать на разные геймпады)")
         except Exception as exc:
             print(f"WGI недоступен ({exc}) — пропущу 4-кан. фазу.")
+
+        ambiguous_note = "; ".join(ambiguous_reasons)
+        if ambiguous_note:
+            print(f"[WARN] Измерение неоднозначно: {ambiguous_note}")
 
         if args.vib_check:
             if not wgi:
@@ -363,16 +487,38 @@ def main():
             run_vib_check(wgi, win)
             return
 
-        measure(slot, "БЕЗ ВИБРЫ", seconds=args.seconds, mode="none", win=win, target_hz=args.rate)
+        phases = [
+            ("БЕЗ ВИБРЫ", "none", 50),
+        ]
         if not args.wgi_only:
-            measure(slot, "XINPUT 2-КАН. 50 Гц", seconds=args.seconds, mode="xi2", win=win, vib_hz=50, target_hz=args.rate)
+            phases.append(("XINPUT 2-КАН. 50 Гц", "xi2", 50))
         if wgi:
-            measure(slot, "WGI 4-КАН. (L+R+LT+RT) 50 Гц", seconds=args.seconds, mode="wgi4", wgi=wgi, win=win, vib_hz=50, target_hz=args.rate)
-            measure(slot, "WGI 4-КАН. (L+R+LT+RT) 100 Гц", seconds=args.seconds, mode="wgi4", wgi=wgi, win=win, vib_hz=100, target_hz=args.rate)
+            phases.append(("WGI 4-КАН. (L+R+LT+RT) 50 Гц", "wgi4", 50))
+            phases.append(("WGI 4-КАН. (L+R+LT+RT) 100 Гц", "wgi4", 100))
+
+        for title, mode, vib_hz in phases:
+            res = measure(
+                slot,
+                title,
+                seconds=args.seconds,
+                mode=mode,
+                wgi=wgi,
+                win=win,
+                vib_hz=vib_hz,
+                target_hz=args.rate,
+                ambiguous_note=ambiguous_note if mode == "wgi4" else "",
+            )
+            if res["aborted"] or res["xi_vib_fails"] or res["wgi_fails"]:
+                any_invalid = True
+                if res["aborted"]:
+                    break
     finally:
         if wgi:
             wgi.close()
         win.close()
+
+    if any_invalid:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
