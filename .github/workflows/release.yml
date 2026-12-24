@@ -1,0 +1,133 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Verify, build & publish release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify tag matches pyproject.toml version
+        shell: python
+        run: |
+          import os, tomllib
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          expected = f"v{tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version']}"
+          if tag != expected:
+              raise SystemExit(f"Tag {tag!r} does not match pyproject.toml version {expected!r}")
+          print(f"Tag verified: {tag}")
+      - name: Install Poetry
+        run: python -m pip install --upgrade pip poetry
+      - name: Install dependencies
+        run: poetry install --no-interaction
+      - name: Resolve xPack RISC-V GCC 15.2.0 release
+        id: xpack
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          req = urllib.request.Request(
+              "https://api.github.com/repos/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases?per_page=30",
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              releases = json.loads(resp.read().decode("utf-8"))
+          for rel in releases:
+              tag = rel.get("tag_name", "")
+              if tag.startswith("v15.2.0-"):
+                  for asset in rel.get("assets", []):
+                      name = asset.get("name", "")
+                      if name.endswith("-linux-x64.tar.gz"):
+                          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                              fh.write(f"tag={tag}\n")
+                              fh.write(f"url={asset['browser_download_url']}\n")
+                          print(f"Selected {tag}: {name}")
+                          raise SystemExit(0)
+          raise SystemExit("Could not find xPack riscv-none-elf-gcc v15.2.0-* linux-x64 asset")
+          PY
+      - name: Cache xPack RISC-V GCC
+        id: cache-gcc
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xpack-riscv-gcc
+          key: xpack-riscv-none-elf-gcc-${{ steps.xpack.outputs.tag }}-linux-x64
+      - name: Download xPack RISC-V GCC
+        if: steps.cache-gcc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${{ runner.temp }}/xpack-riscv-gcc"
+          curl -fsSL "${{ steps.xpack.outputs.url }}" | tar -xz -C "${{ runner.temp }}/xpack-riscv-gcc" --strip-components=1
+      - name: Run verify.py (--ci --check-blobs --strict)
+        run: |
+          RISCV_GCC="${{ runner.temp }}/xpack-riscv-gcc/bin/riscv-none-elf-gcc"
+          poetry run python verify.py --ci --check-blobs --strict --gcc "$RISCV_GCC"
+      - name: Clean and build artifacts
+        run: |
+          rm -rf dist
+          poetry build
+      - name: Smoke-test built wheel in clean venv
+        shell: python
+        run: |
+          import subprocess, tempfile
+          from pathlib import Path
+
+          repo = Path.cwd()
+          wheels = list((repo / "dist").glob("*.whl"))
+          assert len(wheels) == 1, f"Expected 1 wheel, found {wheels}"
+          wheel = wheels[0].resolve()
+
+          with tempfile.TemporaryDirectory(prefix="8bitdont_rel_") as td:
+              venv_dir = Path(td) / "venv"
+              empty_dir = Path(td) / "empty"
+              empty_dir.mkdir()
+              subprocess.check_call(["python", "-m", "venv", str(venv_dir)])
+              bin_dir = venv_dir / "bin"
+              subprocess.check_call([str(bin_dir / "pip"), "install", str(wheel)])
+              for cmd in ("8bitdont", "8bitdont-flash", "8bitdont-cfg", "8bitdont-patch-gp", "8bitdont-patch-ad"):
+                  subprocess.check_call([str(bin_dir / cmd), "--help"], cwd=empty_dir, stdout=subprocess.DEVNULL)
+              check_code = (
+                  "from r79_tool import load_seed_table; "
+                  "from patch_xbox_ble import load_profiles, load_v2_blob, load_dumper_blob; "
+                  "from patch_adapter import load_ad_dumper_blob; "
+                  "from core.i18n import load_catalog; "
+                  "assert len(load_seed_table()) == 256; "
+                  "assert set(load_profiles()) >= {'0b13', '0b22'}; "
+                  "assert load_v2_blob() and load_dumper_blob(); "
+                  "assert load_ad_dumper_blob(); "
+                  "assert load_catalog('en') and load_catalog('ru'); "
+                  "print('RELEASE WHEEL SMOKE OK')"
+              )
+              subprocess.check_call([str(bin_dir / "python"), "-c", check_code], cwd=empty_dir)
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum *.whl *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            > **Note:** Proprietary 8BitDo stock firmware `.dat` images are **not** included in this release. Supply your own stock `v1.02 / r79` images locally before patching.
+          files: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt

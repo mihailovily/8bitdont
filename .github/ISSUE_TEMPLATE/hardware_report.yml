@@ -1,0 +1,53 @@
+name: Hardware compatibility report
+description: Share test results for Linux, macOS, Windows, or iOS
+labels: [hardware-report]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Community reports help validate **Linux** and **macOS** support. **Do NOT attach stock `.dat` files or personal DataFlash dumps.**
+  - type: input
+    id: os
+    attributes:
+      label: Host OS & Version
+      placeholder: Arch Linux (kernel 6.12) / macOS 15.2 / Windows 11
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection & Profile
+      options:
+        - BLE — Xbox Series (045E:0B13)
+        - BLE — Xbox Elite Series 2 (045E:0B22)
+        - BLE — Stock DInput
+        - 2.4G — Mode 0 XInput (2DC8:2069)
+        - 2.4G — Mode 1 Legacy HID (045E:0B22)
+        - 2.4G — Mode 2 Elite 2 GIP (045E:0B00)
+        - Wired USB (2DC8:2066)
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Verified functionality
+      options:
+        - label: Input (buttons, D-Pad, sticks, triggers)
+        - label: Independent P1-P4 paddles
+        - label: 4-channel rumble / Impulse Triggers
+        - label: Hotkey switch & reboot
+        - label: 8bitdont TUI / CLI config read-write
+  - type: dropdown
+    id: status
+    attributes:
+      label: Overall status
+      options:
+        - PASS
+        - PARTIAL
+        - FAIL
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes / driver details (Steam, SDL, HID, issues)

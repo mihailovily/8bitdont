@@ -16,44 +16,54 @@ A green simulator run cannot substitute for the second track.
 
 Run commands from the repository root.
 
-### Browser WebHID helper
+### Primary interface: `8bitdont` TUI
 
-The repository root contains the single `flash.html` WebHID flasher and ConfigV1 editor. WebHID requires an HTTP origin in Chrome/Edge rather than opening the file through `file://`:
+The primary interactive interface for flashing, configuration, and `0xAE` diagnostics is the Textual TUI (`8bitdont`, or `8bitdont --lang ru` / `EIGHTBITDONT_LANG=ru`). See [README.md](../README.md) for quick-start commands.
 
-```bash
-python -m http.server 8000
-```
+### Legacy WebHID helper (`legacy/flash.html`)
 
-Then open [http://localhost:8000/flash.html](http://localhost:8000/flash.html). Stop the local server with `Ctrl+C` when finished. It supports direct USB `if1` (`2DC8:2066`), wireless 2.4G tunnel (`2DC8:2069`, with `0x50` BOOT disabled), local adapter mode (including Adapter v2.1 `XInput`/`045E:0B22`/`045E:0B00` switching; in Mode 2 power off the gamepad to expose `0xFFA0` on `2DC8:207D`), and Poetry/system-python CLI cheat sheets. Browser support and physical-device behavior still belong to the hardware validation track.
+`legacy/flash.html` is **deprecated/legacy** (replaced by `8bitdont` TUI and frozen). If you still need to inspect it, serve the repo root over HTTP (`python -m http.server 8000`) and open `http://localhost:8000/legacy/flash.html` in Chrome/Edge. Its JS codec logic is covered by `tests/test_flash_html.mjs`; DOM event handler mocks are intentionally not planned.
 
 ## 2. Automated test suites
 
+Run the full strict verification pipeline (20 steps: 5 builds, committed blob parity check, 6 firmware patches, 8 test suites including `test_device_manager.py` and `test_release_checks.py`):
+
 ```bash
-python tests/test_patch_sim.py -q
-python tests/test_v2_sim.py -q
-python tests/test_flasher.py
-python tests/test_config_proto.py
-python tests/test_adapter_sim.py
+poetry run python verify.py -q --check-blobs --strict
+```
+
+Or run individual suites:
+
+```bash
+poetry run python tests/test_patch_sim.py -q
+poetry run python tests/test_v2_sim.py -q
+poetry run python tests/test_flasher.py
+poetry run python tests/test_config_proto.py
+poetry run python tests/test_device_manager.py --require-textual
+poetry run python tests/test_release_checks.py
+poetry run python tests/test_adapter_sim.py
 node tests/test_flash_html.mjs
 ```
 
 To display the rumble oscillograms for v1, omit `-q`:
 
 ```bash
-python tests/test_patch_sim.py
-python tests/test_patch_sim.py --csv rumble.csv
+poetry run python tests/test_patch_sim.py
+poetry run python tests/test_patch_sim.py --csv rumble.csv
 ```
 
-All six suites pass in the current development environment (`verify.py` runs `tests/test_flash_html.mjs` automatically when `node` is on `PATH`). Their meaning is scoped below.
+All eight suites pass in the current development environment (`verify.py` runs `tests/test_flash_html.mjs` automatically when `node` is on `PATH`). Their meaning is scoped below.
 
 | Suite                    | What it establishes                                                                                                                                                                                                                                                                                                                                                                                                           | What it does not establish                                                                                                                              |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test_patch_sim.py`    | v1 Report Maps (`parse_hid_report_map` incl. `0xFE`/`Push`/`Pop`/bounds), input fields, paddle/share behavior, rumble timelines, selected RV32/WCH instructions, C.JALR same-register behavior | Real BLE enumeration, host drivers, interrupts, or hardware timing |
-| `test_v2_sim.py`       | MultiV2 boot paths (`boot_mode=1/2`), profile identity, per-profile `bd_addr[3][6]` (incl. first-pair persistence & no double-rotation on `0x87654321`), atomic A/B `PersistV2` (`0x400`/`0x500`, migration, corrupt fallback, page 0 untouched), DIS `0x2A26`/`0x2A24`/`0x2A50`, `HOOK_MFG` (`"Microsoft"` + `s1 = maxLen` clamp), Flash `0B13` `202 B` / `0B22` `233 B` Report Maps (`0x0F:0x97` fix), `HOOK_GATT` (`26`/`18` attrs) & `HOOK_RPTM` (`1`/`0`), isolated SNV pairs (`0x7E00/7D00`, `0x7C00/7B00`, `0x7A00/7900`) + `HOOK_BOND` (`persist_save` failure guard) + `HOOK_BOND_ERASE` + `HOOK_WIPE` (`0x13692 -> 0x14C3E` + `0x7900..0x7C00`), `HOOK_DISC` (`0x08`×10 resume & streak reset, `0x13`×4 resume / 5th off, `0x15` off, `ble_connected=0`) + `HOOK_BLE_CONN`, BT-only white LED blink → TMOS `0x2000`, `0xA2` immediate `stop_rumble()` & `0xA2`/`0xA3` `LED_OFF` recovery, `v2_paddle_remap` (SRAM-resident) & no-chaining (`orig_btns`), exact Y-inversion center (`0x8000->0x8000`), `HOOK_RF14` (2.4G/USB `rf14` DZ/INV_LY + `*s3` test-mode bypass + real `0x10BE8`), 5-mode rumble matrix (`0/1/2/3/4` across `0x03`, `0x05`, `00 08`, live `3->0`), `HOOK_RCURVE`, `HOOK_LED`, gain-scaled hotkey rumble/release, `0xAE` wraparound/`0x8000` bounds, 56-sector flasher, ABI & DInput parity | Real flash endurance, concurrent IRQs, Windows `xinputhid` enumeration, or iOS cache behavior |
-| `test_flasher.py`      | Full/incremental mock flashing, post-write CRC failure, unsafe range/overlap rejection, wrong-address ACK rejection, bounded permanent-BUSY behavior, `BOOT_PIDS` (`0x2065, 0x2068`) & `DAT_TO_BOOT_PID` cross-flash guard, `wait_for_bootloader(boot_pids=...)`, `parse_hid_report_caps` (`rid == 0`, `0xFE` bounds), `parse_dat` trailing header check, Linux `usage_page=0` interface filtering (incl. `045E:0B22` & `2DC8:207D`), device selection, open retries, tracing, `--no-verify` | The actual CH585 bootloader implementation or USB disconnect behavior |
-| `test_config_proto.py` | Python ConfigV1 ↔ emulated firmware integration (`0x8000` DataFlash, `p0[0:256]` untouched, `("erase", "write")` failure matrix), `validate_adapter_flags()` & `read_adapter_config()` rejection of invalid `flags`, strict `validate()`/`from_dict()` key & `flags` guards, JSON round-trip, reboot, DataFlash/flash reads, stock-size `0xAE` dumper, simulated 2.4G tunnel (`route=0x80 -> 0x00`, incl. `cli_24g.reboot()`), short-response and invalid-kind rejection | Physical HID framing, RF tunnel latency/disconnects, or a real dump's correctness |
-| `test_adapter_sim.py`  | Adapter stock-size `0xAE` dumper (`176 640 B`), Adapter v2.1 48-sector switchable `XInput`/`045E:0B22`/`045E:0B00` single-IF Elite 2 GIP (EP0 descriptors/STALL incl. `bcdDevice=0x0408`, `32 B` cfg, `bInterval` `2/4/8 ms` & `bad_flags` `0x02/0x0C/0x0D/0x10`, `HOOK_MSOS` Mode 0/2 `XGIP10`, `SET_CONFIGURATION(0/1)`, `HOOK_VAL` @ `0x20003894`, `HOOK_LOOP` watchdog clear, `0x02`/`0x01`/`0x04` 198 B/`0x05 0x00`/`0x05 0x01`/`0x05 0x04` sleep + stop-rumble/`0x07`/`0x20` `38 B` incl. `P1–P4`/`0x09` `buf[4] == 0x00`, `active_tail` 200 ms, `IDLE 207D` `RAM_USB_MODE=5` reset + stop-rumble preserving `rx_log`, unaligned `rf14` under `strict_align`, hotkey same-mode skip, extra-button rejection, erase-error latch & `hotkey_state=4` reboot latch, `HOOK_RESET`, A/B `0x400`/`0x500` + legacy migration, 48-sector flash), cross-firmware E2E GP↔AD paddle suppression & 4-ch RF rumble, ABI preservation, and `kind=2` rejection | Real adapter bootloader recovery, RF delivery/timing, or CH585 DataFlash driver alignment rules on silicon |
-| `test_flash_html.mjs`  | `flash.html` JS logic loaded directly via Node `vm`: CRC-16/MODBUS, `ConfigV1` binary/Python parity & strict validation (unknown keys, `flags`, `null`), `AdConfigV1` (`buildAdConfig`/`parseAdConfig`/`isAdapterV2Info`/`AD_MODE_NAMES`, modes `0..2`), `isDumperInfo`, `Star` bit & hex-grid reuse, `detectHidReports`, `hidExchange`, `hidReadMemory` (chunking/errors/abort), and 2.4G `route=0x80` / BOOT-disable guards | Real browser WebHID permissions, USB disconnects, or visual layout rendering                                                                            |
+| `test_v2_sim.py`       | MultiV2 boot paths (`boot_mode=1/2`), profile identity, per-profile `bd_addr[3][6]` (incl. first-pair persistence & no double-rotation on `0x87654321`), atomic A/B `PersistV2` (`0x400`/`0x500`, migration, corrupt fallback, page 0 untouched), `persist_io_err` + `0xA1` resync, DIS `0x2A26`/`0x2A24`/`0x2A50`, `HOOK_MFG` (`"Microsoft"` + `s1 = maxLen` clamp), Flash `0B13` `202 B` / `0B22` `233 B` Report Maps (`0x0F:0x97` fix), `HOOK_GATT` (`26`/`18` attrs) & `HOOK_RPTM` (`1`/`0`), isolated SNV pairs (`0x7E00/7D00`, `0x7C00/7B00`, `0x7A00/7900`) + `HOOK_BOND` (`persist_save` failure guard) + `HOOK_BOND_ERASE` + `HOOK_WIPE` (`0x13692 -> 0x14C3E` + `0x7900..0x7C00`), `HOOK_DISC` (`0x08`×10 resume & streak reset, `0x13`×4 resume / 5th off, `0x15` off, `ble_connected=0`) + `HOOK_BLE_CONN`, BT-only white LED blink → TMOS `0x2000`, `0xA2` immediate `stop_rumble()` & `0xA2`/`0xA3` `restore_led_from_off()`, `v2_paddle_remap` (SRAM-resident) & no-chaining (`orig_btns`), exact Y-inversion center (`0x8000->0x8000`), `HOOK_RF14` (2.4G/USB `rf14` DZ/INV_LY + `*s3` test-mode bypass + real `0x10BE8`), 5-mode rumble matrix (`0/1/2/3/4` across `0x03`, `0x05`, `00 08`, live `3->0`), `HOOK_RCURVE`, `HOOK_LED`, gain-scaled hotkey rumble/release, `0xAE` wraparound/`0x8000` bounds, 56-sector flasher, ABI & DInput parity | Real flash endurance, concurrent IRQs, Windows `xinputhid` enumeration, or iOS cache behavior |
+| `test_flasher.py`      | Immutable `FlashPlan` & SHA-256 pinning, decrypted header `VID:PID` checks (`0x6004/0x6006/0x6008`), strict `BootBinding` serial matching, pre-erase report length checks, unified deadlines, `REBOOT_CONFIRMED` / `REBOOT_DISCONNECTED`, isolated progress callbacks, full/incremental mock flashing, post-write CRC failure, unsafe range/overlap rejection, wrong-address ACK rejection, bounded permanent-BUSY behavior, `BOOT_PIDS` (`0x2065, 0x2068`) & `DAT_TO_BOOT_PID` cross-flash guard, `wait_for_bootloader(boot_pids=...)`, `parse_hid_report_caps` (`rid == 0`, `0xFE` bounds), `parse_dat` trailing header check, Linux `usage_page=0` interface filtering (incl. `045E:0B22` & `2DC8:207D`), device selection, open retries, tracing, `--no-verify` | The actual CH585 bootloader implementation or USB disconnect behavior |
+| `test_config_proto.py` | Python ConfigV1 ↔ emulated firmware integration (`0x8000` DataFlash, `p0[0:256]` untouched, `("erase", "write")` failure matrix), `validate_adapter_flags()` & `read_adapter_config()` rejection of invalid `flags`, strict `validate()`/`from_dict()` key & `flags` guards, JSON round-trip, reboot, DataFlash/flash reads (incl. `cancel_event`), `HidApiTransport.drain()`, stock-size `0xAE` dumper, simulated 2.4G tunnel (`route=0x80 -> 0x00`, incl. `cli_24g.reboot()`), short-response and invalid-kind rejection | Physical HID framing, RF tunnel latency/disconnects, or a real dump's correctness |
+| `test_device_manager.py` | Cached `scan_dat_files()`, `validate_dat_sections()`, `_matching_runtime_devs` / `_pick_boot_device`, `smart_flash()` (deferred backup, cancel, `OSError` retry, `boot_info` `rstrip(b"\x00")`), `build_commands_for_preset`, `verify` cancellation blob restore, and headless Textual Pilot tests (incl. deferred quit, target-aware Service, cancellable `0xAE`, per-target GP sync, and adapter stale-form guards) | Real USB hotplug timing or physical controller/adapter behavior |
+| `test_release_checks.py` | Atomic `publish_verified_pair()` rollback & `-o/--output-dir` isolation, installed package behavior in empty cwd (`r79_masks.json`, `patches/*.json`, `core/locales/*.json`), external `EIGHTBITDONT_STOCK_DAT` & `--require-textual` strict mode, `tools/xinput_stress.py` error/ambiguity guards, `parse_elf(allowed_sections=...)`, and `core/i18n.py` key/`{placeholder}` parity + fallback + RU Pilot hint | Live GitHub release packaging or physical OS install matrix |
+| `test_adapter_sim.py`  | Adapter stock-size `0xAE` dumper (`176 640 B`), Adapter v2.1 48-sector switchable `XInput`/`045E:0B22`/`045E:0B00` single-IF Elite 2 GIP (EP0 descriptors/STALL incl. `bcdDevice=0x0408`, `32 B` cfg, `bInterval` `2/4/8 ms` & `bad_flags` `0x02/0x0C/0x0D/0x10`, `HOOK_MSOS` Mode 0/2 `XGIP10`, `SET_CONFIGURATION(0/1)`, `HOOK_VAL` @ `0x20003894`, `HOOK_LOOP` watchdog clear, `0x02`/`0x01`/`0x04` 198 B/`0x05 0x00`/`0x05 0x01`/`0x05 0x04` sleep + stop-rumble/`0x07`/`0x20` `38 B` incl. `P1–P4`/`0x09` `buf[4] == 0x00` restricted to `GIP_ST_ACTIVE`, `cfg_epoch` sync in `ad_ep2_out()`, `active_tail` 200 ms, `IDLE 207D` `RAM_USB_MODE=5` reset + stop-rumble preserving `rx_log`, unaligned `rf14` under `strict_align`, hotkey same-mode skip, extra-button rejection, erase-error latch & `hotkey_state=4` reboot latch, `persist_io_err` + `0xA1` resync, `HOOK_RESET`, A/B `0x400`/`0x500` + legacy migration, 48-sector flash), cross-firmware E2E GP↔AD paddle suppression & 4-ch RF rumble, ABI preservation, and `kind=2` rejection | Real adapter bootloader recovery, RF delivery/timing, or CH585 DataFlash driver alignment rules on silicon |
+| `test_flash_html.mjs`  | Legacy `legacy/flash.html` JS logic loaded directly via Node `vm`: CRC-16/MODBUS, `ConfigV1` binary/Python parity & strict validation, `AdConfigV1` (modes `0..2`, `flags` preservation for `ad-rate`), `isDumperInfo`, `Star` bit & hex-grid reuse, `detectHidReports`, `hidExchange`, `hidReadMemory`, and 2.4G `route=0x80` / BOOT-disable guards | Real browser WebHID permissions, DOM event handlers (intentionally deferred), or visual rendering |
 
 ### Important oracle rules
 
@@ -80,8 +90,8 @@ The current MultiV2 and Adapter v2 builds are expected to report:
 
 ```text
 MultiV2 (56 sectors, 0x38000 / 229376 B):
-  tail:       6538/19920 B (0x0003922C..0x0003ABB6)
-  ram_state:  80/484 B @ 0x20003880
+  tail:       6770/19920 B (0x0003922C..0x0003AC9E)
+  ram_state:  84/484 B @ 0x20003880
   input_slot: 8/10 B @ 0x200037FE
   ram_helper: 88/120 B @ 0x20003808
   hooks:      HOOK_LED 4/4, HOOK_SNV 4/4, HOOK_MFG 4/4, HOOK_RUMBLE 32/44,
@@ -98,7 +108,7 @@ v1 / dumper / ad_dumper:
   ad_dumper:  dead_ble=302/348 B @ 0x0001097E
 
 Adapter v2.1 (48 sectors, 0x30000 / 196608 B):
-  tail:       6060/19964 B (0x00031200..0x000329AC)
+  tail:       6428/19964 B (0x00031200..0x00032B1C)
   ram_state:  16/16 B @ 0x20008140
   hooks:      HOOK_BOOT 8/8, HOOK_MSOS 8/20, HOOK_EP0 8/20, HOOK_SETCFG 8/8,
               HOOK_RESET 8/8, HOOK_USB 16/18, HOOK_VAL 8/8, HOOK_LOOP 8/10,
@@ -118,6 +128,19 @@ current C/ASM -> freshly linked ELF -> parsed sections == supplied JSON blob sec
 ```
 
 Then run the simulator against that resulting blob.
+
+### Standalone wheel installation check
+
+Before tagging a release, verify that the built wheel installs cleanly and works from an empty directory outside the repository checkout:
+
+```bash
+poetry build
+python -m venv /tmp/test-8bitdont
+/tmp/test-8bitdont/bin/pip install dist/8bitdont-1.0.0-py3-none-any.whl
+/tmp/test-8bitdont/bin/8bitdont --help
+```
+
+(On Windows, use `Scripts\pip.exe` and `Scripts\8bitdont.exe`.)
 
 ## 4. Generate and validate images
 
@@ -236,7 +259,7 @@ Attach logs rather than paraphrasing them when diagnosing bootloader or HID fail
 - Real DataFlash power loss, failed-write recovery, and wear remain unverified.
 - Linux and macOS compatibility is hypothetical (not yet tested on hardware; Windows and iOS `0B13` are verified).
 - Alternative entries into replaced stock highcode require ongoing static analysis.
-- **Stage 5 (2.4G adapter):** Gates A–B (`gate_a_ad_stock.log`, `gate_b_ad_dumper.log`, `bootloader_ad_stock.bin`, `dataflash_ad_stock.bin`, `stock_df_read @ 0x000107A4` alignment, Flash ceiling `0x6000..0x70000`, no HW BOOT button), 48-sector (`0x30000`) flash acceptance, atomic A/B `AdPersistV2` (`0x400`, `seq=1`), live `0xA4` reboot, `Menu + LB + RB + A/B/X` (800 ms) mode-switch hotkey, Mode 0 `2DC8:2069` (`1000 Hz`), legacy Mode 1 `045E:0B22` (`HidUsb`, 20 B input, 4-ch RF rumble `L`/`LT`), and **Mode 2 `045E:0B00` single-IF Elite 2 GIP** (`bcdDevice=0x0408`, `38 B` `0x20` + `P1–P4`, 4-ch `0x09` vibration, stop-rumble on Sleep/`IDLE`/`cfg_epoch`, `active_tail` `200 ms`, `ad-rate` `500/250/125 Hz`) are all **verified on hardware** (composite `2DC8:206A` retired after `Wdf01000.sys` BSOD). Remaining adapter work is **Adapter v2.2** (EP0 HID hooks, clean DInput `2DC8:206B` + PID `0x0F`, DualSense Mode 3 `054C:0CE6`/`0DF2`). *(On the gamepad side, `0xAE` tail read `0x7FFD`, `0xA4` reboot over the 2.4G tunnel, BLE `0B22` `effects: ['dual-rumble', 'trigger-rumble']`, direct `hidapi` `LT`/`RT`/`OFF`, and `is_usb_conn()` USB LED fix are confirmed on hardware.)*
-- Remaining open items are tracked in [AUDIT_NOTES.md](AUDIT_NOTES.md).
+- **Stage 5 (2.4G adapter):** Gates A–B (`gate_a_ad_stock.log`, `gate_b_ad_dumper.log`, `bootloader_ad_stock.bin`, `dataflash_ad_stock.bin`, `stock_df_read @ 0x000107A4` alignment, Flash ceiling `0x6000..0x70000`, no HW BOOT button), 48-sector (`0x30000`) flash acceptance, atomic A/B `AdPersistV2` (`0x400`, `seq=1`), live `0xA4` reboot, `Menu + LB + RB + A/B/X` (800 ms) mode-switch hotkey, Mode 0 `2DC8:2069` (`1000 Hz`), legacy Mode 1 `045E:0B22` (`HidUsb`, 20 B input, 4-ch RF rumble `L`/`LT`), and **Mode 2 `045E:0B00` single-IF Elite 2 GIP** (`bcdDevice=0x0408`, `38 B` `0x20` + `P1–P4`, 4-ch `0x09` vibration, stop-rumble on Sleep/`IDLE`/`cfg_epoch`, `active_tail` `200 ms`, `ad-rate` `500/250/125 Hz`) are all **verified on hardware** (composite `2DC8:206A` retired after `Wdf01000.sys` BSOD). Remaining adapter work is **Adapter v2.2** (EP0 HID hooks, DualSense Mode 3 `054C:0CE6`/`0DF2`, clean DInput `2DC8:206B` + optional PID `0x0F`). *(On the gamepad side, `0xAE` tail read `0x7FFD`, `0xA4` reboot over the 2.4G tunnel, BLE `0B22` `effects: ['dual-rumble', 'trigger-rumble']`, direct `hidapi` `LT`/`RT`/`OFF`, and `is_usb_conn()` USB LED fix are confirmed on hardware.)*
+- Planned `v1.1+` items are tracked in [ROADMAP.md](ROADMAP.md).
 
 These gaps feed directly into [ROADMAP.md](ROADMAP.md).

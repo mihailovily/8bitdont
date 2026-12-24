@@ -70,31 +70,40 @@ def test_m6_atomic_publish_and_preserve():
         assert prev_dat.read_bytes() == b"NEW_PREV" and prev_bin.read_bytes() == b"NEW_PBIN"
 
         # 3. Real patchers with -o output_dir do not touch files next to input .dat
-        stock_gp = find_stock_dat()
-        in_dir = d / "in"
-        out_dir = d / "out"
-        in_dir.mkdir()
-        copied_gp = in_dir / stock_gp.name
-        shutil.copy2(stock_gp, copied_gp)
-        sentinel = in_dir / f"{stock_gp.stem}_MultiV2.dat"
-        sentinel.write_bytes(b"KEEP_ME")
-        res_dat = patch_firmware(copied_gp, ROOT / "r79_masks.json", "v2", output_dir=out_dir)
-        assert res_dat.parent == out_dir and res_dat.is_file()
-        assert sentinel.read_bytes() == b"KEEP_ME"
+        if os.environ.get("EIGHTBITDONT_CI") != "1":
+            stock_gp = find_stock_dat()
+            in_dir = d / "in"
+            out_dir = d / "out"
+            in_dir.mkdir()
+            copied_gp = in_dir / stock_gp.name
+            shutil.copy2(stock_gp, copied_gp)
+            sentinel = in_dir / f"{stock_gp.stem}_MultiV2.dat"
+            sentinel.write_bytes(b"KEEP_ME")
+            res_dat = patch_firmware(copied_gp, ROOT / "r79_masks.json", "v2", output_dir=out_dir)
+            assert res_dat.parent == out_dir and res_dat.is_file()
+            assert sentinel.read_bytes() == b"KEEP_ME"
 
-        try:
-            ad_stock = find_adapter_dat()
-        except FileNotFoundError:
-            ad_stock = None
-        if ad_stock is not None:
-            copied_ad = in_dir / ad_stock.name
-            shutil.copy2(ad_stock, copied_ad)
-            ad_sentinel = in_dir / f"{ad_stock.stem}_Switchable0B22.dat"
-            ad_sentinel.write_bytes(b"KEEP_AD")
-            res_ad = patch_adapter_file(copied_ad, profile="v2", output_dir=out_dir)
-            assert res_ad.parent == out_dir and res_ad.is_file()
-            assert ad_sentinel.read_bytes() == b"KEEP_AD"
+            try:
+                ad_stock = find_adapter_dat()
+            except FileNotFoundError:
+                ad_stock = None
+            if ad_stock is not None:
+                copied_ad = in_dir / ad_stock.name
+                shutil.copy2(ad_stock, copied_ad)
+                ad_sentinel = in_dir / f"{ad_stock.stem}_Switchable0B22.dat"
+                ad_sentinel.write_bytes(b"KEEP_AD")
+                res_ad = patch_adapter_file(copied_ad, profile="v2", output_dir=out_dir)
+                assert res_ad.parent == out_dir and res_ad.is_file()
+                assert ad_sentinel.read_bytes() == b"KEEP_AD"
     print("[PASS] M6 atomic publish, rollback on second-write failure, and -o output-dir isolation")
+
+
+def _get_test_stock_dat(tmpdir: Path) -> Path:
+    if os.environ.get("EIGHTBITDONT_CI") == "1":
+        from tests.helpers import make_synthetic_dat
+
+        return make_synthetic_dat(tmpdir / "Ultimate_3C_Plus_r79_V1.02.dat", pid=0x2066, sectors=4)
+    return find_stock_dat()
 
 
 def test_m7_installed_empty_cwd():
@@ -107,8 +116,8 @@ def test_m7_installed_empty_cwd():
 
     orig_pkg = dm.PACKAGE_DIR
     orig_cwd = Path.cwd()
-    stock_gp = find_stock_dat()
     with tempfile.TemporaryDirectory() as td:
+        stock_gp = _get_test_stock_dat(Path(td))
         empty_dir = Path(td) / "user_empty"
         fake_pkg = Path(td) / "site_packages"
         empty_dir.mkdir()
@@ -139,8 +148,8 @@ def test_m7_installed_empty_cwd():
 
 
 def test_m11_external_dat_and_strict():
-    stock_gp = find_stock_dat()
     with tempfile.TemporaryDirectory() as td:
+        stock_gp = _get_test_stock_dat(Path(td))
         ext_dat = Path(td) / "custom_named_stock.dat"
         shutil.copy2(stock_gp, ext_dat)
         env = os.environ.copy()

@@ -1,8 +1,8 @@
-# 8bitdont — Project Context
+# 8bitdont — Architecture
 
-This document is the technical handoff for the 8bitdont project. It describes the current implementation and verification boundary. It is not a claim that the firmware has passed hardware testing.
+This document describes the `v1.0.0` architecture, memory layout, data flow, safety invariants, accepted architectural boundaries, and verification status for the 8bitdont project.
 
-See [PROTOCOL.md](PROTOCOL.md) for wire formats, [TESTING.md](TESTING.md) for verification procedures, [ROADMAP.md](ROADMAP.md) for proposed work, [TOOLS.md](TOOLS.md) for helper scripts under `tools/`, [AUDIT_NOTES.md](AUDIT_NOTES.md) for pending review items, and [CHANGELOG.md](../CHANGELOG.md) for resolved fixes.
+See [PROTOCOL.md](PROTOCOL.md) for wire formats, [TESTING.md](TESTING.md) for verification procedures, [ROADMAP.md](ROADMAP.md) for planned `v1.1+` work, [TOOLS.md](TOOLS.md) for helper scripts under `tools/`, [CHANGELOG.md](../CHANGELOG.md) for release history and resolved fixes, and [CONTRIBUTING.md](../CONTRIBUTING.md) for contributor guidelines.
 
 ## 1. Goal and target
 
@@ -31,7 +31,7 @@ Target hardware and stock image:
 | MultiV2 decrypted payload | `229376` bytes (`0x38000`, 56 sectors) |
 | MultiV2 `.dat` size | `229404` bytes |
 
-The physical gamepad completed **Gates A–C** including the **56-sector (`0x38000`) MultiV2** build: stock recovery, `dumper`/`bootloader_stock.bin`/`dataflash_stock.bin` dumps, real bootloader acceptance (permits up to `0x00070000`, 106 sectors / 424 KB; `r79` parity verified through at least 63 sectors), Windows `HID\...&IG_00` (`Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`), iOS `0B13` without warnings, isolated `Windows 0B22 ↔ iPhone 0B13 ↔ DInput` switching, unaligned `0xAE` DataFlash tail read (`0x7FFD`, `3 B`), `0xA4` reboot over the 2.4G RF tunnel, `OP_FINISH` ACK, and hotkey hold-rate calibration. Linux/macOS compatibility is expected (hypothetical, not yet hardware-tested). Remaining open work is **Stage 5 (2.4G adapter)** bring-up and dumps — see [AUDIT_NOTES.md](AUDIT_NOTES.md).
+The physical gamepad completed **Gates A–C** including the **56-sector (`0x38000`) MultiV2** build: stock recovery, `dumper`/`bootloader_stock.bin`/`dataflash_stock.bin` dumps, real bootloader acceptance (permits up to `0x00070000`, 106 sectors / 424 KB; `r79` parity verified through at least 63 sectors), Windows `HID\...&IG_00` (`Status: OK / Prob: 0 / 0x00000000`, `XInput slot: 0`, 4-ch `hidapi`), iOS `0B13` without warnings, isolated `Windows 0B22 ↔ iPhone 0B13 ↔ DInput` switching, unaligned `0xAE` DataFlash tail read (`0x7FFD`, `3 B`), `0xA4` reboot over the 2.4G RF tunnel, `OP_FINISH` ACK, and hotkey hold-rate calibration. The 2.4G adapter also completed **Gates A–B**, 48-sector flash acceptance, Mode 0 (`2DC8:2069`, 1000 Hz), and Mode 2 (`045E:0B00` Elite 2 GIP, `P1–P4`, 4-ch `0x09` rumble, `500/250/125 Hz` via `ad-rate`). Linux/macOS compatibility is expected by HID/SDL standards, but remains untested on physical hardware. Planned `v1.1+` work is tracked in [ROADMAP.md](ROADMAP.md).
 
 ## 2. Repository map
 
@@ -40,16 +40,19 @@ The physical gamepad completed **Gates A–C** including the **56-sector (`0x380
 | `r79_tool.py` | r79 decryption/encryption, payload-length validation, and additive checksums |
 | `patch_xbox_ble.py` | Stock identification, signature checks, patch application, output generation, and round-trip verification |
 | `patch_adapter.py` | Stock-size `0xAE` dumper and switchable Adapter v2.1 (`2DC8:2069` XInput / `045E:0B22` HID / `045E:0B00` Elite 2 GIP) patcher for the 2.4G adapter (`Ultimate_3C_Plus_Adapter_r79_V1.02.dat`) |
-| `verify.py` | End-to-end build, `--check-blobs` source-to-blob parity check (5 blobs, 19 steps), patching, and test runner |
-| `flash.html` | Single-file browser WebHID configurator (USB, 2.4G tunnel, local Adapter v2), `0xAE` dumper, Poetry toggle, and CLI cheat sheets (Russian UI) |
+| `verify.py` | End-to-end build, `--check-blobs` source-to-blob parity check (5 blobs, 20 steps), patching, and test runner (`--strict` fails on mandatory skips) |
+| `legacy/flash.html` | Deprecated/legacy single-file browser WebHID helper (replaced by `8bitdont` TUI; frozen) |
 | `csrc/` | Freestanding C and RISC-V assembly hooks, linker scripts, and blob builders (`v1`, `v2`, `dumper`, `ad_dumper`, `ad_v2`) |
-| `patches/` | Precompiled `v1`, `MultiV2`, `dumper`, `ad_dumper`, and `ad_v2` sections consumed by the patchers |
-| `core/flasher.py` | HID bootloader transport, safe range validation, tracing, device selection, incremental writes, and post-write CRC verification |
-| `core/config_proto.py` | `ConfigV1` / `AdConfigV1` serialization, JSON import/export, and USB / 2.4G-tunnel / local-adapter vendor client |
-| `core/device_manager.py` | Shared UI backend: `.dat` scanner & section validation, `HID_LOCK`, device probing, `smart_flash()` (`207D`/BOOT wait & deferred backup), timestamped dump paths, and process-tree-safe `BuildController` |
-| `tui.py` | Textual TUI (`8bitdont` console script): Flash, Adapter v2, Gamepad MultiV2 (sliders, physical `L4/R4`/`PL/PR`, combos, JSON/Hex preview, tooltips), `0xAE` Service (`MAC 0x1F`), Build/Patch, and Help tabs strictly on top of `core/` |
-| `tests/` | RV32 simulator, stock differential tests, protocol integration (dumper & 2.4G tunnel), adapter dumper/v2 & E2E GP↔AD tests, `flash.html` JS tests, rumble timelines, and failure-path tests |
-| `tools/` | Reverse-engineering and ELF-build helpers for gamepad and 2.4G adapter (archived one-off scripts in `tools/archive/`); not required for normal patching |
+| `patches/` | Precompiled `v1`, `MultiV2`, `dumper`, `ad_dumper`, and `ad_v2` sections consumed by the patchers (bundled in wheel) |
+| `core/flasher.py` | HID bootloader transport (`HidApiTransport.drain()`), immutable `FlashPlan` with SHA-256 pinning, `BootBinding` serial match, decrypted `0x6004/0x6006/0x6008` header check, pre-erase report length checks, unified deadlines, safe range validation, tracing, incremental writes, and post-write CRC verification |
+| `core/config_proto.py` | `ConfigV1` / `AdConfigV1` serialization, JSON import/export, and USB / 2.4G-tunnel / local-adapter vendor client (cancellable `0xAE` dumps) |
+| `core/device_manager.py` | Shared UI backend: cached `.dat` scanner & section validation, `HID_LOCK`, device probing, `smart_flash()` (`207D`/BOOT wait & deferred backup), timestamped dump paths, and process-tree-safe `BuildController` |
+| `core/i18n.py` | Minimal localization loader (`en` default, `ru` supported, `--lang` and `EIGHTBITDONT_LANG`) |
+| `core/locales/{en,ru}.json` | TUI message catalogs (bundled in wheel; key/`{placeholder}` parity enforced by `tests/test_release_checks.py`) |
+| `tui.py` | Textual TUI (`8bitdont` console script): Flash, Adapter v2, Gamepad MultiV2, `0xAE` Service (target-aware & cancellable), Build/Patch, and Help tabs strictly on top of `core/` |
+| `tests/` | 8 automated suites: RV32 simulators (`test_patch_sim.py`, `test_v2_sim.py`, `test_adapter_sim.py`), `test_flasher.py`, `test_config_proto.py`, `test_device_manager.py`, `test_release_checks.py`, and legacy `test_flash_html.mjs` |
+| `tools/` | Reverse-engineering, ELF-build, and Windows XInput/WGI stress-test helpers (`tools/xinput_stress.py`; archived one-off scripts in `tools/archive/`); not required for normal patching |
+| `CONTRIBUTING.md` | Contributor guide, dev setup, translation workflow, and firmware PR rules |
 | `firmware/` | Local stock and generated images; ignored by Git |
 
 No proprietary firmware is intentionally distributed by the repository.
@@ -162,16 +165,16 @@ The linker script is the source of truth: [`csrc/link_v2.ld`](../csrc/link_v2.ld
 | `HOOK_CMD58` | `0x00014674`, 4 B | 4/4 B (`v2_cmd58_rumble_hook`: clears `rumble_mirrored` before `0x0001531C`) |
 | `HOOK_RF_RMB` | `0x00014D6C`, 10 B | 4/10 B (RF ch `2` `[0x03, ...]` & `00 08` → unified `ble_rumble_handler`) |
 | `HOOK_RCURVE` | `0x0001514E`, 4 B | 4/4 B (`j v2_rumble_curve_hook` → `0x00014FEC` stock kick + curve) |
-| `TAIL` | `0x0003922C`, 19920 B | **6538/19920 B (32.82%)** (`0x0003922C..0x0003ABB6`) |
+| `TAIL` | `0x0003922C`, 19920 B | **6770/19920 B (33.99%)** (`0x0003922C..0x0003AC9E`, `13 150 B` free) |
 | `HOOK_PAD` | `0x200036FC`, 4 B | 4/4 B (jumps to `v2_paddle_remap`) |
 | `INPUT_SLOT` | `0x200037FE..0x20003808`, 10 B | 8/10 B far trampoline |
 | `RAM_HELPER` | `0x20003808..0x20003880`, 120 B | **88/120 B (73.33%)** (`v2_paddle_remap`, SRAM self-contained) |
-| `RAM_STATE` | `0x20003880..0x20003A64`, 484 B | **80/484 B (16.53%)**, `g_v2` (72 B, incl. `rumble_mirrored` @ 71) + `.input_rodata` (`pad_src`/`pad_slot`, 8 B) |
+| `RAM_STATE` | `0x20003880..0x20003A64`, 484 B | **84/484 B (17.36%)**, `V2State` (76 B, incl. `rumble_mirrored` @ 71, `persist_io_err` @ 72) + `.input_rodata` (`pad_src`/`pad_slot`, 8 B) |
 | `HOOK_RF14` | `0x200047AC`, 8 B | 8/8 B (`v2_rf14_trampoline` → `v2_rf14_transform` → `0x00010BE8`) |
 
 Both `hid_report_map_0b22` (`233 B`) and `hid_report_map_0b13` (`202 B`) now live directly in Flash `.tail_rodata` (no RAM Report Map buffer needed).
 
-`TAIL` now has **13 382 B free** inside 56 sectors (`0x38000`), and the real bootloader allows Code Flash up to `0x00070000` (106 sectors / 424 KB).
+`TAIL` now has **13 150 B free** inside 56 sectors (`0x38000`), and the real bootloader allows Code Flash up to `0x00070000` (106 sectors / 424 KB).
 
 ### Current Adapter v2.1 memory layout
 
@@ -189,9 +192,9 @@ The linker script is the source of truth: [`csrc/link_ad_v2.ld`](../csrc/link_ad
 | `HOOK_LOOP` | `0x20003B84`, 10 B | 8/10 B (`ad_loop_trampoline` → `ad_gip_tick` / `ad_hotkey_tick`) |
 | `HOOK_EP2` | `0x20003BA6`, 8 B | 8/8 B (`ad_ep2_out`, before stock `01 03` LED check) |
 | `HOOK_IN` | `0x20003CDA`, 10 B | 8/10 B (`ad_input_dispatch`, alignment-safe `4× lbu` → `0B22`/`GIP`) |
-| `TAIL` | `0x00031200`, 19964 B | **6060/19964 B (30.35%)** (`0x00031200..0x000329AC`, 48 sectors / `0x30000`) |
-| `RAM_STATE` | `0x20008140..0x20008150`, 16 B | **16/16 B**, `g_ad` (dead BLE `adv_data`) |
-| `GipState` | `0x2000E000..0x2000E06C`, 108 B (`<= 128 B`) | Unused `_sbrk` heap region (`_sbrk` base `0x2000D9D8`, `sp = 0x20020000`, `rx_log[8]` @ `0x2000E028`, `last_in_ms`, `active_tail`, `cfg_desc[32]`; `GIP_RX_DETAIL` removed) |
+| `TAIL` | `0x00031200`, 19964 B | **6428/19964 B (32.20%)** (`0x00031200..0x00032B1C`, `13 536 B` free, 48 sectors / `0x30000`) |
+| `RAM_STATE` | `0x20008140..0x20008150`, 16 B | **16/16 B**, `AdState` (incl. `persist_io_err`, dead BLE `adv_data`) |
+| `GipState` | `0x2000E000..0x2000E07C`, 124 B (`<= 128 B`) | Unused `_sbrk` heap region (`_sbrk` base `0x2000D9D8`, `sp = 0x20020000`, `rx_log[8]` @ `0x2000E028`, `last_in_ms`, `active_tail`, `cfg_desc[32]`; `GIP_RX_DETAIL` removed) |
 
 ### Fixed v1 patch slots
 
@@ -262,7 +265,7 @@ Saving alternates to the inactive slot (`erase` → `write`, incrementing `seq`,
 - `0B13`: `0x7C00` / `0x7B00`
 - `0B22`: `0x7A00` / `0x7900`
 
-Adapter v2.1 (`AdPersistV2`, `20 B`, magic `0x32504441`) also uses alternating A/B DataFlash slots at `0x0400` and `0x0500` (with one-way legacy migration from `AdConfigV1` at page 0 bytes `32..39`; `AdConfigV1.flags` bits `2..3` encode GIP `bInterval`: `500/250/125 Hz`). `GipState` (`108 B`, asserted `<= 128 B`) lives at `0x2000E000` (`0x2000D9D8` is the unused `_sbrk` heap base @ `0x20008238`; stock app code makes zero calls into `malloc`/`_sbrk_r` at `0x2EE50..0x2F7E0`; includes `last_in_ms`, `active_tail`, and `cfg_desc[32]`).
+Adapter v2.1 (`AdPersistV2`, `20 B`, magic `0x32504441`) also uses alternating A/B DataFlash slots at `0x0400` and `0x0500` (with one-way legacy migration from `AdConfigV1` at page 0 bytes `32..39`; `AdConfigV1.flags` bits `2..3` encode GIP `bInterval`: `500/250/125 Hz`). `GipState` (`124 B`, asserted `<= 128 B`) lives at `0x2000E000..0x2000E07C` (`0x2000D9D8` is the unused `_sbrk` heap base @ `0x20008238`; stock app code makes zero calls into `malloc`/`_sbrk_r` at `0x2EE50..0x2F7E0`; includes `last_in_ms`, `active_tail`, and `cfg_desc[32]`).
 
 See [PROTOCOL.md](PROTOCOL.md#multiv2-configv1-binary-layout) for the exact byte layouts.
 
@@ -284,13 +287,27 @@ These invariants must survive future changes:
 These issues illustrate why the invariants matter:
 
 - The v2 rumble hook originally returned after restoring only `ra` and `sp`, leaving callee-saved registers altered. It now jumps to the stock epilogue at `0x0001276E`.
-- `g_v2` originally occupied `0x20003748`, which was live stock highcode rather than a dead BCD function. It was moved to `0x20003A3C` (40 B) and now occupies `0x20003880` (`80/484 B` including `.input_rodata`) inside the replaced input builder's dead body.
+- `g_v2` originally occupied `0x20003748`, which was live stock highcode rather than a dead BCD function. It was moved to `0x20003A3C` (40 B) and now occupies `0x20003880` (`84/484 B` including `.input_rodata`) inside the replaced input builder's dead body.
 - The DInput branch reused the Xbox hat mapping and converted several simultaneous/opposite D-pad states to neutral. It now uses the stock-derived mapping and is compared with the stock machine code for all 16 hat nibbles and every individual button bit.
 - Review of the 56-sector hooks caught several subtle bugs before flashing: `v2_dis_mfg_hook` initially clamped against `s2` (`pValue`) instead of `s1` (`maxLen`); `v2_disc_hook` incremented `disc_streak` on every reason `!= 0x15` and later left `disc_streak` uncleared on `0x08` timeout; `v2_bond_post_pair` erased the inactive SNV page even when `persist_save()` failed; `v2_boot_init` pre-wrote uninitialized `persist.bd_addr[prof]` in RAM and double-rotated on `0x87654321`; and `0x13692 -> 0x14C3E` wiped only DInput SNV pages. All are fixed and covered in `tests/test_v2_sim.py` (see [CHANGELOG.md](../CHANGELOG.md)).
 
 These are regression-test requirements, not merely historical notes.
 
-## 10. Verification status
+## 10. Accepted Architectural Boundaries
+
+The following trade-offs are intentional design boundaries rather than open defects (carried over from the closed pre-1.0 code audit):
+
+- **`GipState` placement at `0x2000E000..0x2000E07C` (`124 B`, asserted `<= 128 B`):** `0x2000D9D8` is the unused `_sbrk` heap base (ptr @ `0x20008238`); stock adapter firmware has zero callers into `malloc`/`_sbrk_r` (`0x2EE50..0x2F7E0`), and `sp` starts at `0x20020000`.
+- **Raw `rf14` forwarding in Adapter v2.1 (`csrc/adapter_v2.c`):** deadzone and `INV_LY`/`INV_RY` are already applied on the gamepad side by MultiV2 `HOOK_RF14`; the adapter applies only `SHARE_STAR` in Mode 1 (`AdConfigV1` is fixed at `8 B`).
+- **Synchronous Flash write in `v2_hotkey_tick` (`csrc/xbox_ble_v2.c`):** executes at most once per session right before reboot (`2–5 ms`); async scheduling would add complexity without benefit.
+- **Single-threaded cooperative TMOS updates (`persist_save`):** all MultiV2 handlers run inside the single TMOS loop (not from ISRs); CSR IRQ-masking would also break `RV32Sim`.
+- **`0xAE` silent clamping (`n > 55 -> 55`):** documented in [PROTOCOL.md](PROTOCOL.md) to preserve flash tail headroom across MultiV2, `dumper`, `ad_dumper`, and `adapter_v2`; hosts request `MEM_MAX_CHUNK = 52`.
+- **Accepted stock-parity / host compromises:** stock `rumble_tick` `delay > 0 && loop > 0` quirk; `DInput` `orig_btns` for `0x4000`/`0x8000` (1:1 differential parity with stock `0x200037FE`); `wait_for_bootloader()` waiting until timeout on a foreign non-empty serial (prevents flashing the wrong controller); `RV32Sim` omitting IRQ/CSR/concurrency modeling; stale `baselineCfg` for `flags & 8` (`SAME_BDADDR`) in legacy `flash.html` (`0xA0` returns only `active_profile`).
+- **Partial prefix checks in `patch_xbox_ble.py` (`0x0C6FC`, `0x003802`) and `patch_adapter.py` (`0x0A97E`):** all 10 `Adapter v2.1` hook slots and `patch_xbox_ble.py` `HOOK_USB` (`0x0E590`, 18 B) are verified byte-for-byte; `0x0A97E` checks the entry of a dead `348 B` BLE function (`dumper` profile), and gamepad images are additionally guarded by 27 signatures plus `CS1`/`CS2`.
+- **`tests/test_flash_html.mjs` DOM event handlers:** DOM mocks (`connectHid`, `writeConfigToDevice`, `writeAdapterMode`, etc.) are intentionally deferred/dropped since `legacy/flash.html` is frozen in favor of the `8bitdont` TUI.
+- **One-off helper scripts (`tools/` & `tools/archive/`):** not imported by the core project; minor quirks (hardcoded paths, import-time execution) are left as-is.
+
+## 11. Verification status
 
 | Capability | Implemented | Simulator-checked | Hardware-verified |
 | --- | --- | --- | --- |
@@ -302,8 +319,8 @@ These are regression-test requirements, not merely historical notes.
 | Stock DInput parity at default transforms | Yes | Yes, differential vectors | No |
 | Four-channel rumble timelines (`0x14FEC` curve) | Yes | Yes, including PWM interception | Yes (verified via Steam and `hidapi`) |
 | Flasher failure handling & tracing | Yes | Yes, mock transport | Yes (`--auto-boot`, incremental writes, CRC verify, `OP_FINISH` ACK) |
-| Browser WebHID helper (`flash.html`) | Yes | JS logic/protocol tested (Node) | No |
-| Textual TUI (`tui.py` + `core/device_manager.py`) | Yes | `tests/test_device_manager.py` passed (incl. headless Pilot when `textual` is installed; not yet hardware-tested) | No |
+| Browser WebHID helper (`legacy/flash.html`) | Legacy (frozen) | JS logic/protocol tested (Node) | No |
+| Textual TUI (`tui.py` + `core/device_manager.py` + `core/i18n.py`) | Yes | Yes (`tests/test_device_manager.py` + `tests/test_release_checks.py`, incl. headless Pilot & locale parity) | No |
 | 2.4G wireless config tunnel (`--via-24g`) | Yes | Yes, simulated route strip | **Yes** (`0xAE` tail `0x7FFD` & `0xA4` reboot verified) |
 | Extended bootloader acceptance | Yes (`0x38000`, 56 sectors) | Self-consistent mock (`0x70000`) | **Yes** (`0x38000` / 56 sectors accepted; bootloader allows `0x6000..0x70000`) |
 | Windows/iOS/Linux/macOS interoperability | Yes | Descriptor/report checks (`0x0F:0x97`, 18 GATT attrs, `"Microsoft"`) | **Windows & iOS OK** (`IG_00` `Prob: 0 / 0x00000000`, `slot: 0`, iOS `0B13` no warnings, isolated `0B22 ↔ 0B13 ↔ DInput`); Linux/macOS hypothetical (untested) |
@@ -311,15 +328,15 @@ These are regression-test requirements, not merely historical notes.
 | BLE Feature 48 configuration | No | No | No |
 | Macros | No | No | No |
 | 2.4G adapter `0xAE` dumper (`patch_adapter.py`) | Yes | Yes (`302/348 B` `DEAD_BLE`) | **Yes** (`bootloader_ad_stock.bin`, `dataflash_ad_stock.bin` dumped; `0x107A4` alignment OK) |
-| 2.4G adapter v2.1 (`XInput` / legacy `045E:0B22` / `045E:0B00` single-IF Elite 2 GIP, `ad-rate`, `0xAE`, hotkey) | Yes | Yes (`TAIL 6060/19964 B`, `RAM_STATE 16/16 B`) | **Yes** (`045E:0B00` `P1–P4`, 4-ch `0x09` rumble, `active_tail` + `500/250/125 Hz`, hotkey, Mode 0 `1000 Hz`; `2DC8:206A` retired after BSOD) |
+| 2.4G adapter v2.1 (`XInput` / legacy `045E:0B22` / `045E:0B00` single-IF Elite 2 GIP, `ad-rate`, `0xAE`, hotkey) | Yes | Yes (`TAIL 6428/19964 B`, `RAM_STATE 16/16 B`, `GipState 124 B`) | **Yes** (`045E:0B00` `P1–P4`, 4-ch `0x09` rumble, `active_tail` + `500/250/125 Hz`, hotkey, Mode 0 `1000 Hz`; `2DC8:206A` retired after BSOD) |
 | 2.4G adapter v2.2 (`EP0` hooks, clean DInput `2DC8:206B` + PID `0x0F`, DualSense Mode 3) | No (RE done) | No | No |
 
-## 11. Current limitations and open questions
+## 12. Current limitations and open questions
 
 - The simulator is not a complete CH585 IRQ/CSR/concurrency model.
 - Linux and macOS interoperability is expected (hypothetical) from standard Xbox HID/SDL compatibility, but has not yet been hardware-tested (Windows and iOS `0B13` are verified).
 - **2.4G adapter hardware facts verified:** Gate A stock recovery, Gate B `ad_dumper` + `bootloader_ad_stock.bin` + `dataflash_ad_stock.bin`, 48-sector flash acceptance, A/B `AdPersistV2` (`0x400`), `0xA4` reboot, `Menu + LB + RB + A/B/X` hotkey, Mode 0 `2DC8:2069` true **1000 Hz** (`final=(0, 0)`), legacy Mode 1 `045E:0B22` (raw `hidapi` OK, unrecognized as XInput or proper DInput), and **Mode 2 `045E:0B00` Elite 2 GIP** (`38 B` `0x20` input with `P1–P4`, 4-ch `0x09` vibration, stop-rumble on Sleep/`IDLE`/`cfg_epoch`, `active_tail` + `500/250/125 Hz` via `ad-rate`; earlier `045E:02D1` proof also verified). Composite `2DC8:206A` GIP BSOD'd (`0x7E`/`0xC0000005` in `Wdf01000.sys`) because `dc1-controller.sys` is root-only, and Windows `xboxgip.sys` drops bursts above ~8 packets / `15.6 ms` at unthrottled 1000 Hz.
 - **Remaining work (Stage 5 — Priority 2):**
-  - **Adapter v2.2:** implement read-only-mapped EP0 hooks (`HOOK_CLASS @ 0x20002A74`, `HOOK_EP0_OUT @ 0x2000293A`, `HOOK_EP0_IN @ 0x200028BA`), rework Mode 1 into clean `2DC8:206B` DInput (`1000 Hz`, `P1–P4`, full PID `0x0F` FFB/rumble), and add Mode 3 DualSense (`054C:0CE6` / optional `054C:0DF2` Edge, `1000 Hz`, `MI_01 = 0xFFA0`, Feature `0x05`/`0x09`/`0x20`, Output `0x02`). *(Mode 2 `045E:0B00` + `ad-rate` is complete and hardware-verified; `444 Hz` `2,2,2,3 ms` + `settle_pending` remains documented as a superseded alternative in [PROTOCOL.md](PROTOCOL.md#superseded-alternative-mode-2-pacing-444-hz--settle_pending).)*
+  - **Adapter v2.2:** implement read-only-mapped EP0 hooks (`HOOK_CLASS @ 0x20002A74`, `HOOK_EP0_OUT @ 0x2000293A`, `HOOK_EP0_IN @ 0x200028BA`), add Mode 3 DualSense (`054C:0CE6` / optional `054C:0DF2` Edge, `1000 Hz`, `MI_01 = 0xFFA0`, Feature `0x05`/`0x09`/`0x20`, Output `0x02`), and rework Mode 1 into clean `2DC8:206B` DInput (`1000 Hz`, `P1–P4`, optional PID `0x0F` FFB/rumble). *(Mode 2 `045E:0B00` + `ad-rate` is complete and hardware-verified.)*
 
 See [ROADMAP.md](ROADMAP.md) for next steps.

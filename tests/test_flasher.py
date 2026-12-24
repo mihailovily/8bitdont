@@ -130,58 +130,72 @@ def run_tests():
     )
     assert parse_hid_report_caps(prio_desc) == (0x02, 0x81, 64, 64)
 
-    from tests.test_patch_sim import find_stock_dat
+    import os
+    import tempfile
 
-    stock_dat = find_stock_dat()
-    patched_dat = stock_dat.with_name(f"{stock_dat.stem}_XboxElite2.dat")
-    stock_secs = parse_dat(stock_dat)
-    assert len(stock_secs) == 1 and stock_secs[0].base_addr == 0x6000 and stock_secs[0].addr_flag == 0
-    chk = verify_dat_section(stock_secs[0])
-    assert chk["size"] == stock_secs[0].payload_len
-    bad_pl = bytearray(stock_secs[0].payload)
-    bad_pl[100] ^= 0xFF
-    try:
-        verify_dat_section(DatSection(102, 0x6000, len(bad_pl), 0x2066, 0, 79, 0, bytes(bad_pl)))
-        raise AssertionError("Expected corrupt .dat checksum rejection")
-    except ValueError:
-        pass
+    with tempfile.TemporaryDirectory(prefix="8bitdont_fl_ci_") as ci_td:
+        if os.environ.get("EIGHTBITDONT_CI") == "1":
+            from tests.helpers import make_synthetic_dat
 
-    tr_full = MockBootloaderTransport()
-    client_full = BootloaderClient(tr_full, sleep_fn=lambda _: None)
-    assert client_full.query_info(15) == b"CH585_BOOT_MOCK"
-    st1 = client_full.flash_sections(stock_secs)
-    assert tr_full.finished and st1["skipped_sectors"] == 0 and st1["written_sectors"] == 52
-    assert bytes(tr_full.flash[0x6000 : 0x6000 + stock_secs[0].payload_len]) == stock_secs[0].payload
-    print(f"[PASS] Full flash simulation ({st1['written_sectors']} sectors, {st1['total_bytes']} B)")
+            stock_dat = make_synthetic_dat(Path(ci_td) / "Ultimate_3C_Plus_r79_V1.02.dat", pid=0x2066, sectors=4)
+        else:
+            from tests.test_patch_sim import find_stock_dat
 
-    if patched_dat.is_file():
-        patched_secs = parse_dat(patched_dat)
-        inc_label = "patched .dat"
-    else:
-        mod = bytearray(stock_secs[0].payload)
-        mod[0x100] ^= 0xFF
-        patched_secs = [
-            DatSection(
-                stock_secs[0].version,
-                stock_secs[0].base_addr,
-                stock_secs[0].payload_len,
-                stock_secs[0].pid,
-                stock_secs[0].beta,
-                stock_secs[0].rev,
-                stock_secs[0].reserved,
-                bytes(mod),
-            )
-        ]
-        inc_label = "1-sector diff"
-    tr_inc = MockBootloaderTransport({0x6000: stock_secs[0].payload})
-    client_inc = BootloaderClient(tr_inc, sleep_fn=lambda _: None)
-    st2 = client_inc.flash_sections(patched_secs)
-    assert tr_inc.finished and st2["written_sectors"] < 10 and st2["skipped_sectors"] > 40
-    assert bytes(tr_inc.flash[0x6000 : 0x6000 + patched_secs[0].payload_len]) == patched_secs[0].payload
-    print(
-        f"[PASS] Incremental patch flash ({inc_label}: rewrote {st2['written_sectors']}/52 sectors, "
-        f"skipped {st2['skipped_sectors']})"
-    )
+            stock_dat = find_stock_dat()
+        patched_dat = stock_dat.with_name(f"{stock_dat.stem}_XboxElite2.dat")
+        stock_secs = parse_dat(stock_dat)
+        assert len(stock_secs) == 1 and stock_secs[0].base_addr == 0x6000 and stock_secs[0].addr_flag == 0
+        exp_sectors = (stock_secs[0].payload_len + SECTOR_SIZE - 1) // SECTOR_SIZE
+        chk = verify_dat_section(stock_secs[0])
+        assert chk["size"] == stock_secs[0].payload_len
+        bad_pl = bytearray(stock_secs[0].payload)
+        bad_pl[100] ^= 0xFF
+        try:
+            verify_dat_section(DatSection(102, 0x6000, len(bad_pl), 0x2066, 0, 79, 0, bytes(bad_pl)))
+            raise AssertionError("Expected corrupt .dat checksum rejection")
+        except ValueError:
+            pass
+
+        tr_full = MockBootloaderTransport()
+        client_full = BootloaderClient(tr_full, sleep_fn=lambda _: None)
+        assert client_full.query_info(15) == b"CH585_BOOT_MOCK"
+        st1 = client_full.flash_sections(stock_secs)
+        assert tr_full.finished and st1["skipped_sectors"] == 0 and st1["written_sectors"] == exp_sectors
+        assert bytes(tr_full.flash[0x6000 : 0x6000 + stock_secs[0].payload_len]) == stock_secs[0].payload
+        print(f"[PASS] Full flash simulation ({st1['written_sectors']} sectors, {st1['total_bytes']} B)")
+
+        if patched_dat.is_file():
+            patched_secs = parse_dat(patched_dat)
+            inc_label = "patched .dat"
+        else:
+            mod = bytearray(stock_secs[0].payload)
+            mod[0x100] ^= 0xFF
+            patched_secs = [
+                DatSection(
+                    stock_secs[0].version,
+                    stock_secs[0].base_addr,
+                    stock_secs[0].payload_len,
+                    stock_secs[0].pid,
+                    stock_secs[0].beta,
+                    stock_secs[0].rev,
+                    stock_secs[0].reserved,
+                    bytes(mod),
+                )
+            ]
+            inc_label = "1-sector diff"
+        tr_inc = MockBootloaderTransport({0x6000: stock_secs[0].payload})
+        client_inc = BootloaderClient(tr_inc, sleep_fn=lambda _: None)
+        st2 = client_inc.flash_sections(patched_secs)
+        if patched_dat.is_file():
+            assert tr_inc.finished and st2["written_sectors"] < 10 and st2["skipped_sectors"] > 40
+        else:
+            assert tr_inc.finished and st2["written_sectors"] == 1 and st2["skipped_sectors"] == exp_sectors - 1
+        assert bytes(tr_inc.flash[0x6000 : 0x6000 + patched_secs[0].payload_len]) == patched_secs[0].payload
+        print(
+            f"[PASS] Incremental patch flash ({inc_label}: rewrote {st2['written_sectors']}/{exp_sectors} sectors, "
+            f"skipped {st2['skipped_sectors']})"
+        )
+        stock_raw = stock_dat.read_bytes()
     class CorruptWriteTransport(MockBootloaderTransport):
         def write(self, data: bytes) -> None:
             super().write(data)
@@ -514,7 +528,6 @@ def run_tests():
 
     # H3 + L3: decrypted 0x6004/0x6006/0x6008 VID/PID mismatch, non-0x6000 base, mixed PIDs
     seed = load_seed_table()
-    stock_raw = stock_dat.read_bytes()
     dec_gp = bytearray(decrypt_payload(stock_raw[28:], seed))
     for off, xor_val in ((4, 0x0001), (6, 0x0001), (8, 0x0001)):
         tampered = bytearray(dec_gp)
@@ -536,7 +549,7 @@ def run_tests():
     except ValueError:
         pass
 
-    plan_ok = build_flash_plan(stock_dat, seed=seed)
+    plan_ok = build_flash_plan(stock_raw, seed=seed)
     assert plan_ok.target_pid == 0x2066 and plan_ok.expected_boot_pids == (0x2065,)
 
     # M5: finish() distinguishes CONFIRMED, DISCONNECTED_UNCONFIRMED, explicit rejection, and timeout

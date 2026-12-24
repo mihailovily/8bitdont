@@ -132,9 +132,9 @@ Incoming packets on `if1` (`OUT Report ID 0x81`) are checked for `buf[0]` route:
 | Cmd (`buf[1]`) | Action |
 | --- | --- |
 | `0xA0` | Info: `8B`, protocol version, active profile, config size, feature flags |
-| `0xA1` | Read the 36-byte `ConfigV1` |
-| `0xA2` | Validate and persist `ConfigV1`; status `0=OK`, `1=bad config`, `2=DataFlash error` |
-| `0xA3` | Reset `ConfigV1` to defaults and persist it |
+| `0xA1` | Read the 36-byte `ConfigV1` (calls `persist_sync_from_disk()` if `persist_io_err` is set) |
+| `0xA2` | Validate and persist `ConfigV1`; status `0=OK`, `1=bad config`, `2=DataFlash error` (calls `restore_led_from_off()` when leaving `LED_OFF`, incl. USB and 2.4G `*RAM_BOOT_MODE != 1`) |
+| `0xA3` | Reset `ConfigV1` to defaults and persist it (also calls `restore_led_from_off()` when leaving `LED_OFF`) |
 | `0xA4` | Reply `0x00`, then schedule deferred soft reset via TMOS event `0x2000` (`80` ticks / `50 ms`) on `*RAM_TMOS_TASK` (`0x200097C7`) → `0x000139D8` |
 | `0xAE` | Read `{u32 addr, u8 len <= 55, u8 kind}`; `kind=0` address space, `kind=1` DataFlash. Response is `{u32 echoed_addr, u8 status, data...}`. Nonzero status reports DataFlash failure or an invalid kind. |
 
@@ -174,7 +174,7 @@ JSON keys match the field names. `rumble_gain`, `deadzone`, and `paddles` are fo
 | `0xA4` | None | One zero status byte, followed by deferred TMOS soft reset (`event 0x2000`, `80` ticks / `50 ms`) |
 | `0xAE` | Six bytes `<IBB`: address, length, kind | Four-byte echoed address, one zero status byte, then `length` data bytes |
 
-For `0xAE`, `kind=0` reads the MCU address space (guarded against 32-bit `addr + n` wraparound) and `kind=1` reads DataFlash (bounded to `< 0x8000`). The firmware silently clamps `len > 55` down to `55` while returning `status = 0` (to preserve flash tail headroom in MultiV2, `dumper`, `ad_dumper`, and `adapter_v2`) and reads DataFlash into a 4-byte-aligned scratch offset before shifting down to `rsp + 5`. Hosts (`core/config_proto.py` and `flash.html`) use `MEM_MAX_CHUNK = 52` (a multiple of 4) so successive chunk addresses and lengths stay word-aligned. Hosts validate the echoed address and explicit status, and reject a successful response shorter than `5+length`. Error responses contain the address and nonzero status without data, so fixed 64-byte HID reports cannot disguise an error as zero-filled data. Other `kind` values return an error rather than dereferencing an address. Callers must request only valid mapped addresses; arbitrary address reads are a service/debug facility, not a memory-safety boundary.
+For `0xAE`, `kind=0` reads the MCU address space (guarded against 32-bit `addr + n` wraparound) and `kind=1` reads DataFlash (bounded to `< 0x8000`). The firmware silently clamps `len > 55` down to `55` while returning `status = 0` (to preserve flash tail headroom in MultiV2, `dumper`, `ad_dumper`, and `adapter_v2`) and reads DataFlash into a 4-byte-aligned scratch offset before shifting down to `rsp + 5`. Hosts (`core/config_proto.py` and `legacy/flash.html`) use `MEM_MAX_CHUNK = 52` (a multiple of 4) so successive chunk addresses and lengths stay word-aligned. Hosts call non-blocking `HidApiTransport.drain()` (in `core/flasher.py`) before `0xA0..0xAE` and `0xA4` exchanges to discard stale IN reports, validate the echoed address and explicit status, and reject a successful response shorter than `5+length`. Error responses contain the address and nonzero status without data, so fixed 64-byte HID reports cannot disguise an error as zero-filled data. Other `kind` values return an error rather than dereferencing an address. Callers must request only valid mapped addresses; arbitrary address reads are a service/debug facility, not a memory-safety boundary.
 
 `0xA5..0xAD` and `0xAF` currently have no MultiV2 handler. Do not infer success from a missing response. The host also validates nonempty status responses and minimum lengths for BD_ADDR and info replies.
 
@@ -249,7 +249,7 @@ Send a 64 B Output Report on `if1` with Report ID `0x81`, `buf[0] = 0x00`, `buf[
   - Masks: `1` = `PB14` (white), `2` = `PA8` (red/charge), `4` = `PA12` (state table at `0x20009D94`, 12 B stride).
   - `0x00010334(mask, on)`: direct GPIO set/clear (hooked by `HOOK_LED`; `led_mode == 2` forces off).
   - `0x000103D6(mask, mode)`: stock preset patterns (`mode 4` slow white, `mode 16` pairing white, `mode 1` connected / USB solid white).
-  - `0x00010514(mask, blink_count, duty_pct, period_ticks)`: custom blink patterns (1 tick = 0.625 ms). In BT mode (`*RAM_BOOT_MODE == 1 && !is_usb_conn()`) with `led_mode == 0`, `v2_hidemu_name_hook` blinks `active_profile + 1` times (`period = 320` ticks) and schedules TMOS `0x2000` (`tmos_action = 1`, `cnt * 320 + 400` ticks) to restore preset `16` (pairing) or `4` (normal) if not yet connected (or `1` if USB connected meanwhile). Leaving `LED_OFF` (`2`) via `0xA2` or `0xA3` restores `preset 1` on USB or `ble_connected ? 1 : (is_pairing ? 16 : 4)` in BT mode immediately.
+  - `0x00010514(mask, blink_count, duty_pct, period_ticks)`: custom blink patterns (1 tick = 0.625 ms). In BT mode (`*RAM_BOOT_MODE == 1 && !is_usb_conn()`) with `led_mode == 0`, `v2_hidemu_name_hook` blinks `active_profile + 1` times (`period = 320` ticks) and schedules TMOS `0x2000` (`tmos_action = 1`, `cnt * 320 + 400` ticks) to restore preset `16` (pairing) or `4` (normal) if not yet connected (or `1` if USB connected meanwhile). Leaving `LED_OFF` (`2`) via `0xA2` or `0xA3` calls `restore_led_from_off()`, which restores `preset 1` on USB or 2.4G (`is_usb_conn() || *RAM_BOOT_MODE != 1`) or `ble_connected ? 1 : (is_pairing ? 16 : 4)` in BT mode immediately.
 
 ---
 
@@ -309,23 +309,7 @@ Mode-switch hotkey: hold `Menu + LB + RB + A/B/X` (exact button mask `0x4623FFFF
   - GIP at **`bInterval = 2` (500 Hz, before `active_tail`)**: occasional tick jitter dropped 2–4 slots (`2.4% loss`, stuck `RT=4%`), which motivated adding `active_tail` (`200 ms`) and selectable `250/125 Hz` `bInterval` via `ad-rate`.
   - GIP at **`bInterval = 1` + `>= 3 ms` pacing (~333 Hz, earlier rollback)**: 3/3 Python runs `3.0 ms` steady, `final=(0, 0)` (browser power-of-two `2.0 ms` testers show synthetic loss).
 
-#### Superseded Alternative: Mode 2 Pacing (`444 Hz` + `settle_pending`)
-
-> [!NOTE]
-> **Superseded:** Mode 2 `045E:0B00` (with independent `P1–P4` paddles, 4-channel `0x09` vibration, and stop-rumble on Sleep/`IDLE`/`cfg_epoch`) is **implemented and hardware-verified** using **`500 Hz` (`bInterval = 2`) default + `active_tail` (`200 ms`) + selectable `250/125 Hz` via `ad-rate`**. The `444 Hz` (`2, 2, 2, 3 ms` @ `bInterval = 1`) + one-shot `12 ms` `settle_pending` design below is kept only as a documented alternative.
-
-- **Why `499 Hz` fails:** `1000 / 499 = 2.004 ms` skips only ~1 slot per second; in 63 of 64 ticks Windows still sees 8 packets inside `15.625 ms`, so any tick jitter `> 16 ms` still lets a 9th packet collide and drop the burst tail.
-- **Why `2, 2, 2, 3 ms` @ `bInterval = 1` was considered:** keeps `bInterval = 1` (`1 ms` first-press latency) with average `444.4 Hz`, max gap `3 ms`, and 9th packet always at `+18 ms` (`+2.375 ms` jitter margin vs `15.625 ms` Windows tick).
-- **`settle_pending` (12 ms one-shot resend):** alternative to the implemented `200 ms` `active_tail` continuous tail (zero extra traffic during idle, rescues final resting state after a DPC spike).
-- **Alternative tuning matrix (for reference):**
-
-  | Scheme | `bInterval` | Avg rate / step | Max gap | 9th-pkt window | Notes |
-  | --- | --- | --- | --- | --- | --- |
-  | **`500 / 250 / 125 Hz` + `active_tail` (implemented)** | `2 / 4 / 8` | **`500 / 250 / 125 Hz`** | `2 / 4 / 8 ms` | `16 / 32 / 64 ms` | Current `ad-rate` implementation (HW-verified) |
-  | `2, 2, 2, 3` + `settle_pending` *(superseded alt.)* | `1` | `444.4 Hz` / `2.25 ms` | `3 ms` | `18 ms` (`+2.4 ms`) | Alternative if `bInterval=1` pacing is revisited |
-  | `2, 2, 3` + `settle_pending` *(alt.)* | `1` | `428.6 Hz` / `2.33 ms` | `3 ms` | `16 ms` to 8th, `18 ms` to 9th | Softer margin alternative |
-  | `7 / 18 ms` sliding window + `settle_pending` *(alt.)* | `2` | `388.9 Hz` / `2.57 ms` | `6 ms` | `<= 7 pkts / 18 ms` | Fallback if a `7 pkts/tick` cap is ever hit |
-  | `3, 3, 3...` *(earlier rollback)* | `1` | `333.3 Hz` / `3.0 ms` | `3 ms` | `24 ms` (`+8.4 ms`) | Earlier conservative baseline |
+> **Note — Why `500/250/125 Hz` + `active_tail` instead of `1000 Hz`:** On Windows 11, `xboxgip.sys` drops bursts above ~8 packets per `15.6 ms` tick at unthrottled `bInterval = 1` (`1000 Hz`). Mode 2 therefore ships with `bInterval = 2/4/8 ms` (`500/250/125 Hz` via `ad-rate`) plus a `200 ms` `active_tail` resend window (hardware-verified). An earlier `444 Hz` (`2,2,2,3 ms` @ `bInterval = 1`) + `12 ms` `settle_pending` pacing design is superseded.
 
 #### Planned Adapter v2.2 (Priority 2 — After Mode 2 Is Complete)
 | Mode | VID:PID / Driver | Rate | Features & Rationale |
@@ -360,7 +344,7 @@ Local vendor commands (`route = 0x00`, `ad_usb_cmd` in `TAIL`):
 
 - `0x77`: ping (empty payload).
 - `0xA0`: `['8', 'B', 1, active_mode, 8, 0x02]` (`is_adapter_v2`: `bool(features & 0x02) and cfg_size == 8`).
-- `0xA1`: returns 8-byte `AdConfigV1` (recomputes CRC in stack reply buffer).
+- `0xA1`: calls `ad_persist_sync_from_disk()` if `persist_io_err` is set, then returns 8-byte `AdConfigV1` (recomputes CRC in stack reply buffer).
 - `0xA2`: validates & persists `AdConfigV1` (`0=OK`, `1=bad config`, `2=DataFlash error`).
 - `0xA3`: resets `AdConfigV1` to defaults (`usb_mode=0, flags=0`) and persists (`0=OK`, `2=DataFlash error`).
 - `0xA4`: replies `0x00`, then schedules `stock_tmos_start_task(*RAM_USB_TASK, 4, 80)`. Stock `event 4` (`0x105E2`) is statically confirmed as a **full soft reboot**: disables USB, clears EP flags, waits 10 ms, and jumps to `SYS_ResetExecute` (`0x20000830`), so `cmd 0xA4` fully reboots the adapter and runs `ad_boot_init()`.
@@ -374,7 +358,7 @@ In **Mode 1 (`045E:0B22`, `bcdDevice=0x0513`)**:
 
 ```mermaid
 flowchart LR
-  Host["Host (core.config_proto --via-24g / flash.html)"] -->|"OUT 0x81 [0x80, cmd, ...]"| Adapter["2.4G Adapter 2DC8:2069 (0x20003BF0)"]
+  Host["Host (core.config_proto --via-24g / legacy/flash.html)"] -->|"OUT 0x81 [0x80, cmd, ...]"| Adapter["2.4G Adapter 2DC8:2069 (0x20003BF0)"]
   Adapter -->|"route < 0 (sext.b): RF ch 3"| Gamepad["Gamepad MultiV2 / Dumper (0x00014DE6)"]
   Gamepad -->|"route &= 0x1F -> 0x0001450A"| Handler["usb_custom_cmd / usb_dumper_cmd"]
   Handler -->|"send_vendor_rsp (0x000144B8 -> 0x20000B00 ch 3)"| Adapter

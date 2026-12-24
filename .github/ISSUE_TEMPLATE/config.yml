@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation & Quick Start
+    url: https://github.com/mihailovily/8bitdont/blob/main/README.md
+    about: Read installation, rollback, and troubleshooting steps before opening an issue.
+  - name: Testing & Hardware Validation Guide
+    url: https://github.com/mihailovily/8bitdont/blob/main/docs/TESTING.md
+    about: Follow the gated validation procedure and diagnostic tips.

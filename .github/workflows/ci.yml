@@ -1,0 +1,158 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    name: Repository hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure no proprietary binaries are tracked
+        run: |
+          tracked=$(git ls-files '*.dat' '*.bin' '*.elf')
+          if [ -n "$tracked" ]; then
+            echo "Forbidden proprietary binary files tracked in git:"
+            echo "$tracked"
+            exit 1
+          fi
+
+  blobs-and-linux:
+    name: Blobs & Linux tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Poetry
+        run: python -m pip install --upgrade pip poetry
+      - name: Install dependencies
+        run: poetry install --no-interaction
+      - name: Resolve xPack RISC-V GCC 15.2.0 release
+        id: xpack
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          req = urllib.request.Request(
+              "https://api.github.com/repos/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases?per_page=30",
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              releases = json.loads(resp.read().decode("utf-8"))
+          for rel in releases:
+              tag = rel.get("tag_name", "")
+              if tag.startswith("v15.2.0-"):
+                  for asset in rel.get("assets", []):
+                      name = asset.get("name", "")
+                      if name.endswith("-linux-x64.tar.gz"):
+                          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+                              fh.write(f"tag={tag}\n")
+                              fh.write(f"url={asset['browser_download_url']}\n")
+                          print(f"Selected {tag}: {name}")
+                          raise SystemExit(0)
+          raise SystemExit("Could not find xPack riscv-none-elf-gcc v15.2.0-* linux-x64 asset")
+          PY
+      - name: Cache xPack RISC-V GCC
+        id: cache-gcc
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xpack-riscv-gcc
+          key: xpack-riscv-none-elf-gcc-${{ steps.xpack.outputs.tag }}-linux-x64
+      - name: Download xPack RISC-V GCC
+        if: steps.cache-gcc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${{ runner.temp }}/xpack-riscv-gcc"
+          curl -fsSL "${{ steps.xpack.outputs.url }}" | tar -xz -C "${{ runner.temp }}/xpack-riscv-gcc" --strip-components=1
+      - name: Run verify.py (--ci --check-blobs --strict)
+        run: |
+          RISCV_GCC="${{ runner.temp }}/xpack-riscv-gcc/bin/riscv-none-elf-gcc"
+          poetry run python verify.py --ci --check-blobs --strict --gcc "$RISCV_GCC"
+
+  windows-tests:
+    name: Windows tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Poetry
+        run: python -m pip install --upgrade pip poetry
+      - name: Install dependencies
+        run: poetry install --no-interaction
+      - name: Run verify.py (--ci --skip-build --strict)
+        run: poetry run python verify.py --ci --skip-build --strict
+
+  wheel-smoke:
+    name: Wheel smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Poetry
+        run: python -m pip install --upgrade pip poetry
+      - name: Build wheel
+        run: poetry build
+      - name: Install wheel into clean venv and smoke-test
+        shell: python
+        run: |
+          import os, subprocess, tempfile
+          from pathlib import Path
+
+          repo = Path.cwd()
+          wheels = list((repo / "dist").glob("*.whl"))
+          assert len(wheels) == 1, f"Expected 1 wheel, found {wheels}"
+          wheel = wheels[0].resolve()
+
+          with tempfile.TemporaryDirectory(prefix="8bitdont_wheel_") as td:
+              venv_dir = Path(td) / "venv"
+              empty_dir = Path(td) / "empty"
+              empty_dir.mkdir()
+              subprocess.check_call(["python", "-m", "venv", str(venv_dir)])
+              bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+              pip = str(bin_dir / "pip")
+              py = str(bin_dir / "python")
+              subprocess.check_call([pip, "install", str(wheel)])
+              for cmd in ("8bitdont", "8bitdont-flash", "8bitdont-cfg", "8bitdont-patch-gp", "8bitdont-patch-ad"):
+                  exe = str(bin_dir / (f"{cmd}.exe" if os.name == "nt" else cmd))
+                  subprocess.check_call([exe, "--help"], cwd=empty_dir, stdout=subprocess.DEVNULL)
+              check_code = (
+                  "from r79_tool import load_seed_table; "
+                  "from patch_xbox_ble import load_profiles, load_v2_blob, load_dumper_blob; "
+                  "from patch_adapter import load_ad_dumper_blob; "
+                  "from core.i18n import load_catalog; "
+                  "assert len(load_seed_table()) == 256; "
+                  "assert set(load_profiles()) >= {'0b13', '0b22'}; "
+                  "assert load_v2_blob() and load_dumper_blob(); "
+                  "assert load_ad_dumper_blob(); "
+                  "assert load_catalog('en') and load_catalog('ru'); "
+                  "print('WHEEL SMOKE OK')"
+              )
+              subprocess.check_call([py, "-c", check_code], cwd=empty_dir)

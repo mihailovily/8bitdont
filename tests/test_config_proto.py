@@ -1,5 +1,7 @@
+import os
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,53 +28,17 @@ from core.config_proto import (
     VendorHidClient,
     validate_adapter_flags,
 )
-from core.flasher import HidTransport, crc16_modbus
-from patch_xbox_ble import apply_patches, apply_v2_patch
-from r79_tool import decrypt_dat, load_seed_table
-from tests.test_patch_sim import find_stock_dat
-from tests.test_v2_sim import V2Env
+from core.flasher import (
+    REBOOT_CONFIRMED,
+    REBOOT_DISCONNECTED,
+    HidTransport,
+    crc16_modbus,
+)
 
 
-class SimVendorTransport(HidTransport):
-    def __init__(self, env: V2Env):
-        super().__init__(in_rid=0x02, out_rid=0x81, in_len=64, out_len=64)
-        self.env = env
-        self._queue: list[bytes] = []
-
-    def write(self, data: bytes) -> None:
-        assert len(data) == 64 and data[0] == self.out_rid and data[1] == 0x00
-        cmd = data[2]
-        payload = data[3:]
-        rsps = self.env.send_usb(cmd, payload, max_steps=1_000_000)
-        for rcmd, rdata in rsps:
-            pkt = bytes([self.in_rid, 0x00, rcmd]) + rdata
-            self._queue.append(pkt.ljust(self.in_len, b"\x00"))
-
-    def read(self, timeout_ms: int = 100) -> bytes:
-        return self._queue.pop(0) if self._queue else b""
-
-
-def run_all():
-    stock_dat = find_stock_dat()
-    seed = load_seed_table(str(ROOT / "r79_masks.json"))
-    _, orig_bin = decrypt_dat(str(stock_dat), seed)
-    fw, _ = apply_v2_patch(orig_bin)
-
-    env = V2Env(fw)
-    env.dataflash[0:32] = bytes(range(32))
-    env.dataflash[0x200:0x280] = bytes((i * 7) & 0xFF for i in range(0x80))
-    env.boot()
-
-    cli = VendorHidClient(SimVendorTransport(env))
-
-    assert cli.ping() is True
-    info = cli.get_info()
-    assert (info.version, info.active_profile, info.cfg_size) == (1, PROFILE_0B22, 36)
-
-    cfg0 = cli.read_config()
-    assert cfg0 == ConfigV1()
-
-    bad_reserved = bytearray(cfg0.to_bytes())
+def run_unit_tests():
+    cfg_default = ConfigV1()
+    bad_reserved = bytearray(cfg_default.to_bytes())
     bad_reserved[32:34] = (1).to_bytes(2, "little")
     bad_reserved[34:36] = crc16_modbus(bad_reserved[:34]).to_bytes(2, "little")
     try:
@@ -111,6 +77,244 @@ def run_all():
         jp = Path(td) / "cfg.json"
         custom.save_json(jp)
         assert ConfigV1.load_json(jp) == custom
+
+    class StaticTransport(HidTransport):
+        def __init__(self, response: bytes):
+            super().__init__()
+            self.response = response
+
+        def write(self, data: bytes) -> None:
+            pass
+
+        def read(self, timeout_ms: int = 100) -> bytes:
+            return self.response
+
+    short_header = bytes([0x02, 0x00, 0xAE]) + (0x1234).to_bytes(4, "little")
+    short_payload = short_header + b"\x00"
+    for short_read in (short_header, short_payload):
+        try:
+            VendorHidClient(StaticTransport(short_read)).read_memory(0x1234, 1)
+            raise AssertionError("Expected short 0xAE response rejection")
+        except OSError:
+            pass
+    try:
+        VendorHidClient(EmptyTransport()).read_memory(0, 1, kind=99)
+        raise AssertionError("Expected invalid memory kind rejection")
+    except ValueError:
+        pass
+
+    class QueuedTransport(HidTransport):
+        def __init__(self, frames: list[bytes]):
+            super().__init__()
+            self.frames = list(frames)
+
+        def write(self, data: bytes) -> None:
+            pass
+
+        def read(self, timeout_ms: int = 100) -> bytes:
+            return self.frames.pop(0) if self.frames else b""
+
+    bd = bytes([0x10, 0x22, 0x33, 0xD8, 0x17, 0xE4])
+    noisy_tr = QueuedTransport([
+        bytes([0x02, 0x00, 0x77]).ljust(64, b"\x00"),
+        (bytes([0x02, 0x00, 0x20]) + bd).ljust(64, b"\x00"),
+    ])
+    assert VendorHidClient(noisy_tr).read_bd_addr() == bd
+
+    for bad_info in (bytes([0x02, 0x00, 0xA0, 0x00, 0x00]), (bytes([0x02, 0x00, 0xA0]) + b"XX1234").ljust(64, b"\x00")):
+        try:
+            VendorHidClient(StaticTransport(bad_info)).get_info()
+            raise AssertionError("Expected invalid 0xA0 info rejection")
+        except (OSError, ValueError):
+            pass
+
+    # Per-chunk 0xAE retries (timeout -> wrong echo_addr -> valid), fatal status=1 fails immediately
+    class FlakyReadMemTransport(HidTransport):
+        def __init__(self, steps: list[bytes]):
+            super().__init__()
+            self.steps = list(steps)
+            self.writes = 0
+
+        def write(self, data: bytes) -> None:
+            self.writes += 1
+
+        def read(self, timeout_ms: int = 100) -> bytes:
+            return self.steps.pop(0) if self.steps else b""
+
+    want_data = bytes(range(16))
+    wrong_addr_rsp = (bytes([0x02, 0x00, 0xAE]) + (0x1004).to_bytes(4, "little") + b"\x00" + want_data).ljust(64, b"\x00")
+    ok_mem_rsp = (bytes([0x02, 0x00, 0xAE]) + (0x1000).to_bytes(4, "little") + b"\x00" + want_data).ljust(64, b"\x00")
+    flaky_tr = FlakyReadMemTransport([b"", wrong_addr_rsp, ok_mem_rsp])
+    assert VendorHidClient(flaky_tr).read_memory(0x1000, 16) == want_data
+    assert flaky_tr.writes == 3
+
+    fatal_rsp = (bytes([0x02, 0x00, 0xAE]) + (0x1000).to_bytes(4, "little") + b"\x01").ljust(64, b"\x00")
+    fatal_tr = FlakyReadMemTransport([fatal_rsp, ok_mem_rsp])
+    try:
+        VendorHidClient(fatal_tr).read_memory(0x1000, 16)
+        raise AssertionError("Expected immediate OSError on 0xAE status=1")
+    except OSError:
+        assert fatal_tr.writes == 1
+
+    # reboot() ACK 0x00 (with route bit7), disconnect unconfirmed, rejection 0x01, and timeout
+    class DisconnectOnReadTransport(HidTransport):
+        def write(self, data: bytes) -> None:
+            pass
+
+        def read(self, timeout_ms: int = 100) -> bytes:
+            raise OSError("USB device vanished")
+
+    assert VendorHidClient(StaticTransport(bytes([0x02, 0x80, 0xA4, 0x00]).ljust(64, b"\x00"))).reboot() == REBOOT_CONFIRMED
+    assert VendorHidClient(DisconnectOnReadTransport()).reboot() == REBOOT_DISCONNECTED
+
+    # drain() called before write() in both _exchange() and reboot(), and cancel_event stops read_memory()
+    class DrainOrderTransport(HidTransport):
+        def __init__(self, reply: bytes):
+            super().__init__()
+            self.reply = reply
+            self.events: list[str] = []
+
+        def drain(self) -> None:
+            self.events.append("drain")
+
+        def write(self, data: bytes) -> None:
+            self.events.append("write")
+
+        def read(self, timeout_ms: int = 100) -> bytes:
+            self.events.append("read")
+            return self.reply
+
+    drain_ping = DrainOrderTransport(bytes([0x02, 0x00, 0x77]).ljust(64, b"\x00"))
+    assert VendorHidClient(drain_ping).ping() is True
+    assert drain_ping.events == ["drain", "write", "read"]
+
+    drain_reb = DrainOrderTransport(bytes([0x02, 0x00, 0xA4, 0x00]).ljust(64, b"\x00"))
+    assert VendorHidClient(drain_reb).reboot() == REBOOT_CONFIRMED
+    assert drain_reb.events == ["drain", "write", "read"]
+
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+    cancel_tr = DrainOrderTransport(ok_mem_rsp)
+    try:
+        VendorHidClient(cancel_tr).read_memory(0x1000, 16, cancel_event=cancel_ev)
+        raise AssertionError("Expected InterruptedError when cancel_event is set")
+    except InterruptedError:
+        assert cancel_tr.events == []
+    try:
+        VendorHidClient(StaticTransport(bytes([0x02, 0x00, 0xA4, 0x01]).ljust(64, b"\x00"))).reboot()
+        raise AssertionError("Expected OSError when device rejects reboot (status=1)")
+    except OSError:
+        pass
+    try:
+        VendorHidClient(StaticTransport(b"")).reboot()
+        raise AssertionError("Expected TimeoutError when reboot is not acknowledged")
+    except TimeoutError:
+        pass
+
+    for rm in (RUMBLE_TRIG_ON_PRESS, RUMBLE_TRIG_PROPORTIONAL):
+        cfg_rm = ConfigV1(rumble_mode=rm)
+        assert ConfigV1.from_bytes(cfg_rm.to_bytes()) == cfg_rm
+        assert ConfigV1.from_dict(cfg_rm.to_dict()) == cfg_rm
+    for bad_dict in (
+        [],
+        {"ble_profile": True},
+        {"ble_prof": 1},
+        {"flags": 0x10},
+        {"flags": 1.5},
+        {"rumble_mode": 5},
+        {"rumble_gain": "1234"},
+        {"deadzone": [0, False, 0, 0]},
+    ):
+        try:
+            ConfigV1.from_dict(bad_dict)
+            raise AssertionError(f"Expected ValueError for {bad_dict!r}")
+        except ValueError:
+            pass
+    try:
+        ConfigV1(ble_profile=True).validate()
+        raise AssertionError("Expected ValueError for bool ble_profile in validate()")
+    except ValueError:
+        pass
+    try:
+        VendorHidClient(EmptyTransport(), route=ROUTE_24G_TUNNEL).enter_bootloader()
+        raise AssertionError("Expected 2.4G enter_bootloader guard")
+    except RuntimeError:
+        pass
+
+    assert (AD_FLAG_GIP_RATE_SHIFT, AD_FLAG_GIP_RATE_MASK, AD_FLAG_VALID_MASK) == (2, 0x0C, 0x0D)
+    assert GIP_RATE_HZ == {0: 500, 1: 250, 2: 125} and HZ_TO_GIP_RATE == {500: 0, 250: 1, 125: 2}
+    for ok_f in (0x00, 0x01, 0x04, 0x05, 0x08, 0x09):
+        validate_adapter_flags(ok_f)
+    for bad_f in (0x02, 0x0C, 0x0D, 0x10, -1, True):
+        try:
+            validate_adapter_flags(bad_f)
+            raise AssertionError(f"Expected ValueError for adapter flags {bad_f!r}")
+        except ValueError:
+            pass
+    for bad_f in (0x02, 0x0C, 0x0D, 0x10):
+        body = (0x4441).to_bytes(2, "little") + bytes([1, 8, 2, bad_f])
+        rsp = bytes([0x02, 0x00, 0xA1]) + body + crc16_modbus(body).to_bytes(2, "little")
+        try:
+            VendorHidClient(StaticTransport(rsp.ljust(64, b"\x00"))).read_adapter_config()
+            raise AssertionError(f"Expected read_adapter_config ValueError for flags 0x{bad_f:02X}")
+        except ValueError:
+            pass
+
+    print("[PASS] ConfigV1 / AdConfigV1 / transport unit tests")
+
+
+def run_sim_tests():
+    from patch_xbox_ble import apply_patches, apply_v2_patch
+    from r79_tool import decrypt_dat, load_seed_table
+    from tests.test_patch_sim import find_stock_dat
+    from tests.test_v2_sim import V2Env
+
+    class SimVendorTransport(HidTransport):
+        def __init__(self, env: V2Env):
+            super().__init__(in_rid=0x02, out_rid=0x81, in_len=64, out_len=64)
+            self.env = env
+            self._queue: list[bytes] = []
+
+        def write(self, data: bytes) -> None:
+            assert len(data) == 64 and data[0] == self.out_rid and data[1] == 0x00
+            cmd = data[2]
+            payload = data[3:]
+            rsps = self.env.send_usb(cmd, payload, max_steps=1_000_000)
+            for rcmd, rdata in rsps:
+                pkt = bytes([self.in_rid, 0x00, rcmd]) + rdata
+                self._queue.append(pkt.ljust(self.in_len, b"\x00"))
+
+        def read(self, timeout_ms: int = 100) -> bytes:
+            return self._queue.pop(0) if self._queue else b""
+
+    stock_dat = find_stock_dat()
+    seed = load_seed_table(str(ROOT / "r79_masks.json"))
+    _, orig_bin = decrypt_dat(str(stock_dat), seed)
+    fw, _ = apply_v2_patch(orig_bin)
+
+    env = V2Env(fw)
+    env.dataflash[0:32] = bytes(range(32))
+    env.dataflash[0x200:0x280] = bytes((i * 7) & 0xFF for i in range(0x80))
+    env.boot()
+
+    cli = VendorHidClient(SimVendorTransport(env))
+
+    assert cli.ping() is True
+    info = cli.get_info()
+    assert (info.version, info.active_profile, info.cfg_size) == (1, PROFILE_0B22, 36)
+
+    cfg0 = cli.read_config()
+    assert cfg0 == ConfigV1()
+
+    custom = ConfigV1(
+        ble_profile=PROFILE_0B13,
+        flags=FLAG_INV_LY | FLAG_SHARE_STAR | FLAG_SAME_BDADDR,
+        rumble_mode=RUMBLE_MIRROR_TRIG,
+        led_mode=LED_OFF,
+        rumble_gain=(80, 90, 60, 70),
+        deadzone=(8, 12, 5, 10),
+        paddles=(PADDLE_BUTTON_BITS["A"], PADDLE_BUTTON_BITS["B"], 0, 0),
+    )
 
     p0_before = bytes(env.dataflash[0:256])
     cli.write_config(custom)
@@ -164,146 +368,9 @@ def run_all():
     assert cli.read_config() == ConfigV1()
     assert tuple(env.sim.r32(0x2000DC1C + 4 * i) for i in range(4)) == (0, 0, 0, 0)
 
-    class StaticTransport(HidTransport):
-        def __init__(self, response: bytes):
-            super().__init__()
-            self.response = response
-
-        def write(self, data: bytes) -> None:
-            pass
-
-        def read(self, timeout_ms: int = 100) -> bytes:
-            return self.response
-
-    short_header = bytes([0x02, 0x00, 0xAE]) + (0x1234).to_bytes(4, "little")
-    short_payload = short_header + b"\x00"
-    for short_read in (short_header, short_payload):
-        try:
-            VendorHidClient(StaticTransport(short_read)).read_memory(0x1234, 1)
-            raise AssertionError("Expected short 0xAE response rejection")
-        except OSError:
-            pass
-    try:
-        cli.read_memory(0, 1, kind=99)
-        raise AssertionError("Expected invalid memory kind rejection")
-    except ValueError:
-        pass
-
-    class QueuedTransport(HidTransport):
-        def __init__(self, frames: list[bytes]):
-            super().__init__()
-            self.frames = list(frames)
-
-        def write(self, data: bytes) -> None:
-            pass
-
-        def read(self, timeout_ms: int = 100) -> bytes:
-            return self.frames.pop(0) if self.frames else b""
-
-    bd = bytes([0x10, 0x22, 0x33, 0xD8, 0x17, 0xE4])
-    noisy_tr = QueuedTransport([
-        bytes([0x02, 0x00, 0x77]).ljust(64, b"\x00"),
-        (bytes([0x02, 0x00, 0x20]) + bd).ljust(64, b"\x00"),
-    ])
-    assert VendorHidClient(noisy_tr).read_bd_addr() == bd
-
-    for bad_info in (bytes([0x02, 0x00, 0xA0, 0x00, 0x00]), (bytes([0x02, 0x00, 0xA0]) + b"XX1234").ljust(64, b"\x00")):
-        try:
-            VendorHidClient(StaticTransport(bad_info)).get_info()
-            raise AssertionError("Expected invalid 0xA0 info rejection")
-        except (OSError, ValueError):
-            pass
-
     env.tmos_tasks.clear()
     cli.reboot()
     assert env.tmos_tasks == [(5, 0x2000, 80)]
-
-    # Per-chunk 0xAE retries (timeout -> wrong echo_addr -> valid), fatal status=1 fails immediately
-    class FlakyReadMemTransport(HidTransport):
-        def __init__(self, steps: list[bytes]):
-            super().__init__()
-            self.steps = list(steps)
-            self.writes = 0
-
-        def write(self, data: bytes) -> None:
-            self.writes += 1
-
-        def read(self, timeout_ms: int = 100) -> bytes:
-            return self.steps.pop(0) if self.steps else b""
-
-    want_data = bytes(range(16))
-    wrong_addr_rsp = (bytes([0x02, 0x00, 0xAE]) + (0x1004).to_bytes(4, "little") + b"\x00" + want_data).ljust(64, b"\x00")
-    ok_mem_rsp = (bytes([0x02, 0x00, 0xAE]) + (0x1000).to_bytes(4, "little") + b"\x00" + want_data).ljust(64, b"\x00")
-    flaky_tr = FlakyReadMemTransport([b"", wrong_addr_rsp, ok_mem_rsp])
-    assert VendorHidClient(flaky_tr).read_memory(0x1000, 16) == want_data
-    assert flaky_tr.writes == 3
-
-    fatal_rsp = (bytes([0x02, 0x00, 0xAE]) + (0x1000).to_bytes(4, "little") + b"\x01").ljust(64, b"\x00")
-    fatal_tr = FlakyReadMemTransport([fatal_rsp, ok_mem_rsp])
-    try:
-        VendorHidClient(fatal_tr).read_memory(0x1000, 16)
-        raise AssertionError("Expected immediate OSError on 0xAE status=1")
-    except OSError:
-        assert fatal_tr.writes == 1
-
-    # reboot() ACK 0x00 (with route bit7), disconnect unconfirmed, rejection 0x01, and timeout
-    from core.flasher import REBOOT_CONFIRMED, REBOOT_DISCONNECTED
-
-    class DisconnectOnReadTransport(HidTransport):
-        def write(self, data: bytes) -> None:
-            pass
-
-        def read(self, timeout_ms: int = 100) -> bytes:
-            raise OSError("USB device vanished")
-
-    assert VendorHidClient(StaticTransport(bytes([0x02, 0x80, 0xA4, 0x00]).ljust(64, b"\x00"))).reboot() == REBOOT_CONFIRMED
-    assert VendorHidClient(DisconnectOnReadTransport()).reboot() == REBOOT_DISCONNECTED
-
-    # drain() called before write() in both _exchange() and reboot(), and cancel_event stops read_memory()
-    import threading
-
-    class DrainOrderTransport(HidTransport):
-        def __init__(self, reply: bytes):
-            super().__init__()
-            self.reply = reply
-            self.events: list[str] = []
-
-        def drain(self) -> None:
-            self.events.append("drain")
-
-        def write(self, data: bytes) -> None:
-            self.events.append("write")
-
-        def read(self, timeout_ms: int = 100) -> bytes:
-            self.events.append("read")
-            return self.reply
-
-    drain_ping = DrainOrderTransport(bytes([0x02, 0x00, 0x77]).ljust(64, b"\x00"))
-    assert VendorHidClient(drain_ping).ping() is True
-    assert drain_ping.events == ["drain", "write", "read"]
-
-    drain_reb = DrainOrderTransport(bytes([0x02, 0x00, 0xA4, 0x00]).ljust(64, b"\x00"))
-    assert VendorHidClient(drain_reb).reboot() == REBOOT_CONFIRMED
-    assert drain_reb.events == ["drain", "write", "read"]
-
-    cancel_ev = threading.Event()
-    cancel_ev.set()
-    cancel_tr = DrainOrderTransport(ok_mem_rsp)
-    try:
-        VendorHidClient(cancel_tr).read_memory(0x1000, 16, cancel_event=cancel_ev)
-        raise AssertionError("Expected InterruptedError when cancel_event is set")
-    except InterruptedError:
-        assert cancel_tr.events == []
-    try:
-        VendorHidClient(StaticTransport(bytes([0x02, 0x00, 0xA4, 0x01]).ljust(64, b"\x00"))).reboot()
-        raise AssertionError("Expected OSError when device rejects reboot (status=1)")
-    except OSError:
-        pass
-    try:
-        VendorHidClient(StaticTransport(b"")).reboot()
-        raise AssertionError("Expected TimeoutError when reboot is not acknowledged")
-    except TimeoutError:
-        pass
 
     # Stock-size service dumper: only the USB hook/tail changes; stock BLE stays intact.
     fw_dumper, dumper_meta = apply_patches(orig_bin, "dumper")
@@ -348,55 +415,15 @@ def run_all():
     print("[PASS] 2.4G wireless tunnel (route=0x80 -> 0x00) ping/info/read/dump")
 
     assert info.is_dumper is False and info_dumper.is_dumper is True
-    for rm in (RUMBLE_TRIG_ON_PRESS, RUMBLE_TRIG_PROPORTIONAL):
-        cfg_rm = ConfigV1(rumble_mode=rm)
-        assert ConfigV1.from_bytes(cfg_rm.to_bytes()) == cfg_rm
-        assert ConfigV1.from_dict(cfg_rm.to_dict()) == cfg_rm
-    for bad_dict in (
-        [],
-        {"ble_profile": True},
-        {"ble_prof": 1},
-        {"flags": 0x10},
-        {"flags": 1.5},
-        {"rumble_mode": 5},
-        {"rumble_gain": "1234"},
-        {"deadzone": [0, False, 0, 0]},
-    ):
-        try:
-            ConfigV1.from_dict(bad_dict)
-            raise AssertionError(f"Expected ValueError for {bad_dict!r}")
-        except ValueError:
-            pass
-    try:
-        ConfigV1(ble_profile=True).validate()
-        raise AssertionError("Expected ValueError for bool ble_profile in validate()")
-    except ValueError:
-        pass
-    try:
-        cli_24g.enter_bootloader()
-        raise AssertionError("Expected 2.4G enter_bootloader guard")
-    except RuntimeError:
-        pass
 
-    assert (AD_FLAG_GIP_RATE_SHIFT, AD_FLAG_GIP_RATE_MASK, AD_FLAG_VALID_MASK) == (2, 0x0C, 0x0D)
-    assert GIP_RATE_HZ == {0: 500, 1: 250, 2: 125} and HZ_TO_GIP_RATE == {500: 0, 250: 1, 125: 2}
-    for ok_f in (0x00, 0x01, 0x04, 0x05, 0x08, 0x09):
-        validate_adapter_flags(ok_f)
-    for bad_f in (0x02, 0x0C, 0x0D, 0x10, -1, True):
-        try:
-            validate_adapter_flags(bad_f)
-            raise AssertionError(f"Expected ValueError for adapter flags {bad_f!r}")
-        except ValueError:
-            pass
-    for bad_f in (0x02, 0x0C, 0x0D, 0x10):
-        body = (0x4441).to_bytes(2, "little") + bytes([1, 8, 2, bad_f])
-        rsp = bytes([0x02, 0x00, 0xA1]) + body + crc16_modbus(body).to_bytes(2, "little")
-        try:
-            VendorHidClient(StaticTransport(rsp.ljust(64, b"\x00"))).read_adapter_config()
-            raise AssertionError(f"Expected read_adapter_config ValueError for flags 0x{bad_f:02X}")
-        except ValueError:
-            pass
 
+def run_all():
+    run_unit_tests()
+    if os.environ.get("EIGHTBITDONT_CI") == "1":
+        print("[SKIP] ConfigV1 <-> MultiV2 simulator tests (EIGHTBITDONT_CI=1)")
+        print("\nALL CONFIG_PROTO UNIT TESTS PASSED")
+        return
+    run_sim_tests()
     print("ALL CONFIG_PROTO <-> V2 FIRMWARE INTEGRATION TESTS PASSED")
 
 

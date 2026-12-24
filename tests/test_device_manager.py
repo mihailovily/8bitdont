@@ -1,4 +1,5 @@
 import asyncio
+import os
 import shutil
 import struct
 import sys
@@ -49,10 +50,19 @@ def test_validate_dat_sections():
     print("[PASS] validate_dat_sections range/alignment/overlap guards")
 
 
+def _get_test_stock_dat(tmpdir: Path) -> Path:
+    if os.environ.get("EIGHTBITDONT_CI") == "1":
+        from tests.helpers import make_synthetic_dat
+
+        return make_synthetic_dat(tmpdir / "Ultimate_3C_Plus_r79_V1.02.dat", pid=0x2066, sectors=4)
+    return find_stock_dat()
+
+
 def test_scan_dat_files():
-    stock_gp = find_stock_dat()
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as td_src:
         tmp = Path(td)
+        stock_gp = _get_test_stock_dat(Path(td_src))
+        exp_sectors = (len(stock_gp.read_bytes()) - 28 + SECTOR_SIZE - 1) // SECTOR_SIZE
         (tmp / "firmware").mkdir()
         (tmp / "backups").mkdir()
         shutil.copy2(ROOT / "r79_masks.json", tmp / "r79_masks.json")
@@ -66,7 +76,7 @@ def test_scan_dat_files():
         by_name = {i.path.name: i for i in items}
         ok_img = by_name[stock_gp.name]
         bad_img = by_name["broken.dat"]
-        assert ok_img.valid and ok_img.target == "GP" and ok_img.pid == 0x2066 and ok_img.sectors == 52
+        assert ok_img.valid and ok_img.target == "GP" and ok_img.pid == 0x2066 and ok_img.sectors == exp_sectors
         assert not bad_img.valid and bad_img.target == "ERR" and bad_img.error
 
         # Cache hit on valid image, errors must NOT be cached
@@ -87,13 +97,14 @@ def test_scan_dat_files():
         finally:
             dm.build_flash_plan = orig_build_plan
 
-        # patch_stock_dat("gp_v2", ...) must succeed with empty stdout
-        import contextlib, io
-        out_dir = tmp / "patched"
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            patched = dm.patch_stock_dat(tmp / "firmware" / stock_gp.name, "gp_v2", output_dir=out_dir)
-        assert patched.is_file() and patched.parent == out_dir and buf.getvalue() == ""
+        # patch_stock_dat("gp_v2", ...) must succeed with empty stdout (real stock only)
+        if os.environ.get("EIGHTBITDONT_CI") != "1":
+            import contextlib, io
+            out_dir = tmp / "patched"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                patched = dm.patch_stock_dat(tmp / "firmware" / stock_gp.name, "gp_v2", output_dir=out_dir)
+            assert patched.is_file() and patched.parent == out_dir and buf.getvalue() == ""
     print("[PASS] scan_dat_files valid + corrupt .dat detection, cache & patch_stock_dat")
 
 
@@ -119,8 +130,6 @@ def test_matching_and_boot_picker():
 
 
 def test_smart_flash_flows():
-    stock_gp = find_stock_dat()
-
     class TailBytesBootTransport(MockBootloaderTransport):
         def write(self, data: bytes) -> None:
             op = struct.unpack_from("<H", data, 2)[0]
@@ -137,6 +146,8 @@ def test_smart_flash_flows():
 
     try:
         with tempfile.TemporaryDirectory() as td:
+            stock_gp = _get_test_stock_dat(Path(td))
+            exp_sectors = (len(stock_gp.read_bytes()) - 28 + SECTOR_SIZE - 1) // SECTOR_SIZE
             bkp_dir = Path(td) / "backups"
 
             # 1. Cancel before device appears -> InterruptedError, 0 backups created
@@ -180,7 +191,7 @@ def test_smart_flash_flows():
             statuses = []
             stats = dm.smart_flash(stock_gp, auto_boot=True, backup_dir=bkp_dir, on_status=statuses.append)
             assert rt_opens == 2 and len(boot_sent) == 1
-            assert bl_tr.finished and stats["written_sectors"] == 52
+            assert bl_tr.finished and stats["written_sectors"] == exp_sectors
             assert stats["boot_info"] == b"INFO\\x00\x30\x5c\x78".hex()
             assert len(list(bkp_dir.glob("*.dat"))) == 1
             assert any(b"INFO\\x00\x30\x5c\x78".hex()[:24] in s for s in statuses)
@@ -193,15 +204,23 @@ def test_smart_flash_flows():
 
 
 def test_build_presets_and_verify_restore():
-    for preset in dm.BUILD_PRESETS:
-        steps = dm.build_commands_for_preset(preset.key)
-        assert steps and all(isinstance(cmd, list) and cmd for _, cmd in steps)
+    with tempfile.TemporaryDirectory() as td_co:
+        checkout_root = None
+        if os.environ.get("EIGHTBITDONT_CI") == "1":
+            checkout_root = Path(td_co)
+            fw_dir = checkout_root / "firmware"
+            fw_dir.mkdir()
+            (fw_dir / "Ultimate_3C_Plus_r79_V1.02.dat").write_bytes(b"")
+            (fw_dir / "Ultimate_3C_Plus_Adapter_r79_V1.02.dat").write_bytes(b"")
+        for preset in dm.BUILD_PRESETS:
+            steps = dm.build_commands_for_preset(preset.key, checkout_root=checkout_root)
+            assert steps and all(isinstance(cmd, list) and cmd for _, cmd in steps)
 
-    try:
-        dm.build_commands_for_preset("nope")
-        raise AssertionError("Expected ValueError for unknown preset")
-    except ValueError:
-        pass
+        try:
+            dm.build_commands_for_preset("nope", checkout_root=checkout_root)
+            raise AssertionError("Expected ValueError for unknown preset")
+        except ValueError:
+            pass
 
     with tempfile.TemporaryDirectory() as td:
         fake_blob = Path(td) / "blob.json"
@@ -611,7 +630,6 @@ def test_stage1_c1_h2_m1_l3():
     from core.flasher import REBOOT_CONFIRMED, build_flash_plan
     from r79_tool import decrypt_payload, encrypt_dat, fix_checksums, load_seed_table
 
-    stock_gp = find_stock_dat()
     seed = load_seed_table()
 
     # Virtual clock helper
@@ -630,6 +648,8 @@ def test_stage1_c1_h2_m1_l3():
     orig_reboot = dm.reboot_to_bootloader
 
     try:
+      with tempfile.TemporaryDirectory() as td_stock:
+        stock_gp = _get_test_stock_dat(Path(td_stock))
         # C1: runtime SER1 -> 0x50 -> only OTHER / SER10 visible past 8s -> MUST NOT open/erase foreign BOOT
         for foreign_serial, foreign_path in (("OTHER", b"gp/bt-other"), ("SER10", b"gp/bt-SER1-trick")):
             clk = VClock()

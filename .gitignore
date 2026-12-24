@@ -14,3 +14,4 @@ backups/
 *.nam
 *.til
 *.i64
+dist/

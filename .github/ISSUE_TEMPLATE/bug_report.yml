@@ -1,0 +1,50 @@
+name: Bug report
+description: Report a bug in firmware, flasher, patcher, or TUI
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do NOT attach stock `.dat` firmware images, decrypted `.bin`/`.elf` binaries, or personal DataFlash/bootloader dumps.**
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - MultiV2 (Gamepad firmware)
+        - Adapter v2 (2.4G adapter firmware)
+        - Flasher (8bitdont-flash)
+        - TUI (8bitdont)
+        - Patcher (8bitdont-patch-gp / 8bitdont-patch-ad)
+        - Configurator (8bitdont-cfg)
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating System & Version
+      placeholder: Windows 11 24H2 / Ubuntu 24.04 / macOS 15 / iOS 18
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Package / Firmware Version
+      placeholder: 8bitdont v1.0.0
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run ...
+        2. Connect ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / --trace output
+      render: text

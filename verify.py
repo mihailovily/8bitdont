@@ -102,6 +102,7 @@ def main() -> int:
     parser.add_argument("--skip-build", action="store_true", help="Skip GCC compilation, use existing patches/*.json")
     parser.add_argument("--check-blobs", action="store_true", help="Rebuild and compare committed patch blobs, then restore them")
     parser.add_argument("--v2-only", action="store_true", help="Only build/patch MultiV2 (still runs all tests)")
+    parser.add_argument("--ci", action="store_true", help="CI mode without proprietary stock .dat files")
     parser.add_argument("--strict", action="store_true", help="Fail if any mandatory check (Textual Pilot, adapter .dat) is skipped")
     parser.add_argument("-q", "--quiet", action="store_true", help="Pass -q to simulator tests (hide oscillograms)")
     parser.add_argument("-k", "--keep-going", action="store_true", help="Continue running remaining steps after a failure")
@@ -110,8 +111,8 @@ def main() -> int:
         parser.error("--check-blobs cannot be used together with --skip-build")
 
     py = sys.executable
-    stock_dat = str(find_stock_dat(args.input))
-    ad_dat = find_adapter_dat(args.adapter_input)
+    stock_dat = None if args.ci else str(find_stock_dat(args.input))
+    ad_dat = None if args.ci else find_adapter_dat(args.adapter_input)
     gcc_args = ["--gcc", args.gcc] if args.gcc else []
     q_args = ["-q"] if args.quiet else []
     has_textual = importlib.util.find_spec("textual") is not None
@@ -137,32 +138,40 @@ def main() -> int:
         steps: list[tuple[str, list[str] | None]] = list(build_steps)
         if args.check_blobs:
             steps.append(("Check committed patch blobs", None))
-        profiles = ("v2",) if args.v2_only else ("0b13", "0b22", "v2", "dumper")
-        for prof in profiles:
-            steps.append((f"Patch firmware ({prof})", [py, "patch_xbox_ble.py", "-i", stock_dat, "-p", prof, *out_args]))
 
         skipped_items: list[tuple[str, str, bool]] = []
-        if not args.v2_only:
-            if ad_dat is not None:
-                steps.append(("Patch adapter (dumper)", [py, "patch_adapter.py", "-i", str(ad_dat), "-p", "dumper", *out_args]))
-                steps.append(("Patch adapter (v2)", [py, "patch_adapter.py", "-i", str(ad_dat), "-p", "v2", *out_args]))
-            else:
-                skipped_items.append(("Patch & test adapter", "adapter .dat not found", True))
+        if not args.ci:
+            assert stock_dat is not None
+            profiles = ("v2",) if args.v2_only else ("0b13", "0b22", "v2", "dumper")
+            for prof in profiles:
+                steps.append((f"Patch firmware ({prof})", [py, "patch_xbox_ble.py", "-i", stock_dat, "-p", prof, *out_args]))
+
+            if not args.v2_only:
+                if ad_dat is not None:
+                    steps.append(("Patch adapter (dumper)", [py, "patch_adapter.py", "-i", str(ad_dat), "-p", "dumper", *out_args]))
+                    steps.append(("Patch adapter (v2)", [py, "patch_adapter.py", "-i", str(ad_dat), "-p", "v2", *out_args]))
+                else:
+                    skipped_items.append(("Patch & test adapter", "adapter .dat not found", True))
+        else:
+            skipped_items.append(("Patch & simulator tests", "--ci (no proprietary stock .dat)", False))
 
         dm_cmd = [py, "tests/test_device_manager.py"]
         if args.strict:
             dm_cmd.append("--require-textual")
 
+        if not args.ci:
+            steps.extend([
+                ("Test v1 simulator & oscillograms", [py, "tests/test_patch_sim.py", *q_args]),
+                ("Test MultiV2 simulator & oscillograms", [py, "tests/test_v2_sim.py", *q_args]),
+            ])
         steps.extend([
-            ("Test v1 simulator & oscillograms", [py, "tests/test_patch_sim.py", *q_args]),
-            ("Test MultiV2 simulator & oscillograms", [py, "tests/test_v2_sim.py", *q_args]),
             ("Test HID bootloader flasher", [py, "tests/test_flasher.py"]),
-            ("Test ConfigV1 <-> MultiV2 integration", [py, "tests/test_config_proto.py"]),
+            ("Test ConfigV1 <-> MultiV2 integration" if not args.ci else "Test ConfigV1 unit tests", [py, "tests/test_config_proto.py"]),
             ("Test device_manager & TUI", dm_cmd),
         ])
         if (ROOT / "tests" / "test_release_checks.py").is_file():
             steps.append(("Test release checks (M6/M7/M11/L4/L5)", [py, "tests/test_release_checks.py"]))
-        if not args.v2_only and ad_dat is not None:
+        if not args.ci and not args.v2_only and ad_dat is not None:
             steps.append(("Test adapter 0xAE dumper & v2 simulator", [py, "tests/test_adapter_sim.py"]))
         if not has_textual and not args.strict:
             skipped_items.append(("Textual TUI Pilot sub-suite", "textual not installed", True))
@@ -174,7 +183,10 @@ def main() -> int:
 
         env = os.environ.copy()
         env["PYTHONUTF8"] = "1"
-        env["EIGHTBITDONT_STOCK_DAT"] = stock_dat
+        if args.ci:
+            env["EIGHTBITDONT_CI"] = "1"
+        elif stock_dat is not None:
+            env["EIGHTBITDONT_STOCK_DAT"] = stock_dat
         if ad_dat is not None:
             env["EIGHTBITDONT_AD_DAT"] = str(ad_dat)
         if args.strict:
