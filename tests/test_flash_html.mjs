@@ -6,7 +6,7 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const htmlPath = path.resolve(__dirname, "..", "flash.html");
+const htmlPath = path.resolve(__dirname, "..", "legacy", "flash.html");
 const html = fs.readFileSync(htmlPath, "utf8");
 const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
 assert(scriptMatch, "Could not locate inline <script> in flash.html");
@@ -418,6 +418,12 @@ assert.deepEqual(JSON.parse(JSON.stringify(parseAdConfig(adRaw))), { usb_mode: 1
 const adGip = buildAdConfig(2, 0);
 assert.equal(adGip.length, 8);
 assert.deepEqual(JSON.parse(JSON.stringify(parseAdConfig(adGip))), { usb_mode: 2, flags: 0 });
+for (const f of [0x04, 0x05, 0x08]) {
+  assert.deepEqual(JSON.parse(JSON.stringify(parseAdConfig(buildAdConfig(2, f)))), { usb_mode: 2, flags: f });
+}
+for (const badF of [0x02, 0x0C, 0x0D, 0x10]) {
+  assert.throws(() => buildAdConfig(2, badF));
+}
 assert.equal(AD_MODE_NAMES[2], "Native USB Xbox Elite 2 GIP (045E:0B00)");
 assert.throws(() => buildAdConfig(3, 0));
 assert.throws(() => buildAdConfig(0, 2));

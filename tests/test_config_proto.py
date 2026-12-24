@@ -258,6 +258,42 @@ def run_all():
 
     assert VendorHidClient(StaticTransport(bytes([0x02, 0x80, 0xA4, 0x00]).ljust(64, b"\x00"))).reboot() == REBOOT_CONFIRMED
     assert VendorHidClient(DisconnectOnReadTransport()).reboot() == REBOOT_DISCONNECTED
+
+    # drain() called before write() in both _exchange() and reboot(), and cancel_event stops read_memory()
+    import threading
+
+    class DrainOrderTransport(HidTransport):
+        def __init__(self, reply: bytes):
+            super().__init__()
+            self.reply = reply
+            self.events: list[str] = []
+
+        def drain(self) -> None:
+            self.events.append("drain")
+
+        def write(self, data: bytes) -> None:
+            self.events.append("write")
+
+        def read(self, timeout_ms: int = 100) -> bytes:
+            self.events.append("read")
+            return self.reply
+
+    drain_ping = DrainOrderTransport(bytes([0x02, 0x00, 0x77]).ljust(64, b"\x00"))
+    assert VendorHidClient(drain_ping).ping() is True
+    assert drain_ping.events == ["drain", "write", "read"]
+
+    drain_reb = DrainOrderTransport(bytes([0x02, 0x00, 0xA4, 0x00]).ljust(64, b"\x00"))
+    assert VendorHidClient(drain_reb).reboot() == REBOOT_CONFIRMED
+    assert drain_reb.events == ["drain", "write", "read"]
+
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+    cancel_tr = DrainOrderTransport(ok_mem_rsp)
+    try:
+        VendorHidClient(cancel_tr).read_memory(0x1000, 16, cancel_event=cancel_ev)
+        raise AssertionError("Expected InterruptedError when cancel_event is set")
+    except InterruptedError:
+        assert cancel_tr.events == []
     try:
         VendorHidClient(StaticTransport(bytes([0x02, 0x00, 0xA4, 0x01]).ljust(64, b"\x00"))).reboot()
         raise AssertionError("Expected OSError when device rejects reboot (status=1)")

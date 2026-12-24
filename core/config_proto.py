@@ -2,6 +2,7 @@ import argparse
 import json
 import struct
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -288,6 +289,7 @@ class VendorHidClient:
     def _exchange(self, cmd: int, payload: bytes = b"", expect_cmd: int | None = None, timeout_ms: int = 200) -> bytes:
         want = cmd if expect_cmd is None else expect_cmd
         wait_ms = max(timeout_ms, 800) if self.route == ROUTE_24G_TUNNEL else timeout_ms
+        self.tr.drain()
         self.tr.write(self._build_req(cmd, payload))
         deadline = time.monotonic() + (wait_ms / 1000.0)
         for _ in range(32):
@@ -373,6 +375,7 @@ class VendorHidClient:
 
     def reboot(self) -> str:
         wait_ms = 800 if self.route == ROUTE_24G_TUNNEL else 300
+        self.tr.drain()
         self.tr.write(self._build_req(CMD_REBOOT))
         deadline = time.monotonic() + (wait_ms / 1000.0)
         for _ in range(16):
@@ -403,6 +406,7 @@ class VendorHidClient:
         kind: int = MEM_KIND_ADDRESS,
         on_progress: Callable[[int, int], None] | None = None,
         retries: int = 3,
+        cancel_event: threading.Event | None = None,
     ) -> bytes:
         if kind not in (MEM_KIND_ADDRESS, MEM_KIND_DATAFLASH):
             raise ValueError(f"Invalid memory kind: {kind}")
@@ -414,11 +418,15 @@ class VendorHidClient:
         done = 0
         attempts = max(1, retries)
         while done < length:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Memory read cancelled")
             n = min(MEM_MAX_CHUNK, length - done)
             cur = (addr + done) & 0xFFFFFFFF
             chunk = None
             last_err: Exception | None = None
             for _ in range(attempts):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Memory read cancelled")
                 try:
                     rsp = self._exchange(CMD_READ_MEM, struct.pack("<IBB", cur, n, kind), timeout_ms=600)
                     if len(rsp) < 5:
@@ -445,11 +453,26 @@ class VendorHidClient:
                 on_progress(done, length)
         return bytes(out)
 
-    def dump_dataflash(self, size: int = 0x1000, on_progress: Callable[[int, int], None] | None = None) -> bytes:
-        return self.read_memory(0, size, kind=MEM_KIND_DATAFLASH, on_progress=on_progress)
+    def dump_dataflash(
+        self,
+        size: int = 0x1000,
+        on_progress: Callable[[int, int], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> bytes:
+        return self.read_memory(0, size, kind=MEM_KIND_DATAFLASH, on_progress=on_progress, cancel_event=cancel_event)
 
-    def dump_bootloader(self, on_progress: Callable[[int, int], None] | None = None) -> bytes:
-        return self.read_memory(0x00000000, 0x6000, kind=MEM_KIND_ADDRESS, on_progress=on_progress)
+    def dump_bootloader(
+        self,
+        on_progress: Callable[[int, int], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> bytes:
+        return self.read_memory(
+            0x00000000,
+            0x6000,
+            kind=MEM_KIND_ADDRESS,
+            on_progress=on_progress,
+            cancel_event=cancel_event,
+        )
 
 
 def open_runtime_gamepad(

@@ -738,6 +738,15 @@ static uint8_t df_read_aligned(uint32_t addr, uint8_t *rsp_data, uint32_t n) {
     return 0u;
 }
 
+__attribute__((section(".tail_text"), noinline))
+static void restore_led_from_off(void) {
+    if (is_usb_conn() || *RAM_BOOT_MODE != 1u) {
+        stock_led_preset(1u, 1u);
+    } else {
+        stock_led_preset(1u, g_v2.ble_connected ? 1u : (stock_is_pairing() ? 16u : 4u));
+    }
+}
+
 __attribute__((section(".tail_text"), used))
 void usb_custom_cmd(const uint8_t *buf) {
     uint8_t cmd = buf[1];
@@ -760,6 +769,7 @@ void usb_custom_cmd(const uint8_t *buf) {
     }
 
     if (cmd == 0xA1u) {
+        (void)persist_sync_from_disk();
         byte_copy(rsp, (const uint8_t *)&g_v2.persist.cfg, sizeof(ConfigV1));
         uint16_t crc = CALL_CRC16(rsp, sizeof(ConfigV1) - 2u);
         rsp[34] = (uint8_t)crc;
@@ -769,7 +779,6 @@ void usb_custom_cmd(const uint8_t *buf) {
     }
 
     if (cmd == 0xA2u) {
-        uint8_t prev_led = g_v2.persist.cfg.led_mode;
         ConfigV1 new_cfg __attribute__((aligned(4)));
         byte_copy((volatile uint8_t *)&new_cfg, buf + 2u, sizeof(ConfigV1));
         if (!cfg_validate(&new_cfg)) {
@@ -777,6 +786,7 @@ void usb_custom_cmd(const uint8_t *buf) {
         } else if (persist_sync_from_disk() != 0u) {
             rsp[0] = 2u;
         } else {
+            uint8_t prev_led = g_v2.persist.cfg.led_mode;
             PersistV2 tmp __attribute__((aligned(4)));
             byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_v2.persist, sizeof(PersistV2));
             byte_copy((volatile uint8_t *)&tmp.cfg, (const uint8_t *)&new_cfg, sizeof(ConfigV1));
@@ -787,11 +797,7 @@ void usb_custom_cmd(const uint8_t *buf) {
                 if (g_v2.persist.cfg.led_mode == LED_OFF) {
                     stock_led_gpio(7u, 0u);
                 } else if (prev_led == LED_OFF) {
-                    if (is_usb_conn()) {
-                        stock_led_preset(1u, 1u);
-                    } else if (*RAM_BOOT_MODE == 1u) {
-                        stock_led_preset(1u, g_v2.ble_connected ? 1u : (stock_is_pairing() ? 16u : 4u));
-                    }
+                    restore_led_from_off();
                 }
                 if (g_v2.persist.cfg.rumble_mode == RUMBLE_OFF ||
                     (g_v2.persist.cfg.rumble_gain[0] | g_v2.persist.cfg.rumble_gain[1] |
@@ -807,10 +813,10 @@ void usb_custom_cmd(const uint8_t *buf) {
     }
 
     if (cmd == 0xA3u) {
-        uint8_t prev_led = g_v2.persist.cfg.led_mode;
         if (persist_sync_from_disk() != 0u) {
             rsp[0] = 2u;
         } else {
+            uint8_t prev_led = g_v2.persist.cfg.led_mode;
             PersistV2 tmp __attribute__((aligned(4)));
             byte_copy((volatile uint8_t *)&tmp, (const uint8_t *)&g_v2.persist, sizeof(PersistV2));
             cfg_set_defaults(&tmp.cfg);
@@ -819,11 +825,7 @@ void usb_custom_cmd(const uint8_t *buf) {
             } else {
                 sync_paddles_to_ram();
                 if (prev_led == LED_OFF) {
-                    if (is_usb_conn()) {
-                        stock_led_preset(1u, 1u);
-                    } else if (*RAM_BOOT_MODE == 1u) {
-                        stock_led_preset(1u, g_v2.ble_connected ? 1u : (stock_is_pairing() ? 16u : 4u));
-                    }
+                    restore_led_from_off();
                 }
                 rsp[0] = 0u;
             }

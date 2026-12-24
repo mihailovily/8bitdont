@@ -757,6 +757,7 @@ class EightBitDontApp(App):
         self._flash_state_lock = threading.Lock()
         self._flash_cancel = threading.Event()
         self._flash_critical = threading.Event()
+        self._svc_cancel = threading.Event()
         self._quit_pending = threading.Event()
         self._build_ctrl = BuildController()
         self._ad_share_star: bool = False
@@ -989,6 +990,7 @@ class EightBitDontApp(App):
                     with Horizontal(classes="row"):
                         yield Button("Дамп DataFlash", variant="primary", id="btn-svc-df")
                         yield Button("Дамп Bootloader", variant="primary", id="btn-svc-boot")
+                        yield Button("Отмена", variant="error", id="btn-svc-cancel", disabled=True)
                     with Horizontal(classes="row"):
                         yield Button("Перезагрузить", id="btn-svc-reboot")
                         yield Button("Вход в BOOT", variant="error", id="btn-svc-enter-boot")
@@ -1020,12 +1022,14 @@ class EightBitDontApp(App):
 
         self._refresh_dat_table()
         self._update_cfg_summary()
+        self._sync_service_target_buttons()
         self._poll_devices(force_probe=True)
         self.set_interval(2.0, self._device_timer)
 
     def on_unmount(self) -> None:
         with self._flash_state_lock:
             self._flash_cancel.set()
+        self._svc_cancel.set()
         self._build_ctrl.cancel_sync()
 
     def action_quit(self) -> None:
@@ -1035,6 +1039,7 @@ class EightBitDontApp(App):
                 defer = True
             else:
                 self._flash_cancel.set()
+                self._svc_cancel.set()
                 defer = False
         if defer:
             self.log_event("[WARN] Идёт запись во флеш — выход отложен до завершения прошивки.")
@@ -2148,14 +2153,34 @@ class EightBitDontApp(App):
         finally:
             self.call_from_thread(self._end_task, action == "reboot")
 
+    def _set_svc_cancel_enabled(self, enabled: bool) -> None:
+        self.query_one("#btn-svc-cancel", Button).disabled = not enabled
+
+    def _sync_service_target_buttons(self) -> None:
+        target = str(self.query_one("#svc-target-sel", Select).value)
+        self.query_one("#btn-svc-mac", Button).disabled = (target == "adapter")
+        self.query_one("#btn-svc-enter-boot", Button).disabled = (target == "gp_24g")
+
+    @on(Select.Changed, "#svc-target-sel")
+    def _on_svc_target_changed(self) -> None:
+        self._sync_service_target_buttons()
+
+    @on(Button.Pressed, "#btn-svc-cancel")
+    def _on_svc_cancel(self) -> None:
+        self._svc_cancel.set()
+        self.log_event("[WARN] Запрошена отмена дампа 0xAE...")
+
     def _start_service_op(self, op: str) -> None:
         target = str(self.query_one("#svc-target-sel", Select).value)
         out_dir_raw = self.query_one("#svc-out-dir", Input).value.strip() or "backups"
         out_dir = Path(out_dir_raw) if Path(out_dir_raw).is_absolute() else (self._work_dir / out_dir_raw)
         if self._begin_task():
+            self._svc_cancel.clear()
             if op == "dump_df":
+                self._set_svc_cancel_enabled(True)
                 self._set_progress("#svc-progress", "#svc-stage", 0x1000, 0, "Чтение DataFlash...")
             elif op == "dump_boot":
+                self._set_svc_cancel_enabled(True)
                 self._set_progress("#svc-progress", "#svc-stage", 0x6000, 0, "Чтение Bootloader...")
             self._service_worker(target, op, out_dir)
 
@@ -2197,7 +2222,11 @@ class EightBitDontApp(App):
     @work(thread=True)
     def _service_worker(self, target: str, op: str, out_dir: Path) -> None:
         def on_prog(done: int, total: int) -> None:
-            self.call_from_thread(self._set_progress, "#svc-progress", "#svc-stage", total, done, f"{done}/{total} B")
+            if self.is_running:
+                try:
+                    self.call_from_thread(self._set_progress, "#svc-progress", "#svc-stage", total, done, f"{done}/{total} B")
+                except Exception:
+                    pass
 
         try:
             with HID_LOCK:
@@ -2214,13 +2243,13 @@ class EightBitDontApp(App):
                         mac_s = ":".join(f"{b:02X}" for b in reversed(bd))
                         msg = f"0x1F BD_ADDR: {mac_s}"
                     elif op == "dump_df":
-                        data = cli.dump_dataflash(0x1000, on_progress=on_prog)
+                        data = cli.dump_dataflash(0x1000, on_progress=on_prog, cancel_event=self._svc_cancel)
                         out_dir.mkdir(parents=True, exist_ok=True)
                         dst = timestamped_dump_path(out_dir, "dataflash_ad" if target == "adapter" else "dataflash_gp")
                         dst.write_bytes(data)
                         msg = f"Дамп сохранён: {dst.name} ({len(data)} B, sha256={sha256_bytes(data)[:16]}...)"
                     elif op == "dump_boot":
-                        data = cli.dump_bootloader(on_progress=on_prog)
+                        data = cli.dump_bootloader(on_progress=on_prog, cancel_event=self._svc_cancel)
                         out_dir.mkdir(parents=True, exist_ok=True)
                         dst = timestamped_dump_path(out_dir, "bootloader_ad" if target == "adapter" else "bootloader_gp")
                         dst.write_bytes(data)
@@ -2242,13 +2271,26 @@ class EightBitDontApp(App):
                         msg = f"Неизвестная операция: {op}"
                 finally:
                     tr.close()
-            self.call_from_thread(self._set_static, "#svc-stage", msg)
-            self.call_from_thread(self.log_event, f"[OK] {msg}")
+            if self.is_running:
+                self.call_from_thread(self._set_static, "#svc-stage", msg)
+                self.call_from_thread(self.log_event, f"[OK] {msg}")
+        except InterruptedError:
+            if self.is_running:
+                self.call_from_thread(self._set_static, "#svc-stage", "Дамп отменён")
+                self.call_from_thread(self.log_event, "[WARN] Дамп 0xAE отменён пользователем.")
         except Exception as exc:
-            self.call_from_thread(self._set_static, "#svc-stage", f"Ошибка: {exc}")
-            self.call_from_thread(self.log_event, f"[FAIL] Service {op}: {exc}")
+            if self.is_running:
+                self.call_from_thread(self._set_static, "#svc-stage", f"Ошибка: {exc}")
+                self.call_from_thread(self.log_event, f"[FAIL] Service {op}: {exc}")
         finally:
-            self.call_from_thread(self._end_task, op in ("reboot", "enter_boot"))
+            if self.is_running:
+                try:
+                    self.call_from_thread(self._set_svc_cancel_enabled, False)
+                    self.call_from_thread(self._end_task, op in ("reboot", "enter_boot"))
+                except Exception:
+                    self._task_active.clear()
+            else:
+                self._task_active.clear()
 
     @on(DataTable.RowHighlighted, "#build-table")
     def _on_build_highlight(self, event: DataTable.RowHighlighted) -> None:

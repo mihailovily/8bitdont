@@ -1,9 +1,10 @@
 [project]
 name = "8bitdont"
-version = "0.1.0"
-description = ""
+version = "1.0.0"
+description = "Open-source firmware patcher, HID flasher, and configurator for the 8BitDo Ultimate 3C+ gamepad and 2.4G adapter"
+license = "GPL-3.0-or-later"
 authors = [
-    {name = "Ilya",email = "mihailovily@tuta.io"}
+    {name = "Ilya", email = "mihailovily@tuta.io"}
 ]
 readme = "README.md"
 requires-python = ">=3.13,<4.0"
@@ -12,21 +13,26 @@ dependencies = [
     "textual (>=8.2.8,<9.0.0)"
 ]
 
-
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
 build-backend = "poetry.core.masonry.api"
 
 [project.scripts]
 8bitdont = "tui:main"
-
+8bitdont-flash = "core.flasher:main"
+8bitdont-cfg = "core.config_proto:main"
+8bitdont-patch-gp = "patch_xbox_ble:main"
+8bitdont-patch-ad = "patch_adapter:main"
 
 [tool.poetry]
 packages = [
     { include = "tui.py" },
     { include = "core" },
     { include = "r79_tool.py" },
+    { include = "patch_xbox_ble.py" },
+    { include = "patch_adapter.py" },
 ]
 include = [
     { path = "r79_masks.json", format = ["sdist", "wheel"] },
+    { path = "patches/*.json", format = ["sdist", "wheel"] },
 ]

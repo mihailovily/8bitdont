@@ -68,7 +68,33 @@ def test_scan_dat_files():
         bad_img = by_name["broken.dat"]
         assert ok_img.valid and ok_img.target == "GP" and ok_img.pid == 0x2066 and ok_img.sectors == 52
         assert not bad_img.valid and bad_img.target == "ERR" and bad_img.error
-    print("[PASS] scan_dat_files valid + corrupt .dat detection")
+
+        # Cache hit on valid image, errors must NOT be cached
+        dm._DAT_SCAN_CACHE.clear()
+        build_calls = {"n": 0}
+        orig_build_plan = dm.build_flash_plan
+
+        def counting_build_plan(src, **kw):
+            build_calls["n"] += 1
+            return orig_build_plan(src, **kw)
+
+        dm.build_flash_plan = counting_build_plan
+        try:
+            dm.scan_dat_files(tmp)
+            assert build_calls["n"] == 2
+            dm.scan_dat_files(tmp)
+            assert build_calls["n"] == 3  # valid cached, broken re-evaluated
+        finally:
+            dm.build_flash_plan = orig_build_plan
+
+        # patch_stock_dat("gp_v2", ...) must succeed with empty stdout
+        import contextlib, io
+        out_dir = tmp / "patched"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            patched = dm.patch_stock_dat(tmp / "firmware" / stock_gp.name, "gp_v2", output_dir=out_dir)
+        assert patched.is_file() and patched.parent == out_dir and buf.getvalue() == ""
+    print("[PASS] scan_dat_files valid + corrupt .dat detection, cache & patch_stock_dat")
 
 
 def test_matching_and_boot_picker():
@@ -240,6 +266,23 @@ async def _run_tui_pilot():
             dt = app.query_one("#dat-table", DataTable)
             assert dt.row_count == 1
             assert "📡 AD" in str(dt.get_cell_at((0, 0)))
+
+            # Service target button states & cancel button
+            from textual.widgets import Button
+            svc_sel = app.query_one("#svc-target-sel", Select)
+            btn_mac = app.query_one("#btn-svc-mac", Button)
+            btn_boot = app.query_one("#btn-svc-enter-boot", Button)
+            btn_cancel = app.query_one("#btn-svc-cancel", Button)
+            assert svc_sel.value == "adapter" and btn_mac.disabled is True and btn_boot.disabled is False
+            assert btn_cancel.disabled is True
+            svc_sel.value = "gp_usb"
+            await pilot.pause()
+            assert btn_mac.disabled is False and btn_boot.disabled is False
+            svc_sel.value = "gp_24g"
+            await pilot.pause()
+            assert btn_mac.disabled is False and btn_boot.disabled is True
+            svc_sel.value = "adapter"
+            await pilot.pause()
 
             # Adapter SHARE_STAR only enabled in Mode 1 (0B22)
             ad_mode = app.query_one("#ad-mode-sel", Select)
@@ -783,6 +826,7 @@ def test_stage3_m12_l1():
             out_rid = 0x81
             in_len = 64
             out_len = 64
+            def drain(self) -> None: pass
             def write(self, data: bytes) -> None: pass
             def read(self, timeout_ms: int = 100) -> bytes:
                 if calls["n"] == 1:

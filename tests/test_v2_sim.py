@@ -549,7 +549,10 @@ def run_all():
         env_h5.df_read_ret = 0
         env_h5.df_read_fail_offs.clear()
         if fail_mode == "both":
-            # Verify hotkey syncs RUMBLE_OFF & ble_profile=1 from disk (0 erases, 0 rumble!)
+            # 0xA1 must recover real config from disk when persist_io_err == 1
+            r_a1 = env_h5.send_usb(0xA1)
+            assert len(r_a1) == 1 and r_a1[0][0] == 0xA1 and r_a1[0][1] == cfg_b
+            # Hotkey after sync sees ble_profile=1 already on disk (0 erases, 0 rumble!)
             env_h5.rumble_calls.clear()
             for _ in range(120):
                 env_h5.call_input(0x0C01 | 0x1000, mock_rumble=True)  # B -> profile 1 (already on disk)
@@ -931,6 +934,16 @@ def run_all():
     assert env.send_usb(0xA3) == [(0xA3, b"\x00")]
     assert env.led_presets == [(1, 1)]
     env.sim.w32(0x20009B28, 0)
+    assert env.send_usb(0xA2, cfg_0b13) == [(0xA2, b"\x00")]
+    # 0xA2 LED_OFF -> LED_STOCK in 2.4G mode (RAM_BOOT_MODE=2, !is_usb_conn()) must restore LED
+    env.sim.w8(0x200097BF, 2)
+    env.sim.w32(0x20009B28, 0)
+    env.sim.w32(0x20009B1C, 0)
+    env.led_presets.clear()
+    cfg_stock_led = env.pack_cfg(profile=1, flags=0x05, rumble_mode=0, led_mode=1)
+    assert env.send_usb(0xA2, cfg_stock_led) == [(0xA2, b"\x00")]
+    assert env.led_presets == [(1, 1)]
+    env.sim.w8(0x200097BF, 1)
     assert env.send_usb(0xA2, cfg_0b13) == [(0xA2, b"\x00")]
     print("[PASS] Rumble 5-mode matrix (0/1/2/3/4) + DInput 0x05/XInput 00 08 + live 3->0 + 0xA2/0xA3")
 

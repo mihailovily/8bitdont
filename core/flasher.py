@@ -374,6 +374,9 @@ class HidTransport:
     def read(self, timeout_ms: int = 100) -> bytes:
         raise NotImplementedError
 
+    def drain(self) -> None:
+        pass
+
     def close(self) -> None:
         pass
 
@@ -413,6 +416,18 @@ class HidApiTransport(HidTransport):
     def read(self, timeout_ms: int = 100) -> bytes:
         return bytes(self._dev.read(self.in_len, timeout_ms))
 
+    def drain(self) -> None:
+        self._dev.set_nonblocking(1)
+        try:
+            for _ in range(16):
+                if not self._dev.read(self.in_len):
+                    break
+        finally:
+            try:
+                self._dev.set_nonblocking(0)
+            except OSError:
+                pass
+
     def close(self) -> None:
         self._dev.close()
 
@@ -432,6 +447,9 @@ class TracingTransport(HidTransport):
         if raw:
             self._on_packet("RX", raw)
         return raw
+
+    def drain(self) -> None:
+        self._inner.drain()
 
     def close(self) -> None:
         self._inner.close()

@@ -925,6 +925,8 @@ def run_v2_tests(orig_ad_bin: bytes):
             assert env_h5.df_erase_calls == erases_before
         env_h5.df_read_ret = 0
         env_h5.df_read_fail_offs.clear()
+        if fail_mode == "both":
+            assert cli_h5.read_adapter_config() == (2, 0)
         cli_h5.set_adapter_mode(1, flags=0)
         assert cli_h5.read_adapter_config() == (1, 0)
         env_h5.boot()

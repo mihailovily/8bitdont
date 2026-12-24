@@ -967,6 +967,7 @@ void ad_usb_cmd(const uint8_t *buf) {
         return;
     }
     if (cmd == 0xA1u) {
+        (void)ad_persist_sync_from_disk();
         ad_copy(rsp, (const uint8_t *)&g_ad.cfg, sizeof(AdConfigV1));
         uint16_t crc = CALL_AD_CRC16(rsp, sizeof(AdConfigV1) - 2u);
         rsp[6] = (uint8_t)crc;

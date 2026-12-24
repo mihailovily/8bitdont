@@ -100,6 +100,10 @@ def test_m6_atomic_publish_and_preserve():
 def test_m7_installed_empty_cwd():
     pyproject_txt = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "r79_masks.json" in pyproject_txt
+    assert "patches/*.json" in pyproject_txt
+    assert "patch_xbox_ble.py" in pyproject_txt
+    assert "patch_adapter.py" in pyproject_txt
+    assert 'license = "GPL-3.0' in pyproject_txt
 
     orig_pkg = dm.PACKAGE_DIR
     orig_cwd = Path.cwd()

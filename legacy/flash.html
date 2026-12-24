@@ -1580,9 +1580,13 @@
       return Boolean(info && info.cfg_size === 8 && (info.features & 0x02));
     }
 
+    function isValidAdFlags(flags) {
+      return isInt(flags, 0, 0x0D) && ((flags & ~0x0D) === 0) && ((flags & 0x0C) !== 0x0C);
+    }
+
     function buildAdConfig(usbMode, flags = 0) {
       if (!isInt(usbMode, 0, 2)) throw new Error("usb_mode адаптера должен быть 0, 1 или 2");
-      if (!isInt(flags, 0, 1)) throw new Error("flags адаптера должен быть 0 или 1");
+      if (!isValidAdFlags(flags)) throw new Error(`Невалидные flags адаптера: ${toHex(flags, 2)}`);
       const buf = new Uint8Array(8);
       const dv = new DataView(buf.buffer);
       dv.setUint16(0, 0x4441, true);
@@ -1604,7 +1608,7 @@
       const usb_mode = raw[4];
       const flags = raw[5];
       const crc = dv.getUint16(6, true);
-      if (magic !== 0x4441 || ver !== 1 || size !== 8 || usb_mode > 2 || flags > 1) {
+      if (magic !== 0x4441 || ver !== 1 || size !== 8 || usb_mode > 2 || !isValidAdFlags(flags)) {
         throw new Error(`Невалидный заголовок AdConfigV1 (magic=${toHex(magic, 4)}, mode=${usb_mode}, flags=${flags})`);
       }
       const wantCrc = crc16Modbus(raw.subarray(0, 6));
@@ -2554,7 +2558,8 @@
     async function writeAdapterMode(withReboot) {
       await runHidAction(async () => {
         const mode = Number(document.getElementById("ad-usb-mode").value);
-        const flags = document.getElementById("ad-share-star").checked ? 1 : 0;
+        const rateBits = (hidState.adCfg?.flags ?? 0) & 0x0C;
+        const flags = rateBits | (document.getElementById("ad-share-star").checked ? 1 : 0);
         const payload = buildAdConfig(mode, flags);
         const rsp = await hidExchange(0xA2, payload, 0xA2, 800);
         if (!rsp.length || rsp[0] !== 0) throw new Error(`Адаптер отклонил AdConfigV1 (status=${rsp[0] ?? "?"})`);

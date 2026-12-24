@@ -120,9 +120,13 @@ class DeviceSummary:
     probe_error: str = ""
 
 
+_DAT_SCAN_CACHE: dict[tuple[Path, int, int, tuple[int, ...]], DatImageInfo] = {}
+
+
 def scan_dat_files(root: Path | None = None) -> list[DatImageInfo]:
     work_dir = root if root is not None else get_work_dir()
     seed = load_seed_table()
+    seed_key = tuple(seed)
     seen: set[Path] = set()
     found: list[Path] = []
     for folder in (work_dir / "firmware", work_dir / "backups", work_dir):
@@ -141,27 +145,55 @@ def scan_dat_files(root: Path | None = None) -> list[DatImageInfo]:
         except ValueError:
             rel = str(p)
         try:
+            st = p.stat()
+            cache_key = (p.resolve(), st.st_size, st.st_mtime_ns, seed_key)
+            cached = _DAT_SCAN_CACHE.get(cache_key)
+            if cached is not None:
+                items.append(
+                    DatImageInfo(
+                        path=p,
+                        rel_path=rel,
+                        target=cached.target,
+                        pid=cached.pid,
+                        version=cached.version,
+                        rev=cached.rev,
+                        size=cached.size,
+                        sectors=cached.sectors,
+                        valid=cached.valid,
+                        cs1=cached.cs1,
+                        cs2=cached.cs2,
+                        sha256=cached.sha256,
+                        error=cached.error,
+                    )
+                )
+                continue
             plan = build_flash_plan(p, seed=seed)
             sec0 = plan.sections[0]
             chk0 = plan.section_checks[0]
             pid = sec0.pid
-            items.append(
-                DatImageInfo(
-                    path=p,
-                    rel_path=rel,
-                    target=TARGET_LABELS.get(pid, f"0x{pid:04X}"),
-                    pid=pid,
-                    version=sec0.version,
-                    rev=sec0.rev,
-                    size=plan.total_bytes,
-                    sectors=plan.sectors,
-                    valid=True,
-                    cs1=chk0["cs1"],
-                    cs2=chk0["cs2"],
-                    sha256=plan.sha256,
-                )
+            info = DatImageInfo(
+                path=p,
+                rel_path=rel,
+                target=TARGET_LABELS.get(pid, f"0x{pid:04X}"),
+                pid=pid,
+                version=sec0.version,
+                rev=sec0.rev,
+                size=plan.total_bytes,
+                sectors=plan.sectors,
+                valid=True,
+                cs1=chk0["cs1"],
+                cs2=chk0["cs2"],
+                sha256=plan.sha256,
             )
+            if len(_DAT_SCAN_CACHE) >= 256:
+                _DAT_SCAN_CACHE.clear()
+            _DAT_SCAN_CACHE[cache_key] = info
+            items.append(info)
         except Exception as exc:
+            try:
+                sz = p.stat().st_size if p.is_file() else 0
+            except OSError:
+                sz = 0
             items.append(
                 DatImageInfo(
                     path=p,
@@ -170,13 +202,30 @@ def scan_dat_files(root: Path | None = None) -> list[DatImageInfo]:
                     pid=0,
                     version=0,
                     rev=0,
-                    size=p.stat().st_size if p.is_file() else 0,
+                    size=sz,
                     sectors=0,
                     valid=False,
                     error=str(exc),
                 )
             )
     return items
+
+
+def patch_stock_dat(dat_path: Path, profile: str, output_dir: Path | None = None) -> Path:
+    import contextlib
+    import io
+    from patch_adapter import patch_adapter_file
+    from patch_xbox_ble import patch_firmware
+
+    dest = output_dir if output_dir is not None else dat_path.parent
+    gp_aliases = {"gp_v2": "v2", "gp_dumper": "dumper"}
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        if profile in ("ad_v2", "ad_dumper"):
+            ad_prof = "v2" if profile == "ad_v2" else "dumper"
+            return patch_adapter_file(dat_path, profile=ad_prof, output_dir=dest)
+        gp_prof = gp_aliases.get(profile, profile)
+        return patch_firmware(dat_path, PACKAGE_DIR / "r79_masks.json", gp_prof, output_dir=dest)
 
 
 def _short_probe_reason(exc: Exception) -> str:

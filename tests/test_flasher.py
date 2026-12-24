@@ -564,7 +564,41 @@ def run_tests():
     st_cb = BootloaderClient(tr_cb, sleep_fn=lambda _: None).flash_sections(tiny, on_progress=bad_progress)
     assert tr_cb.finished and st_cb["written_sectors"] == 1
 
-    print("[PASS] H1/H3/M5/C1 flasher guards (out_len, app VID:PID, finish status, exact serial)")
+    # HidApiTransport.drain() must enable non-blocking mode, read without timeout_ms, and always restore blocking mode
+    from core.flasher import HidApiTransport
+
+    class FakeHidDev:
+        def __init__(self, frames, fail_on_read=False):
+            self.frames = list(frames)
+            self.fail_on_read = fail_on_read
+            self.calls = []
+
+        def set_nonblocking(self, flag):
+            self.calls.append(("nb", flag))
+
+        def read(self, length, *args):
+            assert not args, f"drain() must not pass timeout_ms to hid.device.read: {args}"
+            self.calls.append(("read", length))
+            if self.fail_on_read:
+                raise OSError("read error")
+            return self.frames.pop(0) if self.frames else []
+
+    tr_drain = HidApiTransport.__new__(HidApiTransport)
+    tr_drain.in_len = 64
+    tr_drain._dev = FakeHidDev([[1] * 64, [2] * 64, []])
+    tr_drain.drain()
+    assert tr_drain._dev.calls == [("nb", 1), ("read", 64), ("read", 64), ("read", 64), ("nb", 0)]
+
+    tr_drain_err = HidApiTransport.__new__(HidApiTransport)
+    tr_drain_err.in_len = 64
+    tr_drain_err._dev = FakeHidDev([], fail_on_read=True)
+    try:
+        tr_drain_err.drain()
+        raise AssertionError("Expected OSError from drain() read failure")
+    except OSError:
+        assert tr_drain_err._dev.calls == [("nb", 1), ("read", 64), ("nb", 0)]
+
+    print("[PASS] H1/H3/M5/C1 flasher guards (out_len, app VID:PID, finish status, exact serial, drain)")
 
     print("\nALL FLASHER TESTS PASSED")
 
